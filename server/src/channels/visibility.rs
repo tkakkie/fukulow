@@ -31,7 +31,7 @@ pub(crate) async fn search_scopes(
     let sql = format!(
         "SELECT c.id, c.kind FROM ({}) u LEFT JOIN channels c ON c.organization_id=$1 \
          AND {filter_sql}({})",
-        auth::current_member_sql(false),
+        auth::member_queries::current_member_sql(false),
         visible_channel_sql(),
     );
     let query = sqlx::query_as(&sql)
@@ -82,12 +82,7 @@ pub(crate) async fn visible_archive_state(
     member: (Uuid, i64),
     channel: Uuid,
 ) -> Result<ArchiveAccess, sqlx::Error> {
-    let sql = format!(
-        "SELECT (SELECT c.archived_at IS NOT NULL FROM channels c \
-         WHERE c.organization_id=$1 AND c.id=$4 AND ({})) FROM ({}) u",
-        visible_channel_sql(),
-        auth::current_member_sql(false),
-    );
+    let sql = visible_archive_sql();
     let state = sqlx::query_scalar(&sql)
         .bind(organization)
         .bind(member.0)
@@ -100,6 +95,15 @@ pub(crate) async fn visible_archive_state(
         Some(None) => ArchiveAccess::ChannelUnavailable,
         Some(Some(archived)) => ArchiveAccess::Visible { archived },
     })
+}
+
+pub(crate) fn visible_archive_sql() -> String {
+    format!(
+        "SELECT (SELECT c.archived_at IS NOT NULL FROM channels c \
+         WHERE c.organization_id=$1 AND c.id=$4 AND ({})) AS archived FROM ({}) u",
+        visible_channel_sql(),
+        auth::member_queries::current_member_sql(false),
+    )
 }
 
 pub(crate) async fn is_visible_scoped(
@@ -124,6 +128,31 @@ pub(crate) async fn is_visible_scoped(
     .await
 }
 
+pub(crate) async fn is_visible_on(
+    checkout: &mut crate::database::ScopedCheckout,
+    organization: Uuid,
+    member: (Uuid, i64),
+    channel: Uuid,
+) -> Result<Option<bool>, sqlx::Error> {
+    checkout
+        .statement(
+            organization,
+            &member_visibility_sql(false),
+            async |connection, query| {
+                use sqlx::Row;
+                query
+                    .bind(member.0)
+                    .bind(member.1)
+                    .bind(channel)
+                    .fetch_optional(connection)
+                    .await?
+                    .map(|row| row.try_get("visible"))
+                    .transpose()
+            },
+        )
+        .await
+}
+
 async fn member_visibility<'e, E: sqlx::PgExecutor<'e>>(
     executor: E,
     organization_id: Uuid,
@@ -146,7 +175,7 @@ async fn member_visibility<'e, E: sqlx::PgExecutor<'e>>(
 pub(crate) fn member_visibility_sql(lock: bool) -> String {
     format!(
         "SELECT visible FROM ({}) visibility",
-        visibility_sql(&auth::current_member_sql(lock), "$4")
+        visibility_sql(&auth::member_queries::current_member_sql(lock), "$4")
     )
 }
 
@@ -156,7 +185,7 @@ pub(super) fn visible_members_sql() -> String {
         "SELECT v.id, v.membership_revision FROM ({}) v \
          JOIN UNNEST($3::uuid[], $4::bigint[]) candidate(id, revision) \
          ON v.id = candidate.id AND v.membership_revision = candidate.revision WHERE v.visible",
-        visibility_sql(&auth::candidate_members_sql(), "$2")
+        visibility_sql(&auth::member_queries::candidate_members_sql(), "$2")
     )
 }
 
@@ -224,7 +253,7 @@ pub(super) fn member_access_sql() -> String {
         "SELECT v.id,v.membership_revision,v.visible FROM UNNEST($3::uuid[], $4::bigint[]) candidate(id,revision) \
          CROSS JOIN LATERAL ({} OFFSET 0) v",
         visibility_sql(
-            &auth::candidate_member_sql("candidate.id", "candidate.revision"),
+            &auth::member_queries::candidate_member_sql("candidate.id", "candidate.revision"),
             "$2"
         )
     )
@@ -235,6 +264,6 @@ pub(super) fn member_access_sql() -> String {
 pub(super) fn member_access_in_sql() -> String {
     format!(
         "SELECT v.id,v.membership_revision,v.visible FROM ({}) v JOIN UNNEST($3::uuid[], $4::bigint[]) candidate(id,revision) ON v.id=candidate.id AND v.membership_revision=candidate.revision",
-        visibility_sql(&auth::candidate_members_sql(), "$2")
+        visibility_sql(&auth::member_queries::candidate_members_sql(), "$2")
     )
 }

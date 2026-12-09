@@ -80,6 +80,105 @@ async fn discovery_statement_count(pool: PgPool) {
     );
 }
 
+#[fukulow_test::test]
+async fn purge_discovery_increments_sweep_once_per_wrap(pool: PgPool) {
+    let orgs = organizations(&pool, 20).await;
+    let app = crate::test_app_pool(pool).await;
+    let mut purge = Purge::default();
+    for sweep in 1..=3 {
+        let output = crate::observability::tests::Capture::default();
+        assert_eq!(
+            tick(&mut purge, &app)
+                .with_subscriber(output.receipt_purge_subscriber())
+                .await,
+            ReclaimOutcome::Complete
+        );
+        let events = output.events();
+        let discoveries: Vec<_> = events
+            .iter()
+            .filter(|event| event["fields"]["phase"] == "discovery")
+            .map(|event| {
+                let fields = &event["fields"];
+                (fields["organization"].clone(), fields["sweep"].clone())
+            })
+            .collect();
+        assert_eq!(
+            discoveries,
+            orgs.iter()
+                .map(|org| (serde_json::json!(org), serde_json::json!(sweep)))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|entry| entry["fields"]["event"] == "receipt_discovery_sweep")
+                .count(),
+            usize::from(sweep > 1)
+        );
+    }
+}
+
+#[fukulow_test::test]
+async fn purge_visit_measurement_reports_every_organization_result(pool: PgPool) {
+    let orgs = organizations(&pool, 20).await;
+    for &org in &orgs[..4] {
+        seed(&pool, org, 1, 0).await;
+    }
+    let app = crate::test_app_pool(pool.clone()).await;
+    let output = crate::observability::tests::Capture::default();
+    let mut purge = Purge::default();
+    assert_eq!(
+        tick(&mut purge, &app)
+            .with_subscriber(output.receipt_purge_subscriber())
+            .await,
+        ReclaimOutcome::Complete
+    );
+    let visits: Vec<_> = output
+        .events()
+        .into_iter()
+        .filter(|entry| entry["fields"]["event"] == "receipt_purge_visit")
+        .map(|entry| entry["fields"].clone())
+        .collect();
+    assert_eq!(visits.len(), 24);
+    for (index, org) in orgs.iter().enumerate() {
+        assert_eq!(
+            visits[index],
+            serde_json::json!({
+                "event": "receipt_purge_visit", "organization": org, "sweep": 1,
+                "sequence": index + 1, "phase": "discovery",
+                "outcome": if index < 4 { "pending" } else { "success" }
+            })
+        );
+        if index < 4 {
+            assert_eq!(
+                visits[20 + index],
+                serde_json::json!({
+                    "event": "receipt_purge_visit", "organization": org, "sweep": 1,
+                    "sequence": 21 + index, "phase": "reclaim", "outcome": "success"
+                })
+            );
+            assert_eq!(remaining(&pool, *org).await, 0);
+        }
+    }
+
+    sqlx::query("REVOKE SELECT ON operation_receipts FROM fukulow_sqlx_test_app")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let output = crate::observability::tests::Capture::default();
+    tick(&mut purge, &app)
+        .with_subscriber(output.receipt_purge_subscriber())
+        .await;
+    let events = output.events();
+    assert_eq!(
+        events[0]["fields"],
+        serde_json::json!({
+            "event": "receipt_purge_visit", "organization": orgs[0], "sweep": 2,
+            "sequence": 25, "phase": "discovery", "outcome": "failed"
+        })
+    );
+}
+
 fn assert_discovery_warning(output: &crate::observability::tests::Capture, reason: &str) {
     let events = output.events();
     assert_eq!(events.len(), 1, "{}", output.text());
@@ -329,23 +428,55 @@ async fn purge_rotates_backlogged_organizations_across_ticks(pool: PgPool) {
 async fn purge_resumes_discovery_after_probe_timeout(pool: PgPool) {
     // The next tick can reach Organization 33 only if the blocked probe used its turn.
     let orgs = organizations(&pool, 34).await;
-    let (later, beyond_limit) = (orgs[32], orgs[33]);
-    for org in [later, beyond_limit] {
+    let (first, later, beyond_limit) = (orgs[0], orgs[32], orgs[33]);
+    for org in [first, later, beyond_limit] {
         seed(&pool, org, 1, 0).await;
     }
     let app = crate::test_app_pool(pool.clone()).await;
+    // Arm a database timeout only when the probe reaches the held lock during execution.
+    sqlx::raw_sql(&format!(
+        "CREATE FUNCTION block_receipt_probe() RETURNS boolean LANGUAGE plpgsql AS $$
+         BEGIN
+             IF NOT pg_try_advisory_xact_lock(1278) THEN
+                 SET LOCAL transaction_timeout = {};
+                 PERFORM pg_advisory_xact_lock(1278);
+             END IF;
+             RETURN true;
+         END $$;
+         ALTER POLICY org_isolation ON operation_receipts
+         USING (organization_id = NULLIF(current_setting('fukulow.organization_id', true), '')::uuid
+                AND (SELECT block_receipt_probe()));",
+        receipts::PURGE_TX_TIMEOUT_MS
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
     let mut lock = pool.begin().await.unwrap();
-    sqlx::query("LOCK TABLE operation_receipts IN ACCESS EXCLUSIVE MODE")
+    sqlx::query("SELECT pg_advisory_xact_lock(1278)")
         .execute(&mut *lock)
         .await
         .unwrap();
 
-    let mut purge = Purge::default();
-    tick(&mut purge, &app).await;
+    let mut purge = Purge::without_transaction_timeout();
+    let output = crate::observability::tests::Capture::default();
+    assert_eq!(
+        tick(&mut purge, &app)
+            .with_subscriber(output.receipt_purge_subscriber())
+            .await,
+        ReclaimOutcome::Complete
+    );
+    assert_eq!(
+        output.events()[0]["fields"],
+        serde_json::json!({
+            "event": "receipt_purge_visit", "organization": first, "sweep": 1,
+            "sequence": 1, "phase": "discovery", "outcome": "timed-out"
+        })
+    );
     lock.rollback().await.unwrap();
     assert_eq!(remaining(&pool, later).await, 1);
 
     tick(&mut purge, &app).await;
+    assert_eq!(remaining(&pool, first).await, 1);
     assert_eq!(remaining(&pool, later).await, 0);
     assert_eq!(remaining(&pool, beyond_limit).await, 1);
 }
@@ -359,19 +490,54 @@ async fn purge_keeps_timed_out_batch_queued(pool: PgPool) {
         seed(&pool, org, 1, 0).await;
     }
     let app = crate::test_app_pool(pool.clone()).await;
-    let lock = block_receipt_delete(&pool, blocked, None).await;
+    let lock = block_receipt_delete(&pool, blocked, Some(receipts::PURGE_TX_TIMEOUT_MS)).await;
 
-    let mut purge = Purge::default();
-    tick(&mut purge, &app).await;
+    // Only the DELETE waiting on the test lock should have a transaction deadline.
+    let mut purge = Purge::without_transaction_timeout();
+    assert_eq!(
+        tick(&mut purge, &app).await,
+        ReclaimOutcome::BatchTimedOut {
+            organization: blocked,
+            committed_batches: 0,
+        }
+    );
     assert_eq!(remaining(&pool, queued).await, 1);
-    tick(&mut purge, &app).await;
+    assert!(purge.is_queued(queued));
+
+    assert_eq!(
+        tick(&mut purge, &app).await,
+        ReclaimOutcome::BatchTimedOut {
+            organization: blocked,
+            committed_batches: 1,
+        }
+    );
     assert_eq!(remaining(&pool, blocked).await, 1);
+    assert!(purge.is_queued(blocked));
     assert_eq!(remaining(&pool, queued).await, 0);
 
     lock.rollback().await.unwrap();
-    tick(&mut purge, &app).await;
+    assert_eq!(tick(&mut purge, &app).await, ReclaimOutcome::Complete);
     assert_eq!(remaining(&pool, later).await, 0);
     assert_eq!(remaining(&pool, blocked).await, 0);
+}
+
+#[fukulow_test::test]
+async fn purge_uses_production_batch_timeout(pool: PgPool) {
+    let blocked = organizations(&pool, 1).await[0];
+    seed(&pool, blocked, 1, 0).await;
+    let app = crate::test_app_pool(pool.clone()).await;
+    let lock = block_receipt_delete(&pool, blocked, None).await;
+
+    let error = tokio::time::timeout(Duration::from_secs(5), receipts::purge(&app, blocked))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        error.as_database_error().unwrap().code().as_deref(),
+        Some("25P04")
+    );
+    assert_eq!(remaining(&pool, blocked).await, 1);
+    lock.rollback().await.unwrap();
 }
 
 /// With `arm_timeout`, the trigger arms a real database timeout only when the DELETE meets
@@ -422,7 +588,7 @@ async fn purge_reports_batch_timeout(pool: PgPool) {
     let mut purge = Purge::without_transaction_timeout();
     assert_eq!(
         tick(&mut purge, &app)
-            .with_subscriber(output.subscriber())
+            .with_subscriber(output.receipt_purge_subscriber())
             .await,
         ReclaimOutcome::BatchTimedOut {
             organization: blocked,
@@ -430,9 +596,19 @@ async fn purge_reports_batch_timeout(pool: PgPool) {
         }
     );
     let events = output.events();
-    assert_eq!(events.len(), 1, "{}", output.text());
-    assert_eq!(events[0]["fields"]["event"], "receipt_purge_batch_timeout");
-    assert_eq!(events[0]["fields"]["committed_batches"], 1);
+    let timed_out = events
+        .iter()
+        .find(|event| event["fields"]["outcome"] == "timed-out");
+    assert_eq!(
+        timed_out.unwrap()["fields"],
+        serde_json::json!({
+            "event": "receipt_purge_visit", "organization": blocked, "sweep": 1,
+            "sequence": 34, "phase": "reclaim", "outcome": "timed-out"
+        })
+    );
+    let warning = events.last().unwrap();
+    assert_eq!(warning["fields"]["event"], "receipt_purge_batch_timeout");
+    assert_eq!(warning["fields"]["committed_batches"], 1);
     assert!(purge.is_queued(blocked));
     assert_eq!(remaining(&pool, first).await, 0);
     assert_eq!(remaining(&pool, blocked).await, 1);
@@ -452,12 +628,29 @@ async fn purge_probe_and_batch_deny_foreign_and_unexpired_rows(pool: PgPool) {
     seed(&pool, foreign, 1, 0).await;
     let app = crate::test_app_pool(pool.clone()).await;
 
-    assert!(!receipts::has_expired(&app, local).await.unwrap());
-    assert_eq!(receipts::purge(&app, local).await.unwrap(), 0);
+    // This test checks scope and expiry. Separate tests exercise the database deadline.
+    assert!(
+        !receipts::has_expired_with_timeout(&app, local, 0)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        receipts::purge_with_timeout(&app, local, 0).await.unwrap(),
+        0
+    );
     assert_eq!(remaining(&pool, local).await, 1);
     assert_eq!(remaining(&pool, foreign).await, 1);
-    assert!(receipts::has_expired(&app, foreign).await.unwrap());
-    assert_eq!(receipts::purge(&app, foreign).await.unwrap(), 1);
+    assert!(
+        receipts::has_expired_with_timeout(&app, foreign, 0)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        receipts::purge_with_timeout(&app, foreign, 0)
+            .await
+            .unwrap(),
+        1
+    );
     assert_eq!(remaining(&pool, local).await, 1);
 }
 
@@ -484,7 +677,14 @@ async fn purge_skips_locked_receipt_until_next_sweep(pool: PgPool) {
             .await,
         ReclaimOutcome::Complete
     );
-    assert!(output.events().is_empty(), "{}", output.text());
+    assert!(
+        output
+            .events()
+            .iter()
+            .all(|event| event["fields"]["event"] == "receipt_purge_visit"),
+        "{}",
+        output.text()
+    );
     let survivors: Vec<Uuid> =
         sqlx::query_scalar("SELECT operation_id FROM operation_receipts WHERE organization_id=$1")
             .bind(org)
@@ -500,7 +700,11 @@ async fn purge_skips_locked_receipt_until_next_sweep(pool: PgPool) {
             .await,
         ReclaimOutcome::Complete
     );
-    let events = output.events();
+    let events: Vec<_> = output
+        .events()
+        .into_iter()
+        .filter(|event| event["fields"]["event"] != "receipt_purge_visit")
+        .collect();
     assert_eq!(events.len(), 1, "{}", output.text());
     assert_eq!(
         events[0]["target"],

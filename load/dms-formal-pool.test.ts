@@ -92,15 +92,18 @@ test('production pool parser rejects instrumented and malformed lines',async()=>
   assert.match(productionPoolEvidence(['{}'],0,1000,{complete:true,startedAt:0,endedAt:1000}).reasons.join(),/Missing pool_stats/);
 });
 
-test('production v2 preserves v1 judgement inputs', () => {
+test('production v2 and general v3 preserve v1 judgement inputs', () => {
   const legacy = fixture();
   const v2: ReturnType<typeof fixture> = legacy.map(row => ({ ...row, fields: { ...row.fields, version: 2,
     sample_started_unix_ms: Date.parse(row.timestamp) - 1, checkout_in_use: 8,
     checkout_in_use_peak: 100, acquire_in_flight_peak: 640, peak_counts_valid: true, watermark_bins_json: '[0,32]' } }));
   const { version: v1Version, ...v1Inputs } = evaluate(legacy);
   const { version: v2Version, ...v2Inputs } = evaluate(v2);
+  const v3 = v2.map(row => ({ ...row, fields: { ...row.fields, version: 3, pool: 'general' } }));
+  const { version: v3Version, ...v3Inputs } = evaluate(v3);
   assert.deepEqual(v2Inputs, v1Inputs);
-  assert.deepEqual([v1Version, v2Version], [1, 2]);
+  assert.deepEqual(v3Inputs, v1Inputs);
+  assert.deepEqual([v1Version, v2Version, v3Version], [1, 2, 3]);
   assert.equal(parseProductionPoolLine(JSON.stringify(legacy[0]))?.fields.version, 1);
   assert.equal(parseProductionPoolLine(JSON.stringify(v2[0]))?.fields.version, 2);
   const extraV1 = { ...legacy[0], fields: { ...legacy[0].fields, checkout_in_use: 0 } };
@@ -108,6 +111,19 @@ test('production v2 preserves v1 judgement inputs', () => {
   const falseType = { ...v2[0], fields: { ...v2[0].fields, peak_counts_valid: 'true' } };
   assert.equal(parseProductionPoolLine(JSON.stringify(falseType)), undefined);
   assert.match(evaluate([legacy[0], ...v2.slice(1)]).reasons.join(), /Mixed pool_stats versions/);
+  assert.match(evaluate([v2[0], ...v3.slice(1)]).reasons.join(), /Mixed pool_stats versions/);
+  const parseFields = (fields: Record<string, unknown>) =>
+    parseProductionPoolLine(JSON.stringify({ timestamp: v3[0].timestamp, fields }));
+  assert.equal(parseFields(v3[0].fields)?.pool, 'general');
+  for (const pool of [undefined, 'unknown', 3]) {
+    assert.equal(parseFields({ ...v3[0].fields, pool }), undefined);
+  }
+  assert.equal(parseFields({ ...v2[0].fields, pool: 'general' }), undefined);
+  for (const pool of ['send_preflight', 'send_admitted']) {
+    const other = { ...v3[0], fields: { ...v3[0].fields, pool } };
+    assert.equal(parseFields(other.fields)?.pool, pool);
+    assert.match(evaluate([v3[0], other, ...v3.slice(1)]).reasons.join(), /require a single general pool/);
+  }
   v2[4].fields.sample_sequence = 1;
   assert.match(evaluate(v2).reasons.join(), /restart/);
 });

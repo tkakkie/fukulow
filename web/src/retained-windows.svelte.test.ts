@@ -50,14 +50,18 @@ function mountWorkspace(opts?: { withUnread?: boolean }) {
     { ...record(1, 'c2'), id: 'c2-m1', body: 'first in c2', sender: 'other' },
   ]
   net.timelines.c1 = ok({
+    authors: { identities: [] },
     history_generation: GEN,
     as_of_seq: 2,
+    observed_seq: 2,
     has_more: false,
     items: c1Msgs.map(message => ({ kind: 'message' as const, message })),
   })
   net.timelines.c2 = ok({
+    authors: { identities: [] },
     history_generation: GEN,
     as_of_seq: 1,
+    observed_seq: 1,
     has_more: false,
     items: c2Msgs.map(message => ({ kind: 'message' as const, message })),
   })
@@ -90,7 +94,7 @@ function mountWorkspace(opts?: { withUnread?: boolean }) {
     { ...record(1, 'dm1'), id: 'dm1-m1', body: 'first dm secret', sender: 'peer' },
     { ...record(2, 'dm1'), id: 'dm1-m2', body: 'second dm secret', sender: 'peer' },
   ]
-  net.pages.dm1 = ok({ history_generation: GEN, as_of_seq: 2, has_more: false, messages: dmMsgs })
+  net.pages.dm1 = ok({ history_generation: GEN, as_of_seq: 2, observed_seq: 2, has_more: false, messages: dmMsgs })
   const dmRows = [dm1]
   const rawSession = createSession({
     selfId: 'me',
@@ -302,7 +306,7 @@ describe('retained windows UI (#1183)', () => {
       }
 
       const message = { ...record(2, 'c1'), id: 'c1-m2', version: 3, body: 'fresh from listTimeline', sender: 'other' }
-      timeline.resolve(ok({ history_generation: GEN, as_of_seq: 3, has_more: false, items: [{ kind: 'message', message }] }))
+      timeline.resolve(ok({ authors: { identities: [] }, history_generation: GEN, as_of_seq: 3, observed_seq: 3, has_more: false, items: [{ kind: 'message', message }] }))
       await step()
       expect(w.rawSession.sync.get().channels.c1.subscription?.confirmed).toBe(subscribedFirst)
       expect(w.timelineCalls.filter(c => c === 'c1')).toHaveLength(2)

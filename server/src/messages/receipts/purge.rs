@@ -1,6 +1,8 @@
+mod visit;
+
 use super::{BATCH_ROWS, PURGE_TX_TIMEOUT_MS, has_expired_with_timeout, purge_with_timeout};
 use crate::{
-    auth::members::receipt_discovery_organizations,
+    auth::organizations::receipt_discovery_organizations,
     observability::RECEIPT_PURGE_MEASUREMENT_TARGET, shutdown::Shutdown,
 };
 use sqlx::PgPool;
@@ -10,6 +12,7 @@ use std::{
 };
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
+use visit::Visit;
 
 const BATCH_LIMIT: usize = 10;
 const DISCOVERY_BUDGET: Duration = Duration::from_millis(100);
@@ -33,6 +36,8 @@ pub(in crate::messages) enum ReclaimOutcome {
 
 pub(in crate::messages) struct Purge {
     after: Option<Uuid>,
+    sweep: u64,
+    visit_sequence: u64,
     queue: VecDeque<Uuid>,
     queued: HashSet<Uuid>,
     transaction_timeout_ms: u32,
@@ -42,6 +47,8 @@ impl Default for Purge {
     fn default() -> Self {
         Self {
             after: None,
+            sweep: 1,
+            visit_sequence: 0,
             queue: VecDeque::new(),
             queued: HashSet::new(),
             transaction_timeout_ms: PURGE_TX_TIMEOUT_MS,
@@ -63,15 +70,37 @@ impl Purge {
         self.queue.contains(&organization) && self.queued.contains(&organization)
     }
 
+    fn visit(&mut self, organization: Uuid, phase: &'static str) -> Visit {
+        self.visit_sequence += 1;
+        Visit::new(organization, self.sweep, self.visit_sequence, phase)
+    }
+
     async fn discover(&mut self, pool: &PgPool) -> Result<bool, sqlx::Error> {
         let mut wrapped = false;
         for org in receipt_discovery_organizations(pool, self.after).await? {
             // Advance before I/O so a failed or timed-out probe still yields its turn.
-            wrapped |= self.after.is_some_and(|after| org <= after);
+            if self.after.is_some_and(|after| org <= after) {
+                wrapped = true;
+                self.sweep += 1;
+            }
             self.after = Some(org);
-            if !self.queued.contains(&org)
-                && has_expired_with_timeout(pool, org, self.transaction_timeout_ms).await?
-            {
+            let mut visit = self.visit(org, "discovery");
+            if self.queued.contains(&org) {
+                visit.pending();
+            } else {
+                let expired =
+                    has_expired_with_timeout(pool, org, self.transaction_timeout_ms).await;
+                visit.result(
+                    &expired,
+                    if matches!(expired, Ok(true)) {
+                        "pending"
+                    } else {
+                        "success"
+                    },
+                );
+                if !expired? {
+                    continue;
+                }
                 self.queued.insert(org);
                 self.queue.push_back(org);
             }
@@ -86,7 +115,10 @@ impl Purge {
             };
             // Move to the tail before I/O so a timed-out batch still yields its turn.
             self.queue.rotate_left(1);
-            let deleted = match purge_with_timeout(pool, org, self.transaction_timeout_ms).await {
+            let mut visit = self.visit(org, "reclaim");
+            let result = purge_with_timeout(pool, org, self.transaction_timeout_ms).await;
+            visit.result(&result, "success");
+            let deleted = match result {
                 Ok(deleted) => deleted,
                 Err(error) if transaction_timed_out(&error) => {
                     return Ok(ReclaimOutcome::BatchTimedOut {

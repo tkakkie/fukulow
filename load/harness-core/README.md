@@ -60,6 +60,41 @@ The launcher:
 
 A STOP or a failed job ends the queue. Nothing reruns: a `setup-failure` rerun under the rules below is a new queue entry with its own quoted go. Sleep prevention is `caffeinate` on macOS. On Linux it is the masked sleep targets, which are a preflight condition.
 
+### #519 pool comparison
+
+Use Node 26.13.1 and the same clean harness checkout and A commit for the separately approved Mac and Ubuntu runs. Each output directory must be new and outside the checkout.
+
+```sh
+node load/pool-before-after.ts --a-commit A_SHA --out MAC_RESULT
+node load/pool-before-after.ts --fixed-limits --a-commit A_SHA --out UBUNTU_RESULT
+node load/pool-before-after-verdict.ts MAC_RESULT UBUNTU_RESULT
+```
+
+Run the second command through the launcher on the prepared #796 Ubuntu host, with the housekeeping affinity and `io.fukulow.load=519-pool` workload label described below. The Mac run has three B/A, A/B, B/A pairs per scenario. Ubuntu repeats both full A scenarios three times and checks container placement at the start and end. Each scenario gets a fresh database.
+
+The offline judge writes `fixed-limits-verdict.json` and `fixed-limits-verdict.md` in the Mac result directory. The JSON includes the mixed 250/s verdict. Keep both complete result directories, including `fixed-metrics.json` in each run directory. They record successful-request percentiles and counts for the sum of k6 blocked, connecting, TLS handshaking and request duration. The registered Mac comparison continues to use request duration.
+
+Rehearse the full measurement path on each host using fresh output directories. Both commands write `rehearsal-checks.json` and are never evidence.
+
+```sh
+node load/pool-before-after.ts --rehearsal --a-commit A_SHA --out MAC_REHEARSAL
+node load/pool-before-after.ts --fixed-limits --rehearsal --a-commit A_SHA --out UBUNTU_REHEARSAL
+```
+
+### #519 pool diagnostic
+
+`node load/pool-before-after.ts --check` prints the original four-cell design. Add `--matrix comparison` for the twelve-cell counterbalanced design. The check validates the matrix, SMT sets, VU reservations and estimated Ubuntu budget without Docker or an output directory.
+
+After review and a separate go, run the selected design with `--diagnostic --a-commit cac02bdadce60c319e6bd461b7b5a420baa3706f --out NEW_EXTERNAL_DIRECTORY` through the launcher on the prepared #796 Ubuntu host. Use Node 26.13.1. Every cell gets a fresh app and database and one attempt. All output is **DIAGNOSTIC / NOT EVIDENCE**.
+
+App and PostgreSQL share CPUs 1–4 and 9–12. k6 has CPUs 5–6 and 13–14. All three containers use `fukulow796.slice`. The harness uses housekeeping CPUs 0, 7, 8 and 15. `--cpu-sets` accepts whole-core partitions of the same measurement CPUs and requires the #796 housekeeping set. `--legacy-placement` restores the PR #1429 CPU layout on that host and keeps the new collection and early stop.
+
+The generator waits before issuing requests while the harness checks effective cpusets and process affinity. The harness checks them again at the end, including on an early stop. See `placement-start.json` and `placement.json`. An unavailable or mismatching required readback is a setup failure and ends the batch.
+
+The sampler runs one long-lived psql client from the cell's pinned PostgreSQL image with `--pull never`. The client uses the published loopback port and runs on housekeeping CPUs under `system.slice`. The harness verifies its effective cpuset and process affinity and records its image ID in `metadata.json`. The client carries the `io.fukulow.load=519-pool` workload label and is removed during cell cleanup.
+
+Each sampler tick records query round-trip time, client CPU from the container's `cpu.stat` and backend CPU from `schedstat`. Busy or missed ticks are recorded without queueing. The activity view runs every second and the broader counters every tenth tick. The sampler backend runs with PostgreSQL and is excluded from app-role counts. Statement deltas and sampled database ages are supporting readouts. The first k6 VU exhaustion warning for a configured workload lane ends that cell as setup-invalid with `target load not generated`. Remaining scheduled cells still get their one attempt. The existing validity checks handle completed cells.
+
 ### Ubuntu prep agent (#1176, pilot)
 
 Prep only: pinned checkouts in its own worktrees, builds, smokes and rehearsals (all never-evidence), triage. Codex builds and runs; Claude only triages. One agent at a time.

@@ -4,7 +4,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use fukulow_server::{AppState, app};
+use fukulow_server::app;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -102,13 +102,9 @@ async fn account_migration_preserves_single_organization_and_requires_new_sign_i
     );
     let preserved:(Uuid,Uuid)=sqlx::query_as("SELECT m.sender,cm.member_id FROM messages m JOIN channel_members cm USING (organization_id,channel_id) WHERE m.id=$1").bind(message).fetch_one(&pools.admin).await.unwrap();
     assert_eq!(preserved, (member, member));
-    let app = app(
-        AppState {
-            cookie_secure: false,
-            ..app_state(pools.app)
-        },
-        Default::default(),
-    );
+    let mut state = app_state(test_support::app_pools(pools.app));
+    state.cookie_secure = false;
+    let app = app(state, Default::default());
     let response = app
         .clone()
         .oneshot(

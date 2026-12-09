@@ -1,10 +1,20 @@
 import type { Activity } from './activity'
+import type { DisplayIdentity, StartupTimelineRequest } from './api'
 import type { InitialTimeline } from './initial-timeline'
 import { createSync, timelineApi, type SyncOptions } from './sync'
 import { createTopics, topicsApi, type TopicsApi } from './topics'
 
 /** Opt-in composition for the Topic UI. Existing sync consumers keep their current history transport. */
-export function createTopicSync(options: SyncOptions & { topicsApi?: TopicsApi; activity?: Activity; isDm?(channel: string): boolean; isKnownOrdinary?(channel: string): boolean; initialTimeline?: InitialTimeline }) {
+export function createTopicSync(options: SyncOptions & {
+  topicsApi?: TopicsApi
+  activity?: Activity
+  isDm?(channel: string): boolean
+  isKnownOrdinary?(channel: string): boolean
+  initialTimeline?: InitialTimeline
+  startupBootstrap?(): StartupTimelineRequest
+  onTimelineAuthors?(identities: DisplayIdentity[]): void
+  onInitialReadPosition?(channel: string, readSeq: number, asOfSeq: number): void
+}) {
   const transport = options.api ?? timelineApi(options.organizationId ?? '')
   const projected = new Set<string>()
   const sync = createSync({ ...options, api: {
@@ -25,7 +35,8 @@ export function createTopicSync(options: SyncOptions & { topicsApi?: TopicsApi; 
   } })
   const topics = createTopics(sync, { api: options.topicsApi ?? topicsApi(options.organizationId ?? ''),
     requestTimeoutMs: options.requestTimeoutMs, activity: options.activity,
-    initialTimeline: options.initialTimeline, isDm: options.isDm, isKnownOrdinary: options.isKnownOrdinary, channelAccess: options.channelAccess })
+    initialTimeline: options.initialTimeline, isDm: options.isDm, isKnownOrdinary: options.isKnownOrdinary, channelAccess: options.channelAccess,
+    startupBootstrap: options.startupBootstrap, onTimelineAuthors: options.onTimelineAuthors, onInitialReadPosition: options.onInitialReadPosition })
   function resolveDm(channel: string) {
     if (options.isDm?.(channel)) options.initialTimeline?.discard(channel)
     const c = sync.get().channels[channel]

@@ -32,7 +32,7 @@ export function seedTeardownCore(
     const history = core.step({ type: 'watch', channel }).effects.find(e => e.type === 'fetch_history')
     assert(history)
     core.step({ type: 'history_result', request: history.id, page: {
-      history_generation: FIXTURE_GENERATION, as_of_seq: 2, messages: [makeMessage(1, channel), makeMessage(2, channel)], has_more: false,
+      history_generation: FIXTURE_GENERATION, as_of_seq: 2, observed_seq: 2, messages: [makeMessage(1, channel), makeMessage(2, channel)], has_more: false,
     } })
     core.step({ type: 'event', connection: connect.id, event: {
       history_generation: FIXTURE_GENERATION, type: 'subscribed', channel_id: channel, caught_up_seq: 2,

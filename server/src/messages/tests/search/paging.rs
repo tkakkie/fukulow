@@ -1,4 +1,8 @@
 use super::*;
+use super::{
+    bounded_merge::ranked,
+    driving_term::{FIRST, selection},
+};
 use sqlx::PgConnection;
 
 #[fukulow_test::test]
@@ -142,6 +146,7 @@ async fn search_plan_limits_each_scope_and_uses_term_and_message_indexes(pool: P
     for channel in [f.public, second] {
         bulk(&f, channel, 1..=80, "needle matching", "10 minutes", false).await;
         bulk(&f, channel, 81..=105, "needle checking", "1 minute", false).await;
+        bulk(&f, channel, 501..=526, "matching", "20 minutes", false).await;
         bulk(
             &f,
             channel,
@@ -157,6 +162,9 @@ async fn search_plan_limits_each_scope_and_uses_term_and_message_indexes(pool: P
         .await
         .unwrap();
 
+    let scope = [f.public, second];
+    let tokens = ["needle", "matching"];
+    let candidates = ranked(&tokens);
     let plan: Value = crate::database::organization_read_only(
         &f.pools.app,
         f.org,
@@ -167,11 +175,16 @@ async fn search_plan_limits_each_scope_and_uses_term_and_message_indexes(pool: P
             ))
             .execute(&mut *tx)
             .await?;
+            assert_eq!(
+                selection(tx, f.org, &scope, &tokens, &candidates, FIRST).await?.0,
+                "dle"
+            );
             let sql = format!(
                 "EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE search_explain(
-                    '{}', '{{{},{second}}}', 'nee', '{{needle,matching}}', 'infinity', '{}', 20)",
+                    '{}', '{{{},{second}}}', '{{{}}}', '{{needle,matching}}', 'infinity', '{}', 20)",
                 f.org,
                 f.public,
+                candidates.join(","),
                 Uuid::max(),
             );
             let plan = sqlx::query_scalar(&sql)
@@ -208,22 +221,30 @@ async fn search_plan_limits_each_scope_and_uses_term_and_message_indexes(pool: P
     // B+Cv (#1303) drives the term index twice: the bounded LIMIT + 1 stream per
     // Channel, then the exact per-Channel fallback when the bounded page lacks its
     // lookahead (here 25 newer "needle checking" rows are rejected by the probe).
-    let driving_scans: Vec<_> = nodes
+    let indexes = |node: &&Value| node["Index Name"] == "message_search_terms_lookup";
+    fn condition(node: &Value) -> &str {
+        node["Index Cond"].as_str().unwrap()
+    }
+    let selection_loops = (scope.len() * candidates.len()) as u64;
+    let selection_scans: Vec<_> = nodes
         .iter()
-        .filter(|node| {
-            node["Index Name"] == "message_search_terms_lookup"
-                && node["Index Cond"]
-                    .as_str()
-                    .is_some_and(|cond| cond.contains("$3"))
-        })
-        .map(|node| node["Actual Rows"].as_f64())
+        .filter(|node| node["Node Type"] == "Limit" && node["Actual Loops"] == selection_loops)
+        .flat_map(|node| plan_nodes(node))
+        .filter(indexes)
         .collect();
-    assert!(driving_scans.contains(&Some(21.0)), "{plan}");
-    assert!(driving_scans.contains(&Some(46.0)), "{plan}");
+    assert_eq!(selection_scans.len(), 1, "{plan}");
     assert!(
-        driving_scans
-            .iter()
-            .all(|rows| rows.is_some_and(|rows| rows <= 46.0)),
+        condition(selection_scans[0]).contains("candidate.term"),
         "{plan}"
     );
+    assert!(
+        condition(selection_scans[0]).contains("ROW(created_at, message_id) < ROW"),
+        "{plan}"
+    );
+    let driving_scans: Vec<_> = nodes
+        .iter()
+        .filter(|node| indexes(node) && condition(node).contains("term = ((InitPlan"))
+        .map(|node| node["Actual Rows"].as_f64().unwrap())
+        .collect();
+    assert_eq!(driving_scans, [21.0, 46.0], "{plan}");
 }

@@ -11,6 +11,74 @@ fn unix_ms() -> u64 {
 }
 
 #[tokio::test(start_paused = true)]
+async fn split_pool_stats_emit_independent_sequences_and_outcomes() {
+    use database::PoolKind;
+
+    let pools = database::PoolConfig::configured(None, None)
+        .unwrap()
+        .connect_lazy_split(
+            "postgres://unused:unused@127.0.0.1:1/unused"
+                .parse()
+                .unwrap(),
+            None,
+        );
+    tokio::join!(
+        pools.general.close(),
+        pools.send_preflight.close(),
+        pools.send_admitted.close()
+    );
+    let output = Capture::default();
+    database::test_acquisitions(
+        async {
+            for (pool, kind, count) in [
+                (&pools.general, PoolKind::General, 1),
+                (&pools.send_preflight, PoolKind::SendPreflight, 2),
+                (&pools.send_admitted, PoolKind::SendAdmitted, 3),
+            ] {
+                for _ in 0..count {
+                    assert!(matches!(
+                        database::acquire_from(pool, kind).await,
+                        Err(sqlx::Error::PoolClosed)
+                    ));
+                }
+            }
+
+            let report = database::report_app_pools_periodically(pools, || "[0,1]".into());
+            tokio::pin!(report);
+            assert!(report.as_mut().now_or_never().is_none());
+            for _ in 0..2 {
+                tokio::time::advance(Duration::from_secs(1)).await;
+                assert!(report.as_mut().now_or_never().is_none());
+            }
+        }
+        .with_subscriber(output.subscriber()),
+    )
+    .await;
+    let rows = output.events();
+    assert_eq!(rows.len(), 6);
+    for (pool, closed, bins) in [
+        ("general", 1, "[0,1]"),
+        ("send_preflight", 2, "[]"),
+        ("send_admitted", 3, "[]"),
+    ] {
+        let samples: Vec<_> = rows
+            .iter()
+            .map(|row| &row["fields"])
+            .filter(|fields| fields["pool"] == pool)
+            .collect();
+        assert_eq!(samples.len(), 2);
+        for (index, fields) in samples.into_iter().enumerate() {
+            assert_eq!(fields["version"], 3);
+            assert_eq!(fields["sample_sequence"], index + 1);
+            assert_eq!(fields["sample_elapsed_ms"], 1000);
+            assert_eq!(fields["acquire_closed"], closed);
+            assert_eq!(fields["wait_count"], closed);
+            assert_eq!(fields["watermark_bins_json"], bins);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn periodic_samples_are_one_second_apart_and_logs_have_only_safe_fields() {
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://sensitive-user:sensitive-password@127.0.0.1:1/sensitive-db")
@@ -52,7 +120,8 @@ async fn periodic_samples_are_one_second_apart_and_logs_have_only_safe_fields() 
         for (i, event) in events.iter().enumerate() {
             let fields = event["fields"].as_object().unwrap();
             assert_eq!(fields["event"], "pool_stats");
-            assert_eq!(fields["version"], 2);
+            assert_eq!(fields["version"], 3);
+            assert_eq!(fields["pool"], "general");
             assert_eq!(fields["peak_counts_valid"], true);
             assert_eq!(fields["watermark_bins_json"], "[]");
             let started = fields["sample_started_unix_ms"].as_u64().unwrap();
@@ -65,6 +134,7 @@ async fn periodic_samples_are_one_second_apart_and_logs_have_only_safe_fields() 
             let mut expected = vec![
                 "event",
                 "version",
+                "pool",
                 "coverage",
                 "uncovered_paths",
                 "interval_ms",
@@ -112,6 +182,7 @@ async fn periodic_samples_are_one_second_apart_and_logs_have_only_safe_fields() 
             for (name, value) in fields {
                 if ![
                     "event",
+                    "pool",
                     "coverage",
                     "uncovered_paths",
                     "peak_counts_valid",

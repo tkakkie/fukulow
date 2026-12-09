@@ -2,6 +2,7 @@ import type { Message, TimelineItem, TimelinePage } from './api'
 import type { ChannelState, MoveVersion } from './protocol-types'
 import { MAIN_MESSAGE_LIMIT } from './protocol-types'
 import { selectMainTimeline } from './topic-selectors'
+import { knownMessageState } from './identity-order'
 
 export const SEARCH_WINDOW_LIMIT = 100
 export const SEARCH_PAGE_SIZE = 25
@@ -14,15 +15,18 @@ export type MainSearchWindow = {
   hasOlder: boolean
   hasNewer: boolean
   detached: boolean
+  staleTopics?: ReadonlySet<string>
 }
 
 export const itemMessage = (item: TimelineItem) => item.kind === 'message' ? item.message : item.topic.latest_message
 export const itemPosition = (item: TimelineItem) => item.kind === 'message' ? item.message.created_seq : item.topic.last_seq
 
 export function mainSearchLines(window: MainSearchWindow, suffix = window.tail) {
-  return selectMainTimeline(suffix,
+  const lines = selectMainTimeline(suffix,
     window.items.flatMap(item => item.kind === 'message' ? [item.message] : []),
     window.items.flatMap(item => item.kind === 'topic' ? [{ asOfSeq: window.watermark, summary: item.topic }] : []))
+  for (const line of lines) if (line.kind === 'topic' && window.staleTopics?.has(line.topicId)) line.messageCount = null
+  return lines
 }
 
 export function mainSearchBounds(window: MainSearchWindow, anchor: number) {
@@ -79,15 +83,25 @@ export function reconcileMainSearch(window: MainSearchWindow, channel: ChannelSt
 
 export function discardStaleMainRows(window: MainSearchWindow, channel: ChannelState,
   records: readonly Message[], moves: readonly MoveVersion[]) {
-  const changes = new Map(records.map(message => [message.id, message.version]))
-  const current = (message: Message) =>
-    (channel.versions[message.id]?.[0] ?? 0) <= message.version &&
-    (changes.get(message.id) ?? 0) <= message.version &&
-    !moves.some(move => move.channel_id === message.channel_id &&
-      move.root_id === (message.reply_root_id ?? message.id) && move.version > message.version)
-  const items = window.items.filter(item => current(itemMessage(item)))
-  const tail = window.tail.filter(current)
-  return items.length === window.items.length && tail.length === window.tail.length ? window : { ...window, items, tail }
+  const changes = new Map(records.map(message => [message.id, message]))
+  const current = (message: Message) => {
+    const state = knownMessageState(channel, message, changes.get(message.id) ?? message)
+    if (state && !state.deleted && state.topic_id === message.topic_id &&
+      !moves.some(move => move.channel_id === state.channel_id &&
+        move.root_id === (state.reply_root_id ?? state.id) && move.version > state.version)) return state
+  }
+  const items = window.items.flatMap(item => {
+    const message = current(itemMessage(item))
+    if (!message) return []
+    if (message === itemMessage(item)) return [item]
+    return [item.kind === 'message' ? { ...item, message } : { ...item, topic: { ...item.topic, latest_message: message } }]
+  })
+  const tail = window.tail.flatMap(message => { const state = current(message); return state ? [state] : [] })
+  const staleTopics = new Set(window.staleTopics)
+  for (const record of records) if (record.topic_id && record.version > Math.max(record.created_seq, window.watermark) &&
+    items.some(item => item.kind === 'topic' && item.topic.id === record.topic_id)) staleTopics.add(record.topic_id)
+  return staleTopics.size === (window.staleTopics?.size ?? 0) && items.length === window.items.length && items.every((item, i) => item === window.items[i]) &&
+    tail.length === window.tail.length && tail.every((message, i) => message === window.tail[i]) ? window : { ...window, items, tail, staleTopics }
 }
 
 export function capMainSearch(window: MainSearchWindow, last: number): MainSearchWindow {

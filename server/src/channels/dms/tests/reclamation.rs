@@ -130,7 +130,7 @@ async fn reclaimed_revision_cursors_fail_and_older_read_snapshots_stay_complete(
     crate::database::set_organization(&mut snapshot, f.org)
         .await
         .unwrap();
-    auth::members::require_current(&mut snapshot, &captured)
+    auth::member_access::require_current(&mut snapshot, &captured)
         .await
         .unwrap();
     f.deactivate(f.a).await;
@@ -172,7 +172,7 @@ async fn reclaimed_revision_cursors_fail_and_older_read_snapshots_stay_complete(
     let stale = crate::database::organization_read_only(
         &f.pools.app,
         f.org,
-        async |tx: &mut PgConnection| auth::members::require_current(tx, &captured).await,
+        async |tx: &mut PgConnection| auth::member_access::require_current(tx, &captured).await,
     )
     .await;
     assert_eq!(stale.err().unwrap().1, "organization_unavailable");

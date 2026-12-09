@@ -126,7 +126,8 @@ async fn throttle_error(response: Response) {
 
 #[fukulow_test::test]
 async fn full_email_budget_rejects_sign_ins_before_db_but_admits_password_change(pool: PgPool) {
-    let f = fixture(&pool).await;
+    let admin = crate::test_support::with_connection_budget(&pool, 8);
+    let f = fixture(&admin).await;
     let workers = Box::leak(Box::new(PasswordWorkers::new()));
     let queue_capacity = workers.waiting.available_permits();
     let app = app_with_workers(f.state.clone(), workers);
@@ -193,9 +194,9 @@ async fn owner_waits_for_wrong_passwords(
 ) {
     const IN_FLIGHT_ATTEMPTS: u8 = 3;
     let bound = u64::from(IN_FLIGHT_ATTEMPTS) + 1 + 1; // Owner operation and slack.
-    // Leave room for the pool to exceed B3 so its cap cannot mask a regression.
+    // Leave six general connections so the pool cannot mask a B3 regression.
     let pool = pool_options
-        .max_connections(6)
+        .max_connections(8)
         .connect_with(connect_options)
         .await
         .unwrap();

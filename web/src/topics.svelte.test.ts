@@ -1,6 +1,6 @@
 import topicProjectionFixtures from '../../contract/realtime/client/topic-projections.json'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { partitionScenarios, runClientScenarioAsync, type ClientScenario } from '../scripts/realtime-fixtures'
+import { partitionScenarios, runClientScenarioAsync, type ClientScenario } from '../scripts/realtime-scenarios'
 import { controllerClient } from './sync-test-helpers'
 import { topicsAdapter } from './topics.svelte'
 import { topicClient } from './topic-test-helpers'

@@ -19,7 +19,7 @@ export type NavigationIntent =
   | { type: 'close' }
   | { type: 'list' }
 export type NavigationFocus = 'composer' | 'composer-if-unfocused' | 'topic-summary' | 'heading' | 'tab' | 'reply-composer' | 'opener' | 'list'
-export type NavigationSnapshot = { target: NavigationTarget | null; searchResult?: SearchResultTarget; previousTab: PanelTab | null; focus: NavigationFocus; revision: number }
+export type NavigationSnapshot = { target: NavigationTarget | null; searchResult?: SearchResultTarget; searchVisit?: symbol; previousTab: PanelTab | null; focus: NavigationFocus; revision: number }
 export type NavigationBrowser = Pick<Window, 'location' | 'history' | 'addEventListener' | 'removeEventListener'>
 
 function historyEntry(browser: NavigationBrowser, target: NavigationTarget | null) {
@@ -37,14 +37,15 @@ export function createNavigation(browser: NavigationBrowser = window) {
   const initialTarget = parseNavigation(browser.location.href)
   const initial = historyEntry(browser, initialTarget)
   let snapshot: NavigationSnapshot = {
-    target: initialTarget, ...initial, previousTab: initial.searchResult ? initial.previousTab : null,
+    target: initialTarget, ...initial, searchVisit: initial.searchResult ? Symbol() : undefined, previousTab: initial.searchResult ? initial.previousTab : null,
     focus: initial.searchResult?.replyRootId ? 'reply-composer' : 'composer', revision: 0,
   }
   let opener: HTMLElement | null = null
   let returningTopicId: string | null = null
+  let startupListTarget: NavigationTarget | undefined
   const listeners = new Set<() => void>()
   const publish = (target: NavigationTarget | null, focus: NavigationFocus, previousTab: PanelTab | null = null, searchResult?: SearchResultTarget) => {
-    snapshot = { target, focus, previousTab, ...(searchResult ? { searchResult } : {}), revision: snapshot.revision + 1 }
+    snapshot = { target, focus, previousTab, ...(searchResult ? { searchResult, searchVisit: searchResult === snapshot.searchResult ? snapshot.searchVisit : Symbol() } : {}), revision: snapshot.revision + 1 }
     listeners.forEach(listener => listener())
   }
   const pop = () => {
@@ -70,6 +71,14 @@ export function createNavigation(browser: NavigationBrowser = window) {
       // The initial Channel list can resolve after the user has started interacting.
       publish(target, 'composer-if-unfocused')
     },
+    replaceStartupDefault(organizationId: string, previous: string | null, channelId: string | null) {
+      if (snapshot.target?.organizationId !== organizationId || snapshot.target.channelId !== previous ||
+        (previous === null && snapshot.target !== startupListTarget)) return
+      const target = { organizationId, channelId, topicId: null, panel: null }
+      startupListTarget = channelId === null ? target : undefined
+      browser.history.replaceState(null, '', serializeNavigation(target))
+      publish(target, channelId === null ? 'list' : 'composer-if-unfocused')
+    },
     getOpener: () => opener,
     getReturningTopicId: () => returningTopicId,
     openSearchResult(organizationId: string, result: SearchResultTarget) {
@@ -88,10 +97,11 @@ export function createNavigation(browser: NavigationBrowser = window) {
       publish(target, result.replyRootId ? 'reply-composer' : 'composer', previousTab, searchResult)
       return true
     },
-    leaveSearchResult() {
-      if (!snapshot.searchResult || !snapshot.target) return
+    leaveSearchResult(visit = snapshot.searchVisit) {
+      if (!snapshot.searchResult || !snapshot.target || snapshot.searchVisit !== visit) return false
       browser.history.replaceState({ navigationPreviousTab: snapshot.previousTab }, '', serializeNavigation(snapshot.target))
       publish(snapshot.target, snapshot.focus, snapshot.previousTab)
+      return true
     },
     navigate(intent: NavigationIntent, invoker?: HTMLElement | null) {
       const old = snapshot.target

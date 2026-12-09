@@ -4,7 +4,7 @@ use crate::test_support::{Blocked, Count, wait_blocked};
 use axum::extract::Query;
 use std::time::Duration;
 
-async fn snapshot(pool: &sqlx::PgPool) -> Value {
+pub(super) async fn snapshot(pool: &sqlx::PgPool) -> Value {
     sqlx::query_scalar(
         "SELECT jsonb_build_array( \
         (SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM accounts a), \

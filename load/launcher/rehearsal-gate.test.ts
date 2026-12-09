@@ -77,11 +77,23 @@ for (const explicit of ['selected', 'formal'] as const) {
     const f = fixture(t);
     f.formal.command = ['node', 'load/move/run.ts', '--diagnostic', '--out', f.formal.out];
     f.selected.command = ['node', 'load/move/run.ts', '--diagnostic', '--out', f.selected.out, '--rehearsal'];
-    f[explicit].command.push(`--commit=${diagnosticCommit}`, '--sizes=100', '--round=1', '--read-lanes=all');
+    f[explicit].command.push(`--commit=${diagnosticCommit}`, '--sizes=100', '--round=1', '--read-lanes=all', '--send-rate=250');
     f.writeQueue();
     assert.equal(f.verify(), null);
   });
 }
+
+test('the gate requires the same calibrated diagnostic send rate in both jobs', t => {
+  const f = fixture(t);
+  f.selected.command.push('--send-rate=160');
+  f.writeQueue();
+  assert.match(f.verify() ?? '', /command must match/);
+  f.formal.command.push('--send-rate=120');
+  assert.match(f.verify() ?? '', /command must match/);
+  f.formal.command.pop();
+  f.formal.command.push('--send-rate', '160');
+  assert.equal(f.verify(), null);
+});
 
 test('an ungated job never reads rehearsal artifacts', t => {
   const ungated = fixture(t).makeJob('ungated');
@@ -319,7 +331,7 @@ test('a newer failed rehearsal with equivalent options blocks an older pass rega
   f.selected.command = ['node', 'load/move/run.ts', '--out', f.selected.out, '--diagnostic', '--rehearsal'];
   const retry = f.makeJob('retry', true);
   retry.command = ['/usr/local/bin/node', './load/move/run.ts', '--round=1', '--read-lanes=all', '--rehearsal',
-    `--commit=${diagnosticCommit}`, '--diagnostic', '--sizes=100', `--out=${relative(retry.worktree, retry.out)}`, '--'];
+    `--commit=${diagnosticCommit}`, '--diagnostic', '--sizes=100', '--send-rate=250', `--out=${relative(retry.worktree, retry.out)}`, '--'];
   f.queue.jobs.unshift(retry);
   f.writeQueue();
   f.writeStatus({ ...status, outcome: 'result-failure', finished: '2026-11-29T10:01:00+09:00' }, retry);

@@ -6,7 +6,7 @@ import { timeouts } from '../runtime.ts';
 // A single psql session makes exhaustive keyset pagination practical and keeps
 // the prepared statement on the same connection across snapshots.
 export async function withSession<T>(container: string, db: string, app: boolean,
-  work: (sql: (text: string) => Promise<string>) => Promise<T>) {
+  work: (sql: (text: string, timeoutMs?: number) => Promise<string>) => Promise<T>) {
   const child = spawn('docker', ['exec', '-i', ...(app ? appSessionArguments : []), container,
     'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-U', app ? 'fukulow_app' : 'fukulow', '-d', db]);
   const lines = createInterface({input: child.stdout})[Symbol.asyncIterator]();
@@ -20,8 +20,8 @@ export async function withSession<T>(container: string, db: string, app: boolean
   const marker = 'D3R_QUERY_DONE';
   let completed = false;
   try {
-    const result = await work(async text => {
-      const timer = setTimeout(() => child.kill('SIGKILL'), timeouts.psql);
+    const result = await work(async (text, timeoutMs = timeouts.psql) => {
+      const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
       try {
         child.stdin.write(`${text}\n\\echo ${marker}\n`);
         const rows: string[] = [];

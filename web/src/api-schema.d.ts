@@ -235,6 +235,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Delete a Message. */
+        post: operations["delete_message"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/edit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Edit a Message. */
+        post: operations["edit_message"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/move": {
         parameters: {
             query?: never;
@@ -246,6 +280,40 @@ export interface paths {
         put?: never;
         /** Move the entire Reply chain identified by a root or descendant Message. */
         post: operations["move_chain"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/reactions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Set the current Member's Reaction on a Message. */
+        post: operations["set_reaction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/reactions/{emoji}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the Members who reacted to a readable Message with the given emoji. */
+        get: operations["list_reactors"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -392,6 +460,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["dm_changes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/orgs/{org}/initial-timeline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_initial_timeline"];
         put?: never;
         post?: never;
         delete?: never;
@@ -948,6 +1032,14 @@ export interface components {
             /** Format: uuid */
             id: string;
         };
+        DeleteMessageRequest: {
+            /** Format: int64 */
+            expected_version: number;
+            /** Format: uuid */
+            history_generation?: string | null;
+            /** Format: uuid */
+            operation_id: string;
+        };
         DisplayIdentity: {
             deactivated: boolean;
             /** Format: uuid */
@@ -1006,6 +1098,16 @@ export interface components {
             id: string;
             name: string;
         };
+        EditMessageRequest: {
+            /** @description 1..=4000 Unicode scalar values; no NUL or whitespace-only body. Stored without trimming. */
+            body: string;
+            /** Format: int64 */
+            expected_version: number;
+            /** Format: uuid */
+            history_generation?: string | null;
+            /** Format: uuid */
+            operation_id: string;
+        };
         ErrorBody: {
             error: string;
         };
@@ -1022,6 +1124,28 @@ export interface components {
         Identity: {
             member: components["schemas"]["Member"];
             organization: components["schemas"]["Organization"];
+        };
+        InitialTimeline: {
+            authors: components["schemas"]["AuthorIdentities"];
+            channel: components["schemas"]["InitialTimelineChannel"];
+            /** Format: uuid */
+            channel_id: string;
+            /** @description Subscribe after this page's event watermark in its history generation. */
+            page: components["schemas"]["TimelineProjection"];
+            /**
+             * Format: int64
+             * @description The requesting Member's read position for this Channel, equal to the Channel list's `read_seq` in the same snapshot.
+             */
+            read_seq: number;
+        };
+        InitialTimelineChannel: {
+            archived: boolean;
+            kind: components["schemas"]["ChannelKind"];
+            /** @description The Channel name. Null for a DM. */
+            name: string | null;
+        };
+        InitialTimelineResponse: {
+            timeline: components["schemas"]["InitialTimeline"] | null;
         };
         InvitePage: {
             invites: components["schemas"]["OutstandingInvite"][];
@@ -1128,12 +1252,26 @@ export interface components {
              */
             created_seq: number;
             deleted: boolean;
+            /**
+             * Format: date-time
+             * @description UTC timestamp of the last Edit. Omitted for unedited Messages and tombstones.
+             */
+            edited_at?: string;
             /** Format: uuid */
             history_generation: string;
             /** Format: uuid */
             id: string;
             /** @description Persisted accepted ids, sorted by UUID, with current retained display names. */
             mentions?: components["schemas"]["Mention"][];
+            /** @description The authenticated viewer's emoji at the same Reaction version, on per-viewer reads. */
+            my_reactions?: components["schemas"]["ReactionEmoji"][];
+            /** @description Current Reaction counts for a live Message when hydrated. */
+            reactions?: components["schemas"]["ReactionCount"][];
+            /**
+             * Format: int64
+             * @description Last Reaction event position, or zero if the Message has never had a Reaction change.
+             */
+            reactions_version?: number;
             /**
              * Format: uuid
              * @description Stable root even when the parent is outside the loaded window; null for a non-Reply.
@@ -1153,11 +1291,11 @@ export interface components {
             topic_id: string | null;
             /**
              * Format: int64
-             * @description Last Channel event position affecting this state.
+             * @description Last Channel event position affecting the body, Topic or deleted state.
              */
             version: number;
         };
-        MessageEvent: (components["schemas"]["MessageStateEvent"] | components["schemas"]["MessageMoveEvent"]) & {
+        MessageEvent: (components["schemas"]["MessageStateEvent"] | components["schemas"]["MessageMoveEvent"] | components["schemas"]["MessageReactionEvent"]) & {
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -1187,6 +1325,19 @@ export interface components {
             /** Format: int64 */
             version: number;
         };
+        MessageMutationResponse: {
+            /** @description Current Message or tombstone, which may be newer than the original outcome. */
+            message: components["schemas"]["Message"];
+            /** Format: uuid */
+            operation_id: string;
+            /** @description Deleted state from this operation's original outcome, including on a retry. */
+            outcome_deleted: boolean;
+            /**
+             * Format: int64
+             * @description Version from this operation's original outcome, including on a retry.
+             */
+            outcome_version: number;
+        };
         MessagePage: {
             /**
              * Format: int64
@@ -1203,6 +1354,37 @@ export interface components {
             history_generation: string;
             /** @description Always ascending created_seq (newest last), including latest and before_seq pages. */
             messages: components["schemas"]["Message"][];
+            /**
+             * Format: int64
+             * @description Committed Channel position seen by the page snapshot, even for a fixed as_of_seq.
+             */
+            observed_seq: number;
+        };
+        /** @description A Reaction position carrying its original delta and the current aggregate. */
+        MessageReactionEvent: {
+            /** Format: uuid */
+            actor_member_id: string;
+            /** Format: uuid */
+            channel_id: string;
+            deleted: boolean;
+            emoji: components["schemas"]["ReactionEmoji"];
+            /** Format: uuid */
+            history_generation: string;
+            kind: components["schemas"]["ReactionEventKind"];
+            /** Format: uuid */
+            message_id: string;
+            /** Format: uuid */
+            operation_id: string;
+            present: boolean;
+            reactions?: components["schemas"]["ReactionCount"][];
+            /**
+             * Format: int64
+             * @description The current Reaction version, which may be ahead of this replayed position.
+             */
+            reactions_version: number;
+            /** Format: int64 */
+            seq: number;
+            type: components["schemas"]["MessageEventType"];
         };
         /** @description Live and replayed messages have exactly the same canonical shape. */
         MessageStateEvent: {
@@ -1311,6 +1493,62 @@ export interface components {
             id: string;
             role: components["schemas"]["Role"];
         };
+        ReactionCount: {
+            /** Format: int64 */
+            count: number;
+            emoji: components["schemas"]["ReactionEmoji"];
+        };
+        /** @enum {string} */
+        ReactionEmoji: "👍" | "👎" | "❤️" | "😂" | "😮" | "😢" | "🎉" | "🙏" | "👀" | "✅" | "❌" | "🤔" | "👏" | "🙌" | "🔥" | "💯" | "🚀" | "⭐" | "⚠️" | "🆗";
+        /** @enum {string} */
+        ReactionEventKind: "reaction";
+        ReactionRequest: {
+            emoji: components["schemas"]["ReactionEmoji"];
+            /** Format: uuid */
+            history_generation?: string | null;
+            /** Format: uuid */
+            member_id: string;
+            /** Format: uuid */
+            operation_id: string;
+            present: boolean;
+        };
+        ReactionResponse: {
+            deleted: boolean;
+            emoji: components["schemas"]["ReactionEmoji"];
+            /** Format: uuid */
+            history_generation: string;
+            /** Format: uuid */
+            member_id: string;
+            /** Format: uuid */
+            message_id: string;
+            my_reactions: components["schemas"]["ReactionEmoji"][];
+            /**
+             * Format: int64
+             * @description Channel position observed alongside the current Reaction state.
+             */
+            observed_seq: number;
+            /**
+             * Format: int64
+             * @description Position allocated by the original operation, null for a no-op.
+             */
+            operation_event_seq: number | null;
+            /** Format: uuid */
+            operation_id: string;
+            /** @description Outcome of this operation, including on a retry. */
+            present: boolean;
+            reactions: components["schemas"]["ReactionCount"][];
+            /** Format: int64 */
+            reactions_version: number;
+        };
+        ReactorPage: {
+            /** @description Member display identities, including deactivated Members. */
+            members: components["schemas"]["DisplayIdentity"][];
+            /**
+             * Format: uuid
+             * @description Null when this page exhausts the list.
+             */
+            next_cursor: string | null;
+        };
         ReadPosition: {
             /** Format: uuid */
             history_generation: string;
@@ -1347,6 +1585,11 @@ export interface components {
             history_generation: string;
             /** @description Root and all descendants, ascending by seq. Projection only: never moves the sync cursor. */
             messages: components["schemas"]["Message"][];
+            /**
+             * Format: int64
+             * @description Committed Channel position observed in the same snapshot as this page.
+             */
+            observed_seq: number;
             /** Format: uuid */
             root_id: string;
         };
@@ -1504,7 +1747,7 @@ export interface components {
             /** Format: uuid */
             channel_id: string;
             /** @description The initial subscription resumes from this page's generation and event watermark. */
-            page: components["schemas"]["TimelinePage"];
+            page: components["schemas"]["TimelineProjection"];
         };
         Subscribe: {
             /**
@@ -1548,7 +1791,11 @@ export interface components {
             kind: "message";
             message: components["schemas"]["Message"];
         };
-        TimelinePage: {
+        TimelinePage: components["schemas"]["TimelineProjection"] & {
+            /** @description Readable display identities for distinct senders represented in this page. */
+            authors: components["schemas"]["AuthorIdentities"];
+        };
+        TimelineProjection: {
             /** Format: int64 */
             as_of_seq: number;
             /** @description More items exist at W in the requested direction (older for the initial page). */
@@ -1557,6 +1804,11 @@ export interface components {
             history_generation: string;
             /** @description Ascending W-relative positions. Continue older from the first or newer from the last. */
             items: components["schemas"]["TimelineItem"][];
+            /**
+             * Format: int64
+             * @description Committed Channel position observed in the same snapshot as this page.
+             */
+            observed_seq: number;
         };
         TimelineTopic: {
             /**
@@ -1573,6 +1825,11 @@ export interface components {
             has_more: boolean;
             /** Format: uuid */
             history_generation: string;
+            /**
+             * Format: int64
+             * @description Committed Channel position observed in the same snapshot as this page.
+             */
+            observed_seq: number;
             /** @description Ascending W-relative positions. Continue older from the first or newer from the last. */
             topics: components["schemas"]["TopicSummary"][];
         };
@@ -1614,6 +1871,11 @@ export interface components {
             as_of_seq: number;
             /** Format: uuid */
             history_generation: string;
+            /**
+             * Format: int64
+             * @description Committed Channel position observed in the same snapshot as this summary.
+             */
+            observed_seq: number;
             topic: components["schemas"]["TopicSummary"];
         };
         UnreadChannel: components["schemas"]["Channel"] & {
@@ -1698,6 +1960,7 @@ export type CreateChannelRequest = components['schemas']['CreateChannelRequest']
 export type CreateInviteRequest = components['schemas']['CreateInviteRequest'];
 export type CreateSection = components['schemas']['CreateSection'];
 export type CreatedSection = components['schemas']['CreatedSection'];
+export type DeleteMessageRequest = components['schemas']['DeleteMessageRequest'];
 export type DisplayIdentity = components['schemas']['DisplayIdentity'];
 export type Dm = components['schemas']['Dm'];
 export type DmChanges = components['schemas']['DmChanges'];
@@ -1706,9 +1969,13 @@ export type DmKind = components['schemas']['DmKind'];
 export type DmList = components['schemas']['DmList'];
 export type DmListChanged = components['schemas']['DmListChanged'];
 export type DmPeer = components['schemas']['DmPeer'];
+export type EditMessageRequest = components['schemas']['EditMessageRequest'];
 export type ErrorBody = components['schemas']['ErrorBody'];
 export type ErrorEvent = components['schemas']['ErrorEvent'];
 export type Identity = components['schemas']['Identity'];
+export type InitialTimeline = components['schemas']['InitialTimeline'];
+export type InitialTimelineChannel = components['schemas']['InitialTimelineChannel'];
+export type InitialTimelineResponse = components['schemas']['InitialTimelineResponse'];
 export type InvitePage = components['schemas']['InvitePage'];
 export type InviteResponse = components['schemas']['InviteResponse'];
 export type ListMessagesQuery = components['schemas']['ListMessagesQuery'];
@@ -1722,7 +1989,9 @@ export type Message = components['schemas']['Message'];
 export type MessageEvent = components['schemas']['MessageEvent'];
 export type MessageEventType = components['schemas']['MessageEventType'];
 export type MessageMoveEvent = components['schemas']['MessageMoveEvent'];
+export type MessageMutationResponse = components['schemas']['MessageMutationResponse'];
 export type MessagePage = components['schemas']['MessagePage'];
+export type MessageReactionEvent = components['schemas']['MessageReactionEvent'];
 export type MessageStateEvent = components['schemas']['MessageStateEvent'];
 export type MessageStateKind = components['schemas']['MessageStateKind'];
 export type MoveChainRequest = components['schemas']['MoveChainRequest'];
@@ -1735,6 +2004,12 @@ export type OrdinaryChannelKind = components['schemas']['OrdinaryChannelKind'];
 export type Organization = components['schemas']['Organization'];
 export type OrganizationCapabilities = components['schemas']['OrganizationCapabilities'];
 export type OutstandingInvite = components['schemas']['OutstandingInvite'];
+export type ReactionCount = components['schemas']['ReactionCount'];
+export type ReactionEmoji = components['schemas']['ReactionEmoji'];
+export type ReactionEventKind = components['schemas']['ReactionEventKind'];
+export type ReactionRequest = components['schemas']['ReactionRequest'];
+export type ReactionResponse = components['schemas']['ReactionResponse'];
+export type ReactorPage = components['schemas']['ReactorPage'];
 export type ReadPosition = components['schemas']['ReadPosition'];
 export type ReadPositionChanged = components['schemas']['ReadPositionChanged'];
 export type RenameSection = components['schemas']['RenameSection'];
@@ -1765,6 +2040,7 @@ export type Subscribed = components['schemas']['Subscribed'];
 export type TimelineItem = components['schemas']['TimelineItem'];
 export type TimelineMessage = components['schemas']['TimelineMessage'];
 export type TimelinePage = components['schemas']['TimelinePage'];
+export type TimelineProjection = components['schemas']['TimelineProjection'];
 export type TimelineTopic = components['schemas']['TimelineTopic'];
 export type TopicPage = components['schemas']['TopicPage'];
 export type TopicSummary = components['schemas']['TopicSummary'];
@@ -2221,7 +2497,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
+            /** @description channel list admission unavailable when the queue is full or the wait expires; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
             503: {
                 headers: {
                     /** @description no-store */
@@ -3136,7 +3412,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description history_generation_changed; Client message id reused with different body, Channel, normalized Topic name or reply target; channel_archived; new DM send: dm_peer_deactivated or dm_peer_access_lapsed */
+            /** @description history_generation_changed; Client message id reused with different body, Channel, normalized Topic name or reply target; channel_archived; new Reply to a deleted parent: message_deleted; new DM send: dm_peer_deactivated or dm_peer_access_lapsed */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3183,7 +3459,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Send admission queue is full or the 30 second admission wait expired (Retry-After 1 through 5, jittered), or a send-limiter tracking cap is full (Retry-After 1, nothing charged); persistence has not started; retry with the same client_message_id; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
+            /** @description A send preflight connection timeout returns send admission unavailable before the charge. A full send admission queue or expired 30 second admission wait returns the same error (Retry-After 1 through 5, jittered for all three). A full send-limiter tracking cap returns send limiter unavailable (Retry-After 1, nothing charged). Persistence has not started; retry with the same client_message_id; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
             503: {
                 headers: {
                     /** @description no-store */
@@ -3275,6 +3551,254 @@ export interface operations {
                 };
             };
             /** @description Projection watermark admission unavailable; Retry-After gives retry seconds; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
+            503: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    /** @description Jittered retry delay in seconds (1 through 5) */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_message: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                id: string;
+                message_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeleteMessageRequest"];
+            };
+        };
+        responses: {
+            /** @description Original Delete outcome and current tombstone */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageMutationResponse"];
+                };
+            };
+            /** @description Invalid input */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Account Session unavailable */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description delete_not_allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description organization_unavailable or channel not found for an inaccessible Channel or Message */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description operation_conflict, channel_archived, message_deleted, version_conflict, or history_generation_changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Delete request body exceeds the size limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Delete requires an application/json content type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description send_rate_limited */
+            429: {
+                headers: {
+                    /** @description Whole seconds until the next token; at least 1 */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Database or worker failure, including unknown COMMIT outcome; retry with the same operation_id */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description message_writes_disabled before authentication or input processing without Retry-After. send admission unavailable or send limiter unavailable includes Retry-After; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
+            503: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    /** @description Jittered retry delay in seconds (1 through 5) */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    edit_message: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                id: string;
+                message_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EditMessageRequest"];
+            };
+        };
+        responses: {
+            /** @description Original Edit outcome and current Message */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageMutationResponse"];
+                };
+            };
+            /** @description Invalid input; body must be 1..=4000 scalars, nonblank and NUL-free */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Account Session unavailable */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description edit_not_allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description organization_unavailable or channel not found for an inaccessible Channel or Message */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description operation_conflict, channel_archived, message_deleted, version_conflict, history_generation_changed, dm_peer_deactivated, or dm_peer_access_lapsed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Edit request body exceeds the size limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Edit requires an application/json content type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description send_rate_limited */
+            429: {
+                headers: {
+                    /** @description Whole seconds until the next token; at least 1 */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Database or worker failure, including unknown COMMIT outcome; retry with the same operation_id */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description message_writes_disabled before authentication or input processing without Retry-After. send admission unavailable or send limiter unavailable includes Retry-After; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
             503: {
                 headers: {
                     /** @description no-store */
@@ -3389,6 +3913,235 @@ export interface operations {
                 };
             };
             /** @description Channel writer admission unavailable; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
+            503: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    /** @description Jittered retry delay in seconds (1 through 5) */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    set_reaction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                id: string;
+                message_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReactionRequest"];
+            };
+        };
+        responses: {
+            /** @description Committed Reaction, canonical retry, or no-op */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReactionResponse"];
+                };
+            };
+            /** @description Invalid input */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Account Session unavailable */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description reaction_not_own */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description organization_unavailable or channel not found for an inaccessible Channel or Message */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description operation_conflict, channel_archived, message_deleted, history_generation_changed, dm_peer_deactivated, or dm_peer_access_lapsed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Reaction request body exceeds the size limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Reaction requires an application/json content type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description emoji_unknown or reaction_limit */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description reaction_rate_limited */
+            429: {
+                headers: {
+                    /** @description Delay until a token is available in whole seconds (at least 1) */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Database or worker failure, including unknown COMMIT outcome; retry with the same operation_id */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description reaction_writes_disabled before authentication or input processing without Retry-After. Temporary writer admission or limiter saturation includes Retry-After; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
+            503: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    /** @description Jittered retry delay in seconds (1 through 5) */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_reactors: {
+        parameters: {
+            query?: {
+                /** @description Exclusive continuation from the previous page. */
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                org: string;
+                id: string;
+                message_id: string;
+                /** @description Catalog emoji */
+                emoji: components["schemas"]["ReactionEmoji"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current reactors in ascending Member ID order */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReactorPage"];
+                };
+            };
+            /** @description Invalid input */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Account Session unavailable */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description organization_unavailable or channel not found for an inaccessible Channel or Message */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description message_deleted */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description emoji_unknown */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Database failure */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
             503: {
                 headers: {
                     /** @description no-store */
@@ -4342,6 +5095,91 @@ export interface operations {
                 };
             };
             /** @description This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
+            503: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    /** @description Jittered retry delay in seconds (1 through 5) */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_initial_timeline: {
+        parameters: {
+            query?: {
+                /** @description Defaults to the first visible active ordinary Channel in Channel-list order. */
+                channel_id?: string;
+                /** @description Expected Organization history generation, if known. */
+                history_generation?: string;
+            };
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Initial Timeline, Channel header, Channel read position and readable authors in one snapshot; null for an empty default selection */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InitialTimelineResponse"];
+                };
+            };
+            /** @description Invalid Organization id or query parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Account Session unavailable */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description organization_unavailable or channel not found; inaccessible and unknown Channels are identical */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description history_generation_changed for a stale Organization epoch */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Database failure or commit barrier timeout */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Projection watermark admission unavailable; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
             503: {
                 headers: {
                     /** @description no-store */
@@ -6202,6 +7040,8 @@ export interface operations {
             query?: {
                 /** @description Selected Channel. Defaults to the first visible active Channel in the list. */
                 channel_id?: string;
+                /** @description Set to false for the Channel list alone. The Timeline is then null and `channel_id` is ignored. */
+                timeline?: boolean;
             };
             header?: never;
             path: {
@@ -6211,7 +7051,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Visible active Channels and the selected Channel's initial Timeline with its author identities */
+            /** @description Visible active Channels with counts and history generation. Includes the selected Channel's initial Timeline and authors by default */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -6220,7 +7060,7 @@ export interface operations {
                     "application/json": components["schemas"]["StartupResponse"];
                 };
             };
-            /** @description Invalid Organization or Channel id */
+            /** @description Invalid Organization id or query parameters */
             400: {
                 headers: {
                     [name: string]: unknown;

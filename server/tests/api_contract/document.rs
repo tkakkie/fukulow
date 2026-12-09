@@ -11,14 +11,15 @@ use tower::ServiceExt;
 use utoipa::OpenApi;
 use uuid::Uuid;
 
-use crate::support::app_state;
+use crate::app_state;
 
 pub(super) const HTTP_METHODS: [&str; 8] = [
     "get", "put", "post", "delete", "options", "head", "patch", "trace",
 ];
 // Every operation documents the common shutdown response.
-pub(super) const EXPECTED_API_OPERATIONS: usize = 54;
-const EXPECTED_RESPONSE_OBJECT_COUNT: usize = 405;
+pub(super) const EXPECTED_API_OPERATIONS: usize = 59;
+// Capacity refusals share the existing 503 Response Object with shutdown.
+const EXPECTED_RESPONSE_OBJECT_COUNT: usize = 454;
 
 pub(super) fn committed_openapi() -> Value {
     serde_json::from_str(include_str!("../../../openapi.json")).unwrap()

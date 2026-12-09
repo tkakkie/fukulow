@@ -31,7 +31,7 @@ async fn channel_manager_concurrent_revoke_leave_role_and_removal_preserve_manag
             let (reader, _) = f.user("guest").await;
             f.add(reader).await;
             let mut blocker = f.pools.admin.begin().await.unwrap();
-            auth::members::lock_organization(&mut blocker, f.org)
+            auth::organizations::lock_organization(&mut blocker, f.org)
                 .await
                 .unwrap();
             let mut tasks = Vec::new();

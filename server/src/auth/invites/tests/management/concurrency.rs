@@ -24,7 +24,9 @@ async fn invite_management_rechecks_role_activity_and_revision_under_lock(pool: 
                 StatusCode::OK
             );
             let mut blocker = pool.begin().await.unwrap();
-            members::lock_organization(&mut blocker, org).await.unwrap();
+            organizations::lock_organization(&mut blocker, org)
+                .await
+                .unwrap();
             let pending = tokio::spawn({
                 let state = state.clone();
                 let target = id(&i);
@@ -88,7 +90,9 @@ async fn invite_management_rechecks_role_activity_and_revision_under_lock(pool: 
     )
     .await;
     let mut blocker = pool.begin().await.unwrap();
-    members::lock_organization(&mut blocker, org).await.unwrap();
+    organizations::lock_organization(&mut blocker, org)
+        .await
+        .unwrap();
     let pending = tokio::spawn({
         let state = state.clone();
         let target = id(&owner_invite);

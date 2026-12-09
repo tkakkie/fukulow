@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import type { Point } from './model.ts';
 export const org="md5('org')::uuid",member="md5('member-1')::uuid",channel="md5('channel-1')::uuid";
 export const begin=`BEGIN; DO $$ BEGIN PERFORM set_config('fukulow.organization_id',${org}::text,true); END $$; SET LOCAL statement_timeout='850s'; SET LOCAL lock_timeout='840s';`;
-export const barrier=(shared:boolean)=>`SELECT pg_advisory_xact_lock${shared?'_shared':''}(hashtextextended(${org}::text||'/'||${channel}::text,135));`;
+export const barrier=(shared:boolean,channelId=channel)=>`SELECT pg_advisory_xact_lock${shared?'_shared':''}(hashtextextended(${org}::text||'/'||${channelId}::text,135));`;
 export function fixture(point:Point,publicChannels:number) {
   const channels=['join','reactivate'].includes(point.operation)?publicChannels:1;
   let sql=readFileSync(new URL('seed.sql',import.meta.url),'utf8').replaceAll('@members@',String(point.members)).replaceAll('@topics@',String(point.topics)).replaceAll('@channels@',String(channels)).replaceAll('@guest@',String(point.operation==='guest-grant'));
@@ -32,22 +32,34 @@ export function mutation(p:Point):string {
   }
 }
 export const revoke=`DELETE FROM channel_members WHERE organization_id=${org} AND channel_id=${channel} AND member_id=${member};`;
-export const sender=`${barrier(false)}
-WITH next AS (UPDATE channel_message_sequences SET seq=seq+1 WHERE organization_id=${org} AND channel_id=${channel} RETURNING seq)
+export const senderStatement=(channelId=channel,messageId='sender-probe')=>`${barrier(false,channelId)}
+WITH next AS (UPDATE channel_message_sequences SET seq=seq+1 WHERE organization_id=${org} AND channel_id=${channelId} RETURNING seq)
 INSERT INTO messages (organization_id,id,channel_id,seq,sender,client_message_id,body,created_at)
-SELECT ${org},md5('sender-probe')::uuid,${channel},seq,md5('member-0')::uuid,md5('sender-probe')::uuid,'probe',timestamptz '2026-11-01' FROM next;`;
+SELECT ${org},md5('${messageId}')::uuid,${channelId},seq,md5('member-0')::uuid,md5('${messageId}')::uuid,'probe',timestamptz '2026-11-01' FROM next;`;
+export const sender=senderStatement();
 export const baselineRows=`SELECT COALESCE(jsonb_agg(to_jsonb(p) ORDER BY channel_id,member_id),'[]') FROM channel_read_positions p WHERE organization_id=${org};`;
 export const stats=`SELECT jsonb_object_agg(relname,jsonb_build_object('insert',n_tup_ins,'update',n_tup_upd,'delete',n_tup_del)) FROM pg_stat_user_tables WHERE relname IN ('channel_read_positions','topic_read_positions');`;
-// Use current production count SQL verbatim: this also measures Mention counts.
-export function countSql(){const text=readFileSync(new URL('../../server/src/messages/unread/counts.rs',import.meta.url),'utf8');const sql=/const LIST_COUNTS_SQL: &str = r#"([\s\S]*?)"#;/.exec(text)?.[1];if(!sql)throw new Error('counts source drift');return sql;}
 const serverSource = (file: string) => readFileSync(new URL(`../../server/src/${file}`, import.meta.url), 'utf8');
+export const countSource = 'messages/unread/counts.rs';
+// Use current production count SQL verbatim: this also measures Mention counts.
+export function countSql(source = serverSource){const sql=/const LIST_COUNTS_SQL: &str = r#"([\s\S]*?)"#;/.exec(source(countSource))?.[1];if(!sql)throw new Error('counts source drift');return sql;}
 
-export const projectionSources = [
-  'messages/topics/projection.rs',
-  'messages/mentions.rs',
-  'auth/members.rs',
-  'auth/history.rs',
-] as const;
+const projectionFile = 'messages/topics/projection.rs';
+const mentionsFile = 'messages/mentions.rs';
+
+function mentionPageSource(source: typeof serverSource) {
+  const template = /^pub\(super\) fn page_sql\(page: &str, order: &str\) -> String \{\s*format!\(\s*"((?:[^"\\]|\\[\s\S])*)",\s*crate::auth::([a-z_]\w*)::GENERATION_SQL,\s*crate::auth::([a-z_]\w*)::RETAINED_IDENTITIES_SQL\s*\)\s*\}/m.exec(source(mentionsFile));
+  if (!template) {
+    throw new Error(`${mentionsFile} source drift: expected mentions::page_sql format and arguments`);
+  }
+  const [, format, history, members] = template;
+  return { format, historyFile: `auth/${history}.rs`, membersFile: `auth/${members}.rs` };
+}
+
+export function projectionSources(source = serverSource) {
+  const { membersFile, historyFile } = mentionPageSource(source);
+  return [projectionFile, mentionsFile, membersFile, historyFile] as const;
+}
 
 function interpolateSql(template: string, source: string, substitutions: [string, string[]][]): string {
   for (const [placeholder, values] of substitutions) {
@@ -62,16 +74,14 @@ function interpolateSql(template: string, source: string, substitutions: [string
   return template;
 }
 
-function wrapMentionPage(page: string, order: string): string {
-  const [, mentionsFile, membersFile, historyFile] = projectionSources;
-  const template = /^pub\(super\) fn page_sql\(page: &str, order: &str\) -> String \{\s*format!\(\s*"((?:[^"\\]|\\[\s\S])*)",\s*crate::auth::history::GENERATION_SQL,\s*crate::auth::members::RETAINED_IDENTITIES_SQL\s*\)\s*\}/m.exec(serverSource(mentionsFile))?.[1];
-  if (!template) throw new Error(`${mentionsFile} source drift: expected mentions::page_sql format and arguments`);
-  const identities = /const RETAINED_IDENTITIES_SQL: &str =\s*"([^"\\]+)";/.exec(serverSource(membersFile))?.[1];
+function wrapMentionPage(page: string, order: string, source: typeof serverSource): string {
+  const { format, membersFile, historyFile } = mentionPageSource(source);
+  const identities = /const RETAINED_IDENTITIES_SQL: &str =\s*"([^"\\]+)";/.exec(source(membersFile))?.[1];
   if (!identities) throw new Error(`${membersFile} source drift: expected RETAINED_IDENTITIES_SQL literal`);
-  const generation = /const GENERATION_SQL: &str =\s*"([^"\\]+)";/.exec(serverSource(historyFile))?.[1];
+  const generation = /const GENERATION_SQL: &str =\s*"([^"\\]+)";/.exec(source(historyFile))?.[1];
   if (!generation) throw new Error(`${historyFile} source drift: expected GENERATION_SQL literal`);
   // Rust removes the newline and leading whitespace after each continuation.
-  const sql = JSON.parse('"' + template.replace(/\\\r?\n\s*/g, '') + '"') as string;
+  const sql = JSON.parse('"' + format.replace(/\\\r?\n\s*/g, '') + '"') as string;
   return interpolateSql(sql, mentionsFile, [
     ['{}', [generation, identities]],
     ['{page}', [page]],
@@ -79,9 +89,9 @@ function wrapMentionPage(page: string, order: string): string {
   ]);
 }
 
-export function projectionSql(): string {
-  const [file] = projectionSources;
-  const source = serverSource(file);
+export function projectionSql(readSource = serverSource, newer = false, visibilitySql?: string): string {
+  const file = projectionFile;
+  const source = readSource(file);
   const projection = /^pub\(in crate::messages\) fn page_sql\(\) -> String \{\s*page_sql_in_direction\(false\)\s*\}\s*pub\(in crate::messages\) fn page_sql_in_direction\(newer: bool\) -> String \{\n([\s\S]*?)\n\}/m.exec(source)?.[1];
   const format = /^([\s\S]*?)    let sql = format!\(\s*r#"([\s\S]*?)"#,([\s\S]*)$/.exec(projection ?? '');
   if (!format) throw new Error(`${file} source drift: expected older-page SQL builder and template`);
@@ -105,12 +115,12 @@ export function projectionSql(): string {
     throw new Error(`${file} source drift: expected projection format arguments and mentions::page_sql call`);
   }
 
-  // readArgs uses the older-page direction with no cursor. Keep the range
-  // expression as written so PostgreSQL handles the NULL cursor at execution.
-  const order = 'DESC';
-  const range = (position: string, bigint = '') => `${position} <= LEAST($5${bigint}, $6${bigint} - 1)`;
-  // The fixture only uses ordinary Channels.
-  const visibility = `SELECT EXISTS (SELECT 1 FROM channels c JOIN users u ON u.organization_id=c.organization_id
+  const order = newer ? 'ASC' : 'DESC';
+  const range = (position: string, bigint = '') => newer
+    ? `${position} > $6${bigint} AND ${position} <= $5${bigint}`
+    : `${position} <= LEAST($5${bigint}, $6${bigint} - 1)`;
+  // Historical D paired reads used this equivalent predicate on ordinary Channels.
+  const visibility = visibilitySql ?? `SELECT EXISTS (SELECT 1 FROM channels c JOIN users u ON u.organization_id=c.organization_id
     WHERE c.organization_id=$1 AND c.id=$4 AND u.id=$2 AND u.membership_revision=$3 AND u.deactivated_at IS NULL
     AND ((c.visibility='public' AND u.role<>'guest') OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.organization_id=$1 AND cm.channel_id=$4 AND cm.member_id=$2 AND cm.membership_revision=$3)))`;
   const page = interpolateSql(template, file, [
@@ -120,16 +130,16 @@ export function projectionSql(): string {
     ['{positioned_range}', [range('last_seq')]],
     ['{order}', [order, order, order, order]],
   ]);
-  return wrapMentionPage(page, `p.last_seq ${order}`);
+  return wrapMentionPage(page, `p.last_seq ${order}`, readSource);
 }
 function inheritTopicOrdinals(sql: string, topic: string, position: string, anchor: string) {
-  const ordinals = 'COALESCE(tr.read_ordinal, 0) AS read_ordinal,\n        COALESCE(tr.read_own_ordinal, 0) AS read_own_ordinal';
-  if (!sql.includes(ordinals) || !sql.includes(anchor)) throw new Error('Topic ordinal SQL source drift');
-  return sql.replace(ordinals,
-    'COALESCE(tr.read_ordinal, g.ordinal, 0) AS read_ordinal,\n        COALESCE(tr.read_own_ordinal, g.own_ordinal, 0) AS read_own_ordinal'
-  ).replace(anchor, `    LEFT JOIN LATERAL (
+  const fallback = ') END, 0) AS read_other_ordinal';
+  if (sql.split(fallback).length !== 2 || sql.split(anchor).length !== 2) throw new Error('Topic ordinal SQL source drift');
+  return sql.replace(fallback, ') END, g.ordinal - g.own_ordinal, 0) AS read_other_ordinal')
+    .replace(anchor, `    LEFT JOIN LATERAL (
         SELECT o.* FROM message_count_ordinals($1, ${position}.channel_id, ${topic}, $2, ${position}.initial_seq) o
         WHERE tr.read_seq IS NULL AND ${position}.initial_seq IS NOT NULL
+            AND ${position}.snapshot_id IS NULL
         OFFSET 0
     ) g ON true
 ${anchor}`);
@@ -149,7 +159,7 @@ PREPARE counts(uuid,uuid,bigint,uuid[]) AS ${counts};
 PREPARE projection(uuid,uuid,bigint,uuid,bigint,bigint,bigint,bool,uuid) AS ${projection};`;}
 export const argsQuery=`SELECT json_build_object('org',${org},'member',${member},'revision',(SELECT membership_revision FROM users WHERE organization_id=${org} AND id=${member}),'channel',${channel},'w',(SELECT seq FROM channel_message_sequences WHERE organization_id=${org} AND channel_id=${channel}),'channels',(SELECT array_agg(id ORDER BY id)::text FROM channels WHERE organization_id=${org}));`;
 export function readArgs(a:Record<string,string|number>){return {counts:`('${a.org}','${a.member}',${a.revision},'${a.channels}'::uuid[])`,projection:`('${a.org}','${a.member}',${a.revision},'${a.channel}',${a.w},NULL,51,true,NULL)`};}
-export function postGrant(topics:number,initial=topics) {return `
+export function postGrant(topics:number,initial=topics,analyze=true,preserveHistory=false) {return `
 -- Post-grant history: own sends, other sends, direct Mentions and main timeline.
 INSERT INTO messages (organization_id,id,channel_id,seq,sender,client_message_id,body,topic_id,created_at)
 SELECT ${org},md5('new-'||c.id||'-'||g)::uuid,c.id,${initial}+1+g,
@@ -159,8 +169,8 @@ FROM channels c,generate_series(1,${topics}+2)g WHERE c.organization_id=${org};
 INSERT INTO message_mentions (organization_id,channel_id,message_id,member_id)
 SELECT organization_id,channel_id,id,${member} FROM messages WHERE organization_id=${org} AND body='new' AND seq%2=0;
 UPDATE channel_message_sequences SET seq=${initial}+${topics}+3 WHERE organization_id=${org};
-UPDATE topics t SET last_seq=m.seq,message_count=2 FROM messages m WHERE m.organization_id=${org} AND m.body='new' AND m.topic_id=t.id AND t.organization_id=${org};
-ANALYZE;`;}
+UPDATE topics t SET last_seq=m.seq,message_count=${preserveHistory ? 't.message_count+1' : '2'} FROM messages m WHERE m.organization_id=${org} AND m.body='new' AND m.topic_id=t.id AND t.organization_id=${org};
+${analyze?'ANALYZE;':''}`;}
 export const sparse=`INSERT INTO topic_read_positions (organization_id,channel_id,member_id,topic_id,read_seq)
 SELECT ${org},t.channel_id,${member},t.id,t.last_seq FROM topics t WHERE t.organization_id=${org} AND split_part(t.name,' ',2)::int%10=0
 ON CONFLICT (organization_id,channel_id,member_id,topic_id) DO UPDATE SET read_seq=GREATEST(topic_read_positions.read_seq,EXCLUDED.read_seq);`;

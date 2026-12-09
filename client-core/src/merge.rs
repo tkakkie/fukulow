@@ -1,14 +1,16 @@
 use crate::{engine::Step, *};
-use fukulow_api::Message;
+use fukulow_api::{Message, MessageStateKind};
 use std::{collections::BTreeMap, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Source {
-    Window,
+    Window(i64),
     Ack,
     Stream,
     Events,
-    Projection,
+    MutationStream,
+    MutationEvents,
+    Projection(Option<i64>),
 }
 
 pub(super) fn same_message(a: &Message, b: &Message) -> bool {
@@ -21,20 +23,59 @@ pub(super) fn same_message(a: &Message, b: &Message) -> bool {
         && a.sender == b.sender
         && a.body == b.body
         && a.created_at == b.created_at
+        && a.edited_at == b.edited_at
         && a.topic_id == b.topic_id
         && a.reply_to == b.reply_to
         && a.reply_root_id == b.reply_root_id
         && a.mentions == b.mentions
+        && crate::reactions::same_reactions(a, b)
 }
 impl Step<'_> {
-    /// A Create's envelope position is its creation position; a mismatched Create is
-    /// dropped rather than moving the cursor past a different event.
-    pub(crate) fn envelope_consistent(
-        kind: fukulow_api::MessageStateKind,
-        seq: i64,
-        message: &Message,
+    pub(super) fn reaction_position_consistent(event: &fukulow_api::MessageReactionEvent) -> bool {
+        event.seq > 0
+            && event.reactions_version >= event.seq
+            && event.deleted == event.reactions.is_none()
+    }
+
+    pub fn merge_reaction_position(
+        &mut self,
+        event: fukulow_api::MessageReactionEvent,
+        source: Source,
     ) -> bool {
-        !matches!(kind, fukulow_api::MessageStateKind::Create) || message.created_seq == seq
+        if !Self::reaction_position_consistent(&event) {
+            self.restart_channel_history(event.channel_id);
+            return false;
+        }
+        let (id, seq) = (event.channel_id, event.seq);
+        self.observe_reaction_event(event);
+        self.merge_event(id, Vec::new(), source, Some(seq));
+        true
+    }
+
+    pub(crate) fn envelope_consistent(kind: MessageStateKind, seq: i64, message: &Message) -> bool {
+        match kind {
+            // Replay can hydrate a Create with a later version or tombstone.
+            MessageStateKind::Create => message.created_seq == seq,
+            MessageStateKind::Edit | MessageStateKind::Delete => {
+                message.created_seq < seq
+                    && seq <= message.version
+                    && (!matches!(kind, MessageStateKind::Delete) || message.deleted)
+            }
+        }
+    }
+    pub(super) fn merge_message_position(
+        &mut self,
+        kind: MessageStateKind,
+        seq: i64,
+        message: Message,
+        source: Source,
+    ) {
+        let source = match (kind, source) {
+            (MessageStateKind::Create, _) => source,
+            (_, Source::Stream) => Source::MutationStream,
+            _ => Source::MutationEvents,
+        };
+        self.merge_event(message.channel_id, vec![message], source, Some(seq));
     }
     pub fn merge_move(&mut self, event: fukulow_api::MessageMoveEvent, source: Source) {
         if event.seq < 1 || event.version != event.seq {
@@ -107,14 +148,23 @@ impl Step<'_> {
     pub fn merge_event(
         &mut self,
         id: Uuid,
-        records: Vec<Message>,
+        mut records: Vec<Message>,
         source: Source,
         event_seq: Option<i64>,
     ) {
-        let Some((accepted, positions)) = self.admit(id, records, source, event_seq) else {
+        let observed_seq = match source {
+            Source::Window(observed) => Some(observed),
+            Source::Projection(observed) => observed,
+            _ => None,
+        };
+        self.observe_message_reactions(id, &mut records, observed_seq);
+        let Some((mut accepted, positions)) = self.admit(id, records, source, event_seq) else {
             return;
         };
-        self.emit_records(id, source, accepted);
+        if matches!(source, Source::Projection(_)) {
+            accepted.retain(|m| m.deleted || m.version > m.created_seq);
+        }
+        self.emit_records(id, accepted);
         self.advance_cursor(id, source, &positions);
     }
 
@@ -132,11 +182,12 @@ impl Step<'_> {
                 if m.deleted {
                     m.body = None;
                     m.mentions = None;
+                    m.edited_at = None;
                 }
                 m
             })
             .collect();
-        if source == Source::Projection
+        if matches!(source, Source::Projection(_))
             && valid.iter().all(|m| {
                 !m.deleted
                     && m.version == m.created_seq
@@ -160,13 +211,16 @@ impl Step<'_> {
             event_seq.into_iter().collect()
         };
         let mut accepted = Vec::new();
+        let mut learned_tombstone = false;
         let mut recovery = false;
+        let mut recover_retired_edit = false;
         let mut incoming: BTreeMap<Uuid, Message> = BTreeMap::new();
         for m in &valid {
-            if incoming
-                .get(&m.id)
-                .is_none_or(|held| m.version > held.version)
-            {
+            if incoming.get(&m.id).is_none_or(|held| {
+                (!held.deleted || m.deleted)
+                    && (m.version > held.version
+                        || (m.version == held.version && m.deleted && !held.deleted))
+            }) {
                 incoming.insert(m.id, m.clone());
             }
         }
@@ -176,17 +230,24 @@ impl Step<'_> {
         let c = self.channel(id);
         let mut messages = None;
         for mut m in incoming {
+            let position = c
+                .messages
+                .partition_point(|entry| entry.created_seq < m.created_seq);
+            let held = c.messages.get(position).filter(|entry| entry.id == m.id);
             if c.moved_roots
                 .get(&m.reply_root_id.unwrap_or(m.id))
                 .is_some_and(|seq| m.version < *seq)
+                || held.is_some_and(|held| held.version > m.version || (held.deleted && !m.deleted))
             {
                 continue;
             }
             // An evicted root floor makes unheld stream or ACK state ambiguous.
             // Keep its position as a gap target until a covering event read hydrates it.
-            if matches!(source, Source::Ack | Source::Stream)
-                && m.version < c.retired_move_through
-                && !c.messages.iter().any(|held| held.id == m.id)
+            if matches!(
+                source,
+                Source::Ack | Source::Stream | Source::MutationStream
+            ) && m.version < c.retired_move_through
+                && held.is_none()
             {
                 let seq = if source == Source::Ack {
                     Some(m.created_seq)
@@ -202,40 +263,51 @@ impl Step<'_> {
             if m.version > m.created_seq || m.deleted {
                 c.mutation_seq = c.mutation_seq.max(m.version);
             }
-            if let Some((version, deleted, _)) = c.versions.get(&m.id) {
-                if *version > m.version || (*deleted && !m.deleted) {
-                    continue;
-                }
-            } else if !c.messages.iter().any(|held| held.id == m.id)
+            let version_evidence = c.versions.get(&m.id);
+            if let Some((version, deleted, _)) = version_evidence
+                && (*version > m.version || (*deleted && !m.deleted))
+            {
+                continue;
+            }
+            if held.is_none()
                 && (c
                     .retired_through
                     .is_some_and(|through| m.created_seq <= through)
                     || c.retired_versions
                         .iter()
                         .any(|r| r.start <= m.created_seq && m.created_seq <= r.end))
-                && (source == Source::Stream || source == Source::Ack)
             {
-                recovery = true;
-                continue;
+                if matches!(source, Source::Stream | Source::Ack) {
+                    recovery = true;
+                    continue;
+                }
+                if source == Source::MutationStream && !m.deleted && version_evidence.is_none() {
+                    // A retired identity may have been deleted. Leave authoritative reads in flight.
+                    recover_retired_edit |= c.snapshot_seq.is_none_or(|w| w < m.version);
+                    continue;
+                }
+            }
+            if m.deleted {
+                // Reaction-only deletion can leave a live body that was formatted again.
+                learned_tombstone |= match held {
+                    Some(held) => !held.deleted,
+                    None => version_evidence.is_none_or(|(_, deleted, _)| !deleted),
+                };
             }
             // Creation-only state needs no retained floor once its body is evicted.
             if (m.deleted || m.version > m.created_seq)
-                && c.versions.get(&m.id) != Some(&(m.version, m.deleted, m.created_seq))
+                && version_evidence != Some(&(m.version, m.deleted, m.created_seq))
             {
                 Rc::make_mut(&mut c.versions).insert(m.id, (m.version, m.deleted, m.created_seq));
             }
-            let position = c
-                .messages
-                .partition_point(|entry| entry.created_seq < m.created_seq);
-            if let Some(held) = c.messages.get(position).filter(|entry| entry.id == m.id) {
-                if held.version > m.version {
-                    continue;
-                }
-                if held.version == m.version {
+            if let Some(held) = held {
+                if held.version == m.version && held.deleted == m.deleted {
                     let mentions = m.mentions;
+                    let edited_at = m.edited_at;
                     m = (**held).clone();
                     if !m.deleted {
                         m.mentions = mentions;
+                        m.edited_at = m.edited_at.or(edited_at);
                     }
                 }
                 accepted.push(m.clone());
@@ -244,7 +316,10 @@ impl Step<'_> {
                 }
             } else {
                 accepted.push(m.clone());
-                if source == Source::Projection {
+                if matches!(
+                    source,
+                    Source::Projection(_) | Source::MutationStream | Source::MutationEvents
+                ) {
                     continue;
                 }
             }
@@ -262,14 +337,14 @@ impl Step<'_> {
         if let Some(messages) = messages {
             c.messages = Rc::new(messages);
         }
-        if source != Source::Projection
+        if !matches!(source, Source::Projection(_))
             && let Some(max) = positions.iter().copied().max()
             && (c.held_through.is_some() || c.cursor.is_none_or(|cursor| max > cursor))
         {
             c.held_through = Some(c.held_through.unwrap_or(0).max(max));
         }
         if c.messages.len() > MAIN_MESSAGE_LIMIT {
-            let older = source == Source::Window
+            let older = matches!(source, Source::Window(_))
                 && valid
                     .last()
                     .zip(c.messages.last())
@@ -282,20 +357,20 @@ impl Step<'_> {
             c.messages = Rc::new(c.messages[start..start + MAIN_MESSAGE_LIMIT].to_vec());
             c.has_older = true;
         }
+        self.out.learned_deletion |= learned_tombstone;
         self.cap_versions(id, TOTAL_MESSAGE_LIMIT);
-        if recovery && self.channel(id).watched {
-            // A snapshot started before this rejected state cannot satisfy its recovery.
-            self.invalidate(id, false);
+        if (recovery || recover_retired_edit) && self.channel(id).watched {
+            if recovery {
+                // A snapshot started before this rejected state cannot satisfy its recovery.
+                self.invalidate(id, false);
+            }
             self.history(id, Page::Latest, None);
         }
         self.settle(id, &valid);
         Some((accepted, positions))
     }
 
-    fn emit_records(&mut self, id: Uuid, source: Source, mut accepted: Vec<Message>) {
-        if source == Source::Projection {
-            accepted.retain(|m| m.deleted || m.version > m.created_seq);
-        }
+    pub(super) fn emit_records(&mut self, id: Uuid, accepted: Vec<Message>) {
         if !accepted.is_empty() {
             if let Some((_, records)) = self
                 .out
@@ -317,7 +392,7 @@ impl Step<'_> {
     }
 
     fn advance_cursor(&mut self, id: Uuid, source: Source, positions: &[i64]) {
-        if source == Source::Window || source == Source::Projection {
+        if matches!(source, Source::Window(_) | Source::Projection(_)) {
             return;
         }
         let c = self.channel(id);
@@ -333,20 +408,25 @@ impl Step<'_> {
                 }),
         );
         let mut merged = coalesce(ranges);
-        if (source == Source::Stream || source == Source::Events)
-            && let Some(mut cursor) = c.cursor
+        if matches!(
+            source,
+            Source::Stream | Source::Events | Source::MutationStream | Source::MutationEvents
+        ) && let Some(mut cursor) = c.cursor
             && cursor
                 .checked_add(1)
                 .is_some_and(|next| positions.contains(&next))
         {
+            let previous = cursor;
             while merged
                 .first()
                 .is_some_and(|r| r.start <= cursor.saturating_add(1))
             {
                 cursor = cursor.max(merged.remove(0).end);
             }
-            c.cursor = Some(cursor);
+            self.cover_reaction_creates(id, previous, cursor);
+            self.channel(id).cursor = Some(cursor);
         }
+        let c = self.channel(id);
         if merged.len() > MAIN_MESSAGE_LIMIT {
             c.forgotten_through = Some(
                 c.forgotten_through
@@ -386,9 +466,84 @@ pub(super) fn coalesce(mut ranges: Vec<Range>) -> Vec<Range> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::message as message_fixture;
 
     fn r(start: i64, end: i64) -> Range {
         Range { start, end }
+    }
+
+    #[test]
+    fn rereading_a_tombstone_reports_its_identity_after_both_maps_evict_it() {
+        let channel = Uuid::nil();
+        let mut core = Core::new(Uuid::from_u128(2));
+        let mut setup = Step::new(&mut core);
+        let view = setup.channel(channel);
+        view.watched = true;
+        view.versions = Rc::new(
+            (3..)
+                .take(TOTAL_MESSAGE_LIMIT)
+                .map(|seq| (Uuid::from_u128(seq as u128), (seq + 1, false, seq)))
+                .collect(),
+        );
+        let mut reactions = (3..)
+            .take(TOTAL_MESSAGE_LIMIT)
+            .map(|seq| {
+                let mut message: Message =
+                    serde_json::from_value(message_fixture(seq, seq)).unwrap();
+                message.reactions_version = Some(seq as i64);
+                message.reactions = Some(Vec::new());
+                message
+            })
+            .collect::<Vec<_>>();
+        setup.finish();
+
+        let mut tombstone: Message = serde_json::from_value(message_fixture(1, 2)).unwrap();
+        tombstone.deleted = true;
+        tombstone.body = None;
+        for _ in 0..2 {
+            let mut step = Step::new(&mut core);
+            step.observe_message_reactions(channel, &mut reactions, None);
+            assert_eq!(step.channel(channel).reactions.len(), TOTAL_MESSAGE_LIMIT);
+            step.merge(channel, vec![tombstone.clone()], Source::Projection(None));
+            assert_eq!(step.finish().deleted_bodies, [tombstone.id]);
+
+            let view = core.channel(channel).unwrap();
+            assert!(view.messages.is_empty());
+            assert!(!view.reactions.contains_key(&tombstone.id));
+            assert_eq!(view.versions.len(), TOTAL_MESSAGE_LIMIT);
+            assert!(!view.versions.contains_key(&tombstone.id));
+        }
+    }
+
+    #[test]
+    fn projection_tombstone_reports_the_body_after_reaction_deletion() {
+        let channel = Uuid::nil();
+        let mut core = Core::new(Uuid::from_u128(2));
+        let mut message: Message = serde_json::from_value(message_fixture(1, 1)).unwrap();
+        let mut step = Step::new(&mut core);
+        step.channel(channel).watched = true;
+        step.merge(channel, vec![message.clone()], Source::Projection(None));
+        assert!(step.finish().deleted_bodies.is_empty());
+        assert!(core.channel(channel).unwrap().messages.is_empty());
+
+        let event = serde_json::from_value(serde_json::json!({
+            "type": "message", "kind": "reaction", "history_generation": Uuid::nil(),
+            "channel_id": channel, "seq": 2, "message_id": message.id,
+            "actor_member_id": Uuid::nil(), "emoji": "👍", "present": true,
+            "operation_id": Uuid::nil(), "reactions_version": 2, "deleted": true,
+        }))
+        .unwrap();
+        let mut step = Step::new(&mut core);
+        step.merge_reaction_position(event, Source::Events);
+        assert_eq!(step.finish().deleted_bodies, [message.id]);
+
+        message.version = 3;
+        message.deleted = true;
+        message.body = None;
+        let mut step = Step::new(&mut core);
+        let id = message.id;
+        step.merge(channel, vec![message], Source::Projection(None));
+        assert_eq!(step.finish().deleted_bodies, [id]);
     }
 
     #[test]

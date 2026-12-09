@@ -2,21 +2,24 @@
   import type { FocusableTarget } from './focus-management'
   import type { KeymapPlatform } from './keymap'
   import { getShortcutGroups } from './keymap-format'
+  import { messageWritesEnabled as defaultMessageWritesEnabled } from './message-writes'
   import Dialog from './ui/Dialog.svelte'
 
   let {
     open = false,
     platform,
+    messageWritesEnabled = defaultMessageWritesEnabled,
     returnFocusFallback = null,
     onclose,
   }: {
     open?: boolean
     platform?: KeymapPlatform
+    messageWritesEnabled?: boolean
     returnFocusFallback?: FocusableTarget | null
     onclose?: () => void
   } = $props()
 
-  const groups = $derived(getShortcutGroups(platform))
+  const groups = $derived(getShortcutGroups(platform, { messageWritesEnabled }))
 </script>
 
 <Dialog

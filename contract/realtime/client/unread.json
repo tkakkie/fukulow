@@ -51,7 +51,7 @@
         "owner": [
           "#143"
         ],
-        "note": "Not executed by the production web controller: it serializes Channel-list fetches, so these overlapping requests cannot run unchanged. Executed against the independent P8 reference merge in web/scripts/realtime-fixtures.test.ts with broken-rule checks. Production serialization, stale-baseline selection and timeout/retry with the older response last are tested separately in web/src/unread.test.ts (#143)."
+        "note": "Not executed by the production web controller: it serializes Channel-list fetches, so these overlapping requests cannot run unchanged. Executed against the independent P8 reference merge in web/scripts/realtime-scenarios.test.ts with broken-rule checks. Production serialization, stale-baseline selection and timeout/retry with the older response last are tested separately in web/src/unread.test.ts (#143)."
       },
       "steps": [
         {"input":{"type":"session_start"}},
@@ -88,7 +88,7 @@
         "owner": [
           "#143"
         ],
-        "note": "Not executed by the production web controller: it serializes Channel-list fetches, so these overlapping requests cannot run unchanged. Executed against the independent P8 reference merge in web/scripts/realtime-fixtures.test.ts with broken-rule checks. Production serialization, stale-baseline selection and timeout/retry with the older response last are tested separately in web/src/unread.test.ts (#143)."
+        "note": "Not executed by the production web controller: it serializes Channel-list fetches, so these overlapping requests cannot run unchanged. Executed against the independent P8 reference merge in web/scripts/realtime-scenarios.test.ts with broken-rule checks. Production serialization, stale-baseline selection and timeout/retry with the older response last are tested separately in web/src/unread.test.ts (#143)."
       },
       "steps": [
         {"input":{"type":"session_start"}},

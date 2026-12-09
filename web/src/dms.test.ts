@@ -113,6 +113,22 @@ it('O5 coalesces with Retry-After and does not restart the independent schedule 
   c.close()
 })
 
+it('rejects an oversized discovery page and applies a valid retry in the next delta slot', async () => {
+  const c = client()
+  const dms = Array.from({ length: 51 }, (_, i) => dm(`oversized-${i}`))
+  c.api.changes.mockResolvedValueOnce(ok({ dms, next_cursor: 'oversized', caught_up: true }))
+  await c.ready()
+  expect(c.dms.get()).toMatchObject({ rows: [], request: undefined, lanes: { delta: { attempt: 1, error: true, stopped: false } } })
+  expect(c.processed).not.toHaveBeenCalled()
+
+  c.rows = [dm('valid')]
+  await vi.advanceTimersByTimeAsync(15_000)
+  expect(c.api.changes.mock.calls.filter(([q]) => q.lane === 'delta').map(([q]) => q)).toEqual([{ lane: 'delta' }, { lane: 'delta' }])
+  expect(c.dms.get()).toMatchObject({ request: undefined, lanes: { delta: { attempt: 0, cursor: 'delta-cursor', error: false } } })
+  expect(c.dms.get().rows.map(row => row.identity.id)).toEqual(['valid'])
+  c.close()
+})
+
 it('unknown open outcome traverses authorized pages while definitive refusals never retry POST', async () => {
   const c = client(); await c.ready()
   c.api.open.mockResolvedValueOnce({ ok: false, kind: 'network' })
@@ -232,6 +248,42 @@ it('the fenced-open re-read falls back to list recovery and never leaves open() 
   expect(c.dms.get()).toMatchObject({ busy: false, rows: [] }); expect(c.dms.get().recoveryPeer).toBeUndefined(); c.close()
 })
 
+it.each<[string, Dm[]]>([
+  ['null dms', null as unknown as Dm[]],
+  ['oversized page', Array.from({ length: 51 }, (_, i) => dm(i === 0 ? 'A' : String(i)))],
+  ['null peer', [{ ...dm('A'), peer: null as unknown as Dm['peer'] }]],
+  ['malformed baseline position', [dm('A', { as_of_seq: 1.5 })]],
+  ['missing baseline count', [dm('A', { main_unread_count: undefined })]],
+])('a fenced-open re-read with %s recovers the confirmed DM and lets a later open apply', async (_case, dms) => {
+  const c = client(); await c.ready()
+  const reply = held<Result<Dm>>()
+  c.api.open.mockReturnValueOnce(reply.promise)
+  c.api.list.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', dms, next_cursor: null }))
+  const opening = c.dms.open('peer-A')
+  c.activity.notice({ type: 'dm_list_changed' })
+  reply.resolve(ok(dm('A')))
+  await opening
+  expect(c.api.list).toHaveBeenCalledWith({ channel_id: ['A'] }, expect.any(AbortSignal))
+  expect(c.dms.get()).toMatchObject({ busy: false, recoveryPeer: 'peer-A' })
+  expect(c.select).not.toHaveBeenCalled()
+
+  c.api.open.mockResolvedValueOnce(ok(dm('B')))
+  await c.dms.open('peer-B')
+  expect(c.select.mock.calls).toEqual([['B']])
+  expect(c.dms.get().selected).toBe('B')
+  c.close()
+})
+
+it('a null open response enters recovery and lets a later open apply', async () => {
+  const c = client(); await c.ready()
+  c.api.open.mockResolvedValueOnce(ok(null as unknown as Dm))
+  await c.dms.open('peer-A')
+  expect(c.dms.get()).toMatchObject({ busy: false, recoveryPeer: 'peer-A' })
+  c.api.open.mockResolvedValueOnce(ok(dm('B')))
+  await c.dms.open('peer-B')
+  expect(c.select.mock.calls).toEqual([['B']]); c.close()
+})
+
 it('peer refusal never automatically resends or renews and only explicit renewal clears its send block', async () => {
   const c = client(); c.rows = [dm('A')]; await c.ready()
   c.dms.peerRefusal('A', { ok: false, kind: 'http', status: 409, error: 'dm_peer_access_lapsed' })
@@ -257,6 +309,27 @@ it('terminal Session or Organization loss stops discovery recovery and timers', 
   expect(c.api.changes).toHaveBeenCalledTimes(calls); expect(c.api.open).not.toHaveBeenCalled(); expect(c.api.list).not.toHaveBeenCalled()
   c.close()
   }
+})
+
+it('a terminal response from retired discovery or open work cannot close the replacement history', async () => {
+  const c = client(10_000)
+  const discovery = held<Awaited<ReturnType<DmsApi['changes']>>>(), opening = held<Result<Dm>>()
+  c.api.changes.mockReturnValueOnce(discovery.promise)
+  c.api.open.mockReturnValueOnce(opening.promise)
+  await c.ready()
+  const old = c.dms.open('peer-old')
+  c.dms.resetHistory()
+  c.rows = [dm('current')]
+  await c.ready()
+  const unavailable = { ok: false, kind: 'http', status: 404, error: 'organization_unavailable' } as const
+  discovery.resolve(unavailable)
+  opening.resolve(unavailable)
+  await old; await flush()
+  c.dms.browse(); await vi.advanceTimersByTimeAsync(1000)
+  expect(c.dms.get()).toMatchObject({ closed: false, busy: false, message: '' })
+  expect(c.dms.get().lanes.browse.done).toBe(true)
+  expect(c.dms.get().rows.map(row => row.identity.id)).toEqual(['current'])
+  c.close()
 })
 
 it('disconnect fences responses and close cancels abort-ignoring work across Organization replacement', async () => {

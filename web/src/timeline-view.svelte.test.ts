@@ -2,6 +2,7 @@ import { flushSync, mount, tick, unmount } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
 import { MAIN_MESSAGE_LIMIT, REPLY_MESSAGE_LIMIT } from './protocol-types'
 import { channel, fakeNetwork, ok, record, sentBy, settle } from './adapter-test-helpers.svelte'
+import { dm } from './dm-test-helpers'
 import { repliesAdapter } from './replies.svelte'
 import type { SearchPresentation } from './search-anchor.svelte'
 import { createSession } from './session'
@@ -20,7 +21,7 @@ it('keeps a full Main projection attached when an own send re-pins before the ne
   const net = fakeNetwork()
   const messages = Array.from({ length: MAIN_MESSAGE_LIMIT }, (_, i) => record(i + 1, 'A'))
   const history_generation = messages[0].history_generation
-  net.pages.A = ok({ history_generation, as_of_seq: MAIN_MESSAGE_LIMIT, messages, has_more: false })
+  net.pages.A = ok({ history_generation, as_of_seq: MAIN_MESSAGE_LIMIT, observed_seq: MAIN_MESSAGE_LIMIT, messages, has_more: false })
   const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...net.options() })
   net.lists[0].resolve(ok({ history_generation, channels: [channel('A')] }))
   const host = dom.doc.createElement('div')
@@ -35,7 +36,7 @@ it('keeps a full Main projection attached when an own send re-pins before the ne
 
     const ch = syncAdapter(session.sync).channel('A')
     const topics = topicsAdapter(session.topics, 'A')
-    const setMainPinned = vi.spyOn(topics, 'setMainPinned')
+    const bindMainPin = vi.spyOn(topics, 'bindMainPin')
     const instance = mount(Timeline, {
       target: host as unknown as Element,
       props: { channel: ch, topics, channelId: 'A', selfId: 'me' },
@@ -47,7 +48,7 @@ it('keeps a full Main projection attached when an own send re-pins before the ne
       scroll.clientHeight = 600
       scroll.scrollTop = 1000
       scroll.dispatchEvent(new MiniDomEvent('scroll'))
-      expect(setMainPinned).toHaveBeenLastCalledWith(false)
+      expect(bindMainPin.mock.lastCall?.[0]()).toBe(false)
 
       ch.setDraft('own Message')
       host.querySelector('form')!.dispatchEvent(new MiniDomEvent('submit', { bubbles: true, cancelable: true }))
@@ -71,12 +72,101 @@ it('keeps a full Main projection attached when an own send re-pins before the ne
   }
 })
 
+it.each(['send', 'new Messages button'])('reloads a full, unpinned DM projection via %s', async (action) => {
+  vi.useFakeTimers()
+  const net = fakeNetwork()
+  const messages = Array.from({ length: MAIN_MESSAGE_LIMIT }, (_, i) => record(i + 1, 'D'))
+  const { history_generation } = messages[0]
+  net.pages.D = ok({ history_generation, as_of_seq: MAIN_MESSAGE_LIMIT, observed_seq: MAIN_MESSAGE_LIMIT, messages, has_more: false })
+  const direct = dm('D', {
+    history_generation,
+    as_of_seq: MAIN_MESSAGE_LIMIT, read_seq: MAIN_MESSAGE_LIMIT,
+    unread_count: 0, main_unread_count: 0,
+  })
+  const { id, kind, peer } = direct
+  const session = createSession({
+    selfId: 'me', onEnded: vi.fn(), ...net.options(),
+    dmsApi: {
+      list: async () => ok({ history_generation, dms: [direct], next_cursor: null }),
+      changes: async ({ lane }) => ok({ dms: [{ id, kind, peer }], caught_up: true, next_cursor: lane }),
+      open: async () => ok(direct),
+    },
+  })
+  net.lists[0].resolve(ok({ history_generation, channels: [] }))
+  const host = dom.doc.createElement('div')
+  dom.doc.body.appendChild(host)
+  try {
+    net.socket.onReady()
+    net.event({ type: 'activity_ready' })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(session.dms.get().rows[0]?.identity).toMatchObject({ id: 'D', kind: 'dm' })
+    session.dms.select('D')
+    await settle()
+    net.subscribed('D', MAIN_MESSAGE_LIMIT)
+    await settle()
+    await session.topics.loadMainLatest('D')
+    expect(session.topics.get('D').lines).toHaveLength(MAIN_MESSAGE_LIMIT)
+
+    const ch = syncAdapter(session.sync).channel('D')
+    const projection = topicsAdapter(session.topics, 'D')
+    const loadLatest = vi.spyOn(projection, 'loadMainLatest')
+    const bindMainPin = vi.spyOn(projection, 'bindMainPin')
+    const instance = mount(Timeline, {
+      target: host as unknown as Element,
+      props: { channel: ch, topics: null, projection, channelId: 'D', selfId: 'me' },
+    })
+    try {
+      await settle()
+      const scroll = host.querySelector('.timeline-scroll')!
+      scroll.scrollHeight = 4000
+      scroll.clientHeight = 600
+      scroll.scrollTop = 3400
+      scroll.dispatchEvent(new MiniDomEvent('wheel', { deltaY: -1 }))
+      scroll.scrollTop = 1000
+      scroll.dispatchEvent(new MiniDomEvent('scroll'))
+      expect(bindMainPin.mock.lastCall?.[0]()).toBe(false)
+      const arrival = { ...record(MAIN_MESSAGE_LIMIT + 1, 'D'), sender: direct.peer.id }
+      net.event({ type: 'message', seq: arrival.created_seq, kind: 'create', message: arrival })
+      await settle()
+      expect(session.topics.get('D').main).toMatchObject({ hasNewer: true, newerCount: 1 })
+
+      let latest = arrival
+      if (action === 'send') {
+        ch.setDraft('own DM')
+        host.querySelector('form')!.dispatchEvent(new MiniDomEvent('submit', { bubbles: true, cancelable: true }))
+        await settle()
+        const send = net.sends[0]
+        latest = sentBy('me', arrival.created_seq + 1, send.body.client_message_id, send.body.body, 'D')
+        send.resolve(ok(latest))
+      }
+      net.pages.D = ok({
+        history_generation, as_of_seq: latest.created_seq, observed_seq: latest.created_seq,
+        messages: [...messages, arrival, ...(latest === arrival ? [] : [latest])],
+        has_more: false,
+      })
+      if (action === 'new Messages button') {
+        const [button] = buttonsByText(host, '新着 1件 ↓')
+        expect(button).toBeDefined()
+        button.click()
+      }
+      await settle()
+      expect(loadLatest).toHaveBeenCalledOnce()
+      expect(session.topics.get('D').main.hasNewer).toBe(false)
+      expect(session.topics.get('D').lines.at(-1)).toMatchObject({ kind: 'message', message: { id: latest.id } })
+    } finally {
+      await unmount(instance)
+    }
+  } finally {
+    session.close()
+  }
+})
+
 it('keeps the active Topic pin in sync across Search and a Topic switch (#1274)', async () => {
   const net = fakeNetwork()
   const first = { ...record(1, 'A'), topic_id: 'T1' }
   const second = { ...record(2, 'A'), topic_id: 'T2' }
   const { history_generation } = first
-  net.pages.A = ok({ history_generation, as_of_seq: 2, messages: [first, second], has_more: false })
+  net.pages.A = ok({ history_generation, as_of_seq: 2, observed_seq: 2, messages: [first, second], has_more: false })
   const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...net.options() })
   net.lists[0].resolve(ok({ history_generation, channels: [channel('A')] }))
   const host = dom.doc.createElement('div')
@@ -88,7 +178,7 @@ it('keeps the active Topic pin in sync across Search and a Topic switch (#1274)'
     net.subscribed('A', 2)
     await settle()
     const topics = topicsAdapter(session.topics, 'A')
-    const setTopicPinned = vi.spyOn(topics, 'setTopicPinned')
+    const bindTopicPin = vi.spyOn(topics, 'bindTopicPin')
     const props = $state({
       channel: syncAdapter(session.sync).channel('A'), topics, channelId: 'A',
       topicId: 'T1', topicName: 'T1', selfId: 'me', search: undefined as SearchPresentation | undefined,
@@ -96,7 +186,7 @@ it('keeps the active Topic pin in sync across Search and a Topic switch (#1274)'
     const instance = mount(TopicView, { target: host as unknown as Element, props })
     try {
       await settle()
-      setTopicPinned.mockClear()
+      bindTopicPin.mockClear()
       const target = { channelId: 'A', topicId: 'T1', messageId: first.id, createdSeq: 1 }
       props.search = {
         target,
@@ -112,13 +202,13 @@ it('keeps the active Topic pin in sync across Search and a Topic switch (#1274)'
       scroll.clientHeight = 600
       scroll.scrollTop = 1000
       scroll.dispatchEvent(new MiniDomEvent('scroll'))
-      expect(setTopicPinned).not.toHaveBeenCalled()
+      expect(bindTopicPin).not.toHaveBeenCalled()
 
       props.search = undefined
       props.topicId = props.topicName = 'T2'
       await settle()
-      expect(setTopicPinned).toHaveBeenLastCalledWith('T2', true)
-      expect(setTopicPinned.mock.calls.every(([topicId]) => topicId === 'T2')).toBe(true)
+      expect(bindTopicPin.mock.calls.map(([topicId]) => topicId)).toEqual(['T2'])
+      expect(bindTopicPin.mock.lastCall?.[1]()).toBe(true)
     } finally {
       await unmount(instance)
     }
@@ -128,6 +218,12 @@ it('keeps the active Topic pin in sync across Search and a Topic switch (#1274)'
 })
 
 it('keeps a full Reply window attached when an own Reply is confirmed before the next scroll event (#1274)', async () => {
+  await replyAtCap('echo', false)
+  await replyAtCap('ack', false)
+  await replyAtCap('echo', true)
+})
+
+async function replyAtCap(proof: 'echo' | 'ack', userScroll: boolean) {
   const net = fakeNetwork()
   const root = record(1, 'A')
   const replyToRoot = { reply_to: root.id, reply_root_id: root.id }
@@ -135,7 +231,7 @@ it('keeps a full Reply window attached when an own Reply is confirmed before the
     ...record(i + 2, 'A'), ...replyToRoot,
   }))]
   const { history_generation } = root
-  net.pages.A = ok({ history_generation, as_of_seq: REPLY_MESSAGE_LIMIT, messages, has_more: false })
+  net.pages.A = ok({ history_generation, as_of_seq: REPLY_MESSAGE_LIMIT, observed_seq: REPLY_MESSAGE_LIMIT, messages, has_more: false })
   const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...net.options() })
   net.lists[0].resolve(ok({ history_generation, channels: [channel('A')] }))
   const host = dom.doc.createElement('div')
@@ -148,7 +244,7 @@ it('keeps a full Reply window attached when an own Reply is confirmed before the
     const replies = repliesAdapter(session.replies, 'A')
     await replies.open(root)
     const ch = syncAdapter(session.sync).channel('A')
-    const setPinned = vi.spyOn(replies, 'setPinned')
+    const bindPin = vi.spyOn(replies, 'bindPin')
     const instance = mount(ReplyPanel, { target: host as unknown as Element, props: {
       channel: ch, replies, channelId: 'A', anchorMessageId: root.id, resolvedAnchor: root, selfId: 'me',
     } })
@@ -160,7 +256,8 @@ it('keeps a full Reply window attached when an own Reply is confirmed before the
       scroll.clientHeight = 600
       scroll.scrollTop = 1000
       scroll.dispatchEvent(new MiniDomEvent('scroll'))
-      expect(setPinned).toHaveBeenLastCalledWith(false)
+      expect(bindPin.mock.lastCall?.[1]()).toBe(false)
+      replies.setPinned(false)
 
       ch.reply(root.id).setDraft('own Reply')
       host.querySelector('form')!.dispatchEvent(new MiniDomEvent('submit', { bubbles: true, cancelable: true }))
@@ -169,16 +266,28 @@ it('keeps a full Reply window attached when an own Reply is confirmed before the
       const confirmed = {
         ...sentBy('me', REPLY_MESSAGE_LIMIT + 1, send.body.client_message_id, send.body.body), ...replyToRoot,
       }
-      // Keep the HTTP send pending and deliver confirmation without another DOM scroll event.
-      net.event({ type: 'message', seq: confirmed.created_seq, kind: 'create', message: confirmed })
+      if (userScroll) {
+        scroll.dispatchEvent(new MiniDomEvent('wheel', { deltaY: -1 }))
+        scroll.scrollTop = 999
+        scroll.dispatchEvent(new MiniDomEvent('scroll'))
+      }
+      if (proof === 'ack') {
+        send.resolve(ok(confirmed))
+        await settle()
+      } else {
+        net.event({ type: 'message', seq: confirmed.created_seq, kind: 'create', message: confirmed })
+      }
       try {
         const view = session.replies.get('A')
-        expect(view.hasNewer).toBe(false)
+        expect(view.pending).toHaveLength(0)
         expect(view.messages).toHaveLength(REPLY_MESSAGE_LIMIT)
-        expect(view.messages.at(-1)?.id).toBe(confirmed.id)
+        expect(view.hasNewer).toBe(userScroll)
+        expect(view.messages.at(-1)?.id).toBe(userScroll ? messages.at(-1)?.id : confirmed.id)
+        expect(view.messages[0]?.id).toBe(messages[userScroll ? 0 : 1].id)
       } finally {
         send.resolve(ok(confirmed))
         await settle()
+        if (userScroll) expect(scroll.scrollTop).toBe(999)
       }
     } finally {
       await unmount(instance)
@@ -186,7 +295,7 @@ it('keeps a full Reply window attached when an own Reply is confirmed before the
   } finally {
     session.close()
   }
-})
+}
 
 describe('Timeline and TopicView controller regressions (#842)', () => {
   it.each(['Timeline', 'TopicView'] as const)(
@@ -197,6 +306,7 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
       net.pages.A = ok({
         history_generation: message.history_generation,
         as_of_seq: 1,
+        observed_seq: 1,
         messages: [message],
         has_more: false,
       })
@@ -261,6 +371,7 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
     net.pages.A = ok({
       history_generation: message.history_generation,
       as_of_seq: 1,
+      observed_seq: 1,
       messages: [message],
       has_more: false,
     })
@@ -289,6 +400,8 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
         loadSummary: baseTopics.loadSummary,
         ensureSummary: baseTopics.ensureSummary,
         retrySummary: baseTopics.retrySummary,
+        bindMainPin: baseTopics.bindMainPin,
+        bindTopicPin: baseTopics.bindTopicPin,
         setMainPinned: baseTopics.setMainPinned,
         setTopicPinned: baseTopics.setTopicPinned,
         releaseTopic: baseTopics.releaseTopic,
@@ -296,11 +409,13 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
 
       const makeSearch = (latest: () => void): SearchPresentation => {
         const target = { channelId: 'A', topicId: null, messageId: message.id, createdSeq: message.created_seq }
+        const visit = Symbol('search')
         return {
           target,
+          route: { visit, isCurrent: () => props.search?.route?.visit === visit, exit: () => { latest(); return true } },
           view: {
             target,
-            visit: Symbol('search'),
+            visit,
             status: 'ready',
             lines: [{ kind: 'message', message }],
             messages: [message],
@@ -348,9 +463,7 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
         scrollEl.scrollTop = 0
         scrollEl.scrollHeight = 800
 
-        // Resolve loadMainLatest and reopen Search on a tick() chained directly on loadMainLatest.
-        // Without an extra async wrapper, Timeline schedules its tick() before ours, so
-        // jumpToBottom finishes scrolling before Search reopens.
+        // The reopened Search owns the viewport before the previous Latest reaches its write.
         const reopened = makeSearch(() => {})
         void loadDeferred.promise.then(() => {
           void tick().then(() => {
@@ -361,7 +474,8 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
         loadDeferred.resolve(undefined)
         await settle()
 
-        expect(scrollEl.scrollTop).toBe(800)
+        expect(scrollEl.scrollTop).toBe(0)
+        expect(props.search?.route?.visit).toBe(reopened.route?.visit)
       } finally {
         await unmount(instance)
       }
@@ -378,12 +492,14 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
     net.pages.A = ok({
       history_generation: historyGeneration,
       as_of_seq: 5,
+      observed_seq: 5,
       messages: messagesA,
       has_more: false,
     })
     net.pages.B = ok({
       history_generation: historyGeneration,
       as_of_seq: 1,
+      observed_seq: 1,
       messages: messagesB,
       has_more: false,
     })
@@ -450,12 +566,14 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
     net.pages.A = ok({
       history_generation: historyGeneration,
       as_of_seq: 5,
+      observed_seq: 5,
       messages: messagesA,
       has_more: false,
     })
     net.pages.B = ok({
       history_generation: historyGeneration,
       as_of_seq: 1,
+      observed_seq: 1,
       messages: messagesB,
       has_more: false,
     })

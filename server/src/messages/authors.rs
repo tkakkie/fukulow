@@ -7,8 +7,8 @@ use super::no_store_json;
 use crate::{
     AppState,
     auth::{
-        ApiError, ApiJson, Auth, ErrorBody,
-        members::{DisplayIdentity, display_identities},
+        ApiError, ApiJson, Auth, ErrorBody, member_queries::display_identities,
+        members::DisplayIdentity,
     },
     channels,
 };
@@ -21,7 +21,7 @@ pub struct AuthorLookupRequest {
     pub ids: Vec<Uuid>,
 }
 
-#[derive(Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct AuthorIdentities {
     /// Only authors of currently readable Messages; omitted ids remain unresolved.
     pub identities: Vec<DisplayIdentity>,

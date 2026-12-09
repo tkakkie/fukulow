@@ -1,7 +1,7 @@
 use super::*;
 use crate::messages::{commit::pause_commit, tests::history::pause_reply_parent};
 
-async fn creation_counts(f: &Fixture) -> (i64, i64, i64) {
+pub(super) async fn creation_counts(f: &Fixture) -> (i64, i64, i64) {
     sqlx::query_as(
         "SELECT
             (SELECT count(*) FROM messages WHERE organization_id=$1 AND channel_id=$2),
@@ -80,7 +80,7 @@ async fn search_term_insert_failure_rolls_back_the_message_and_sequence(pool: Pg
 
 #[fukulow_test::test]
 async fn search_same_key_races_index_only_the_committed_body(pool: PgPool) {
-    let f = Fixture::new(pool).await;
+    let f = Fixture::new(crate::test_support::with_connection_budget(&pool, 10)).await;
     // Another instance's send limiter cannot coalesce requests in this instance.
     let winner_app = crate::app(
         AppState::with_test_pool(f.pools.app.clone()),

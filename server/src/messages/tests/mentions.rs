@@ -307,6 +307,7 @@ async fn mention_shared_surfaces_keep_sets_and_follow_non_author_rename(pool: Pg
 
 #[fukulow_test::test]
 async fn mention_canonical_duplicate_rollback_and_uncertain_commit_are_atomic(pool: PgPool) {
+    let pool = crate::test_support::with_connection_budget(&pool, 10);
     let (app, org, sender, channel, author) = fixture(&pool).await;
     let target = Uuid::new_v4();
     member(&pool, org, target).await;

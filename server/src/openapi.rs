@@ -19,7 +19,7 @@ use utoipa::{
         crate::messages::search::search,
         crate::messages::dms::open, crate::messages::dms::list, crate::channels::dms::discovery::changes, crate::health::health, crate::health::ready, crate::auth::setup_status, crate::auth::setup, crate::auth::sign_in, crate::auth::native_sign_in, crate::auth::sign_out, crate::auth::security::change_password, crate::auth::security::revoke_others, crate::auth::me, crate::auth::organization_me, crate::auth::members::list_members, crate::auth::members::change_role, crate::auth::members::deactivate, crate::auth::invites::management::list_invites, crate::auth::invites::management::revoke_invite, crate::auth::invites::create_invite, crate::auth::invites::accept_invite,
         crate::messages::unread::handlers::list_channels, crate::messages::unread::handlers::mark_channel_read, crate::messages::unread::handlers::mark_topic_read, crate::channels::create_channel, crate::channels::archive::get_channel, crate::channels::archive::update_channel, crate::channels::members::list, crate::channels::members::add, crate::channels::members::remove, crate::channels::members::change_manager,
-        crate::messages::authors::lookup_authors, crate::messages::startup::get_startup, crate::messages::log::handlers::list_channel_events, crate::messages::list::list_messages, crate::messages::send::send_message, crate::messages::move_topic::move_chain, crate::messages::replies::reply_chain, crate::messages::replies::counts::reply_counts, crate::messages::topics::projection::list_timeline, crate::messages::topics::projection::list_topics, crate::messages::topics::projection::topic_summary, crate::messages::topics::topic_history, crate::realtime::upgrade),
+        crate::messages::authors::lookup_authors, crate::messages::startup::get_startup, crate::messages::startup::get_initial_timeline, crate::messages::log::handlers::list_channel_events, crate::messages::list::list_messages, crate::messages::send::send_message, crate::messages::move_topic::move_chain, crate::messages::mutation_handlers::edit_message, crate::messages::mutation_handlers::delete_message, crate::messages::reactions::handlers::set_reaction, crate::messages::reactions::member_handlers::list_reactors, crate::messages::replies::reply_chain, crate::messages::replies::counts::reply_counts, crate::messages::topics::projection::list_timeline, crate::messages::topics::projection::list_topics, crate::messages::topics::projection::topic_summary, crate::messages::topics::topic_history, crate::realtime::upgrade),
     components(schemas(
         crate::channels::ChannelKind, crate::messages::search::SearchPage, crate::messages::search::SearchHit,
         crate::channels::sections::Section, crate::channels::sections::SectionLayout, crate::channels::sections::SectionSnapshot,
@@ -27,11 +27,65 @@ use utoipa::{
         crate::channels::sections::SectionOrder, crate::channels::sections::ChannelOrder, crate::channels::sections::MoveChannel,
         crate::channels::sections::CreatedSection, crate::channels::dms::OpenDmRequest, crate::channels::dms::DmPeer, crate::channels::dms::DmKind, crate::channels::dms::OrdinaryChannelKind, crate::channels::dms::DmDiscovery, crate::channels::dms::discovery::DmChanges, crate::messages::dms::Dm, crate::messages::dms::DmList, crate::auth::invites::management::InvitePage, crate::auth::invites::management::OutstandingInvite, crate::auth::security::ChangePasswordRequest, crate::auth::security::RevokeOtherSessionsRequest, crate::auth::Capability, crate::auth::OrganizationCapabilities, crate::auth::members::MemberList, crate::auth::members::ChangeRoleRequest, crate::auth::invites::CreateInviteRequest, crate::auth::invites::InviteResponse, crate::auth::invites::AcceptInviteRequest, crate::auth::Account, crate::auth::AccountIdentity, crate::auth::SetupStatus, crate::auth::SetupRequest, crate::auth::SignInRequest, crate::auth::Identity, crate::auth::Organization, crate::auth::Member, crate::auth::Role, crate::auth::SessionResponse, crate::auth::NativeSessionResponse, crate::auth::ErrorBody,
         crate::channels::members::AddChannelMemberRequest, crate::channels::members::ChangeChannelManagerRequest, crate::channels::members::ChannelMember, crate::channels::members::ChannelMemberList, crate::channels::Channel, crate::channels::ChannelCapabilities, crate::channels::ChannelVisibility, crate::channels::CreateChannelRequest, crate::channels::archive::UpdateChannelRequest, crate::messages::ChannelList, crate::messages::UnreadChannel, crate::messages::MarkReadRequest, crate::messages::ReadPosition,
-        crate::auth::members::DisplayIdentity, crate::messages::authors::AuthorLookupRequest, crate::messages::authors::AuthorIdentities, crate::messages::startup::StartupResponse, crate::messages::startup::StartupTimeline, crate::messages::Message, crate::messages::SendMessageRequest, crate::messages::ListMessagesQuery, crate::messages::MessagePage, crate::messages::ReplyChainPage, crate::messages::ReplyChainQuery, crate::messages::ReplyCountRequest, crate::messages::ReplyCount, crate::messages::ReplyCountPage, crate::messages::ListProjectionQuery, crate::messages::TimelineItem, crate::messages::TimelinePage, crate::messages::TopicPage, crate::messages::TopicSummary, crate::messages::TopicSummaryResponse,
+        crate::auth::members::DisplayIdentity, crate::messages::authors::AuthorLookupRequest, crate::messages::authors::AuthorIdentities, crate::messages::startup::StartupResponse, crate::messages::startup::StartupTimeline, crate::channels::InitialTimelineChannel, crate::messages::startup::InitialTimeline, crate::messages::startup::InitialTimelineResponse, crate::messages::Message, crate::messages::SendMessageRequest, crate::messages::ListMessagesQuery, crate::messages::MessagePage, crate::messages::ReplyChainPage, crate::messages::ReplyChainQuery, crate::messages::ReplyCountRequest, crate::messages::ReplyCount, crate::messages::ReplyCountPage, crate::messages::ListProjectionQuery, crate::messages::TimelineItem, crate::messages::TimelinePage, crate::messages::TopicPage, crate::messages::TopicSummary, crate::messages::TopicSummaryResponse,
         crate::realtime::ClientMessage, crate::realtime::ServerEvent)),
-    modifiers(&Security, &MoveDestination, &WebSocketDiscriminators, &ShutdownResponses, &SectionResponseHeaders, &DOMAIN_TAGS)
+    modifiers(&Security, &MoveDestination, &WebSocketDiscriminators, &ReactionEmoji, &ShutdownResponses, &SectionResponseHeaders, &DOMAIN_TAGS)
 )]
 pub struct ApiDoc;
+
+struct ReactionEmoji;
+
+impl Modify for ReactionEmoji {
+    fn modify(&self, api: &mut utoipa::openapi::OpenApi) {
+        let Some(components) = &mut api.components else {
+            return;
+        };
+        let Ok(emoji) = crate::messages::reactions::ReactionEmojiSet::load_embedded() else {
+            return;
+        };
+        components.schemas.insert(
+            "ReactionEmoji".into(),
+            ObjectBuilder::new()
+                .schema_type(utoipa::openapi::schema::Type::String)
+                .enum_values(Some(emoji.iter()))
+                .into(),
+        );
+        for name in [
+            "ReactionCount",
+            "MessageReactionEvent",
+            "ReactionRequest",
+            "ReactionResponse",
+        ] {
+            if let Some(RefOr::T(Schema::Object(object))) = components.schemas.get_mut(name) {
+                object.properties.insert(
+                    "emoji".into(),
+                    Ref::from_schema_name("ReactionEmoji").into(),
+                );
+            }
+        }
+        if let Some(operation) = api
+            .paths
+            .paths
+            .get_mut(crate::messages::reactions::member_handlers::PATH)
+            .and_then(|item| item.get.as_mut())
+            && let Some(parameters) = &mut operation.parameters
+            && let Some(emoji) = parameters.iter_mut().find_map(|parameter| match parameter {
+                RefOr::T(parameter) if parameter.name == "emoji" => Some(parameter),
+                _ => None,
+            })
+        {
+            emoji.schema = Some(Ref::from_schema_name("ReactionEmoji").into());
+        }
+        for name in ["Message", "ReactionResponse"] {
+            if let Some(RefOr::T(Schema::Object(message))) = components.schemas.get_mut(name)
+                && let Some(RefOr::T(Schema::Array(own))) =
+                    message.properties.get_mut("my_reactions")
+            {
+                own.items = Ref::from_schema_name("ReactionEmoji").into();
+            }
+        }
+    }
+}
 
 const DOMAINS: [&str; 5] = ["auth", "channels", "messages", "realtime", "system"];
 
@@ -52,11 +106,27 @@ const PATH_DOMAINS: &[(&str, &str)] = &[
     ),
     ("/api/v1/orgs/{org}/channels/{id}/messages", "messages"),
     (
+        "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/edit",
+        "messages",
+    ),
+    (
+        "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/delete",
+        "messages",
+    ),
+    (
         "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/chain",
         "messages",
     ),
     (
         "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/move",
+        "messages",
+    ),
+    (
+        "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/reactions",
+        "messages",
+    ),
+    (
+        crate::messages::reactions::member_handlers::PATH,
         "messages",
     ),
     ("/api/v1/orgs/{org}/channels/{id}/read", "messages"),
@@ -95,6 +165,7 @@ const PATH_DOMAINS: &[(&str, &str)] = &[
     ("/api/v1/orgs/{org}/message-authors", "messages"),
     ("/api/v1/orgs/{org}/search", "messages"),
     ("/api/v1/orgs/{org}/startup", "messages"),
+    ("/api/v1/orgs/{org}/initial-timeline", "messages"),
     ("/api/v1/orgs/{org}/ws", "realtime"),
     ("/api/v1/ready", "system"),
     ("/api/v1/session", "auth"),
@@ -310,9 +381,8 @@ impl Modify for WebSocketDiscriminators {
                 panic!("{root} must be a oneOf");
             };
             if root == "ServerEvent" {
-                if schema.items.pop().is_none() {
-                    panic!("ServerEvent must contain the Move envelope");
-                }
+                assert_eq!(schema.items.len(), variants.len() + 2);
+                schema.items.truncate(variants.len());
                 let Some(message) = schema
                     .items
                     .iter_mut()
@@ -332,6 +402,7 @@ impl Modify for WebSocketDiscriminators {
                             OneOfBuilder::new()
                                 .item(Ref::from_schema_name("MessageStateEvent"))
                                 .item(Ref::from_schema_name("MessageMoveEvent"))
+                                .item(Ref::from_schema_name("MessageReactionEvent"))
                                 .build(),
                         ))
                         .build(),

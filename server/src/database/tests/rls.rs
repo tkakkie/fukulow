@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 mod coverage;
 mod dm_sections;
+mod position_grants;
 
 const TABLES: &[&str] = &[
     "organizations",
@@ -14,6 +15,8 @@ const TABLES: &[&str] = &[
     "channel_members",
     "channel_message_sequences",
     "messages",
+    "message_reactions",
+    "message_reaction_counts",
     "message_search_terms",
     "channel_log",
     "operation_receipts",
@@ -73,6 +76,8 @@ async fn tenant_base(admin: &PgPool) -> Tenant {
         "INSERT INTO topics (organization_id, channel_id, id, name, first_seq, last_seq, message_count) VALUES ($1, $4, $5, 'topic', 1, 1, 1)",
         "INSERT INTO messages (organization_id, id, channel_id, seq, sender, client_message_id, body, topic_id) VALUES ($1, gen_random_uuid(), $4, 1, $3, gen_random_uuid(), 'hello', $5)",
         "INSERT INTO message_search_terms (organization_id, channel_id, term, created_at, message_id) SELECT $1,$4,'he',created_at,id FROM messages WHERE organization_id=$1 AND channel_id=$4",
+        "INSERT INTO message_reactions (organization_id,message_id,member_id,emoji) SELECT $1,id,$3,'👍' FROM messages WHERE organization_id=$1 AND channel_id=$4",
+        "INSERT INTO message_reaction_counts (organization_id,message_id,emoji,count) SELECT $1,id,'👍',1 FROM messages WHERE organization_id=$1 AND channel_id=$4",
         "INSERT INTO channel_log (organization_id,channel_id,event_seq,kind,message_id,sender,operation_id,destination_topic_id) SELECT organization_id,channel_id,2,'move',id,sender,gen_random_uuid(),$5 FROM messages WHERE organization_id=$1 AND channel_id=$4",
         "INSERT INTO operation_receipts (organization_id,actor,operation_id,kind,channel_id,target_id,intent_digest,outcome_version,outcome_deleted) SELECT $1,$3,gen_random_uuid(),'edit',$4,id,sha256('intent'::bytea),1,false FROM messages WHERE organization_id=$1 AND channel_id=$4",
         "INSERT INTO message_mentions (organization_id,channel_id,message_id,member_id) SELECT $1,$4,id,$3 FROM messages WHERE organization_id=$1 AND channel_id=$4",
@@ -124,6 +129,10 @@ fn sqlstate(error: &sqlx::Error) -> Option<String> {
         .map(|code| code.into_owned())
 }
 
+fn position_table(table: &str) -> bool {
+    matches!(table, "channel_read_positions" | "topic_read_positions")
+}
+
 /// Copies one visible row of `table` with `organization_id` = $1, listing only
 /// insertable (non-generated) columns.
 async fn copy_sql(admin: &PgPool, table: &str) -> String {
@@ -137,7 +146,8 @@ async fn copy_sql(admin: &PgPool, table: &str) -> String {
 async fn insertable(admin: &PgPool, table: &str) -> String {
     sqlx::query_scalar(
         "SELECT string_agg(quote_ident(attname), ', ' ORDER BY attnum) FROM pg_attribute
-         WHERE attrelid = $1::regclass AND attnum > 0 AND NOT attisdropped AND attgenerated = ''",
+         WHERE attrelid = $1::regclass AND attnum > 0 AND NOT attisdropped AND attgenerated = ''
+           AND has_column_privilege('fukulow_sqlx_test_app', attrelid, attnum, 'INSERT')",
     )
     .bind(table)
     .fetch_one(admin)
@@ -175,22 +185,27 @@ async fn rls_hides_and_rejects_other_organization_rows_in_every_target_table(poo
         if dm_sections::case(table).is_some() {
             continue;
         }
-        let copy = copy_sql(&pools.admin, table).await;
-        // Each case runs in its own transaction: an error aborts it.
-        let insert =
-            database::organization(&pools.app, a.organization, async |tx: &mut PgConnection| {
-                sqlx::query(&copy)
-                    .bind(b.organization)
-                    .execute(&mut *tx)
-                    .await
-            })
+        if table != "channel_read_positions" {
+            let copy = copy_sql(&pools.admin, table).await;
+            // Each case runs in its own transaction: an error aborts it.
+            let insert = database::organization(
+                &pools.app,
+                a.organization,
+                async |tx: &mut PgConnection| {
+                    sqlx::query(&copy)
+                        .bind(b.organization)
+                        .execute(&mut *tx)
+                        .await
+                },
+            )
             .await
             .unwrap_err();
-        assert_eq!(
-            sqlstate(&insert).as_deref(),
-            Some("42501"),
-            "{table}: INSERT other: {insert}"
-        );
+            assert_eq!(
+                sqlstate(&insert).as_deref(),
+                Some("42501"),
+                "{table}: INSERT other: {insert}"
+            );
+        }
         let move_row = async |sql: &str| {
             database::organization(&pools.app, a.organization, async |tx: &mut PgConnection| {
                 sqlx::query(sql).bind(b.organization).execute(tx).await
@@ -221,6 +236,11 @@ async fn rls_hides_and_rejects_other_organization_rows_in_every_target_table(poo
             "channel_log" => continue, // UPDATE/DELETE are denied even within the tenant.
             "messages" => {
                 vec!["UPDATE messages SET body = body WHERE organization_id = $1".to_owned()]
+            }
+            table if position_table(table) => {
+                vec![format!(
+                    "UPDATE {table} SET read_seq = read_seq WHERE organization_id = $1"
+                )]
             }
             _ => vec![
                 format!(
@@ -262,6 +282,18 @@ async fn rls_without_context_reads_nothing_and_writes_nothing(pool: PgPool) {
         .zip(counts(&mut connection, a.organization).await)
     {
         assert_eq!(all, 0, "{table}: no context reads nothing");
+        if position_table(table) {
+            let affected = sqlx::query(&format!("UPDATE {table} SET read_seq = read_seq"))
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            assert_eq!(
+                affected.rows_affected(),
+                0,
+                "{table}: no context updates nothing"
+            );
+            continue;
+        }
         for sql in [
             format!("UPDATE {table} SET organization_id = organization_id"),
             format!("DELETE FROM {table}"),
@@ -285,6 +317,9 @@ async fn rls_without_context_reads_nothing_and_writes_nothing(pool: PgPool) {
     drop(connection);
     // Copy as the owner-visible row: INSERT without context fails WITH CHECK.
     for table in TABLES {
+        if *table == "channel_read_positions" {
+            continue;
+        }
         let row: serde_json::Value = sqlx::query_scalar(&format!(
             "SELECT to_jsonb(t) FROM {table} t WHERE organization_id = $1 LIMIT 1"
         ))

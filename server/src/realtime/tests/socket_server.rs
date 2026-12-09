@@ -1,8 +1,9 @@
 use super::{AppState, Budget, SocketGate, SocketLimits, Uuid, socket_client::Client};
+use crate::test_support::http::bearer_json_request;
 use axum::{
     Router,
-    body::{Body, to_bytes},
-    http::{Request, StatusCode, header},
+    body::to_bytes,
+    http::{StatusCode, header},
     response::Response,
 };
 use serde_json::{Value, json};
@@ -10,7 +11,6 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
-use tower::ServiceExt;
 
 const UNMETERED: Budget = Budget {
     burst: 1 << 40,
@@ -84,16 +84,7 @@ pub(super) async fn state(pool: &PgPool) -> AppState {
 /// `state` over `pool` as given (e.g. a pool that never connects).
 pub(super) fn state_with_test_pool(pool: PgPool) -> AppState {
     AppState {
-        pool,
         cookie_secure: false,
-        setup_token: "setup-token-test-only".into(),
-        sign_in_throttle: Default::default(),
-        account_security_throttle: Default::default(),
-        message_delivery: Default::default(),
-        session_changes: Default::default(),
-        session_cleanup: Default::default(),
-        shutdown: Default::default(),
-        ws_allowed_origins: Default::default(),
         // Caps and budgets are exercised in tests/limits.rs; other tests and the
         // manual measurements open many sockets and subscriptions for one Account.
         socket_gate: SocketGate::new(SocketLimits {
@@ -103,6 +94,7 @@ pub(super) fn state_with_test_pool(pool: PgPool) -> AppState {
             account_frames: UNMETERED,
             ..SocketLimits::default()
         }),
+        ..AppState::with_test_pool(pool)
     }
 }
 pub(super) struct Fixture {
@@ -209,18 +201,7 @@ pub(super) async fn request(
     input: Value,
 ) -> Response {
     let path = scoped_path(path, token);
-    app.clone()
-        .oneshot(
-            Request::builder()
-                .method(method)
-                .uri(&path)
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(input.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap()
+    bearer_json_request(app, method, &path, token, input).await
 }
 pub(super) async fn send(f: &Fixture, token: &str, channel: Uuid, key: Uuid, body: &str) -> Value {
     let response = request(

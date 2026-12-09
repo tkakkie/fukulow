@@ -1,5 +1,6 @@
 // Static scan of Rust sources for test functions and the module tree that places them in a cargo test binary.
 // What is detected and refused is documented in check-invariants.ts.
+import { posix } from 'node:path'
 import type { TestStatus } from './check-invariants.ts'
 
 /** Replace comments, string and char literals with spaces (newlines kept). */
@@ -74,13 +75,13 @@ const MOD_TOKEN = new RegExp(
 )
 
 /** A `mod name;` declaration (file module) with the inline modules enclosing it. */
-export type ModDecl = { name: string; inline: string[]; conditional: boolean }
+export type ModDecl = { name: string; inline: string[]; conditional: boolean; path?: string }
 /** An inline `mod name { .. }` body: its path from the file root and the source range of the body. */
 type InlineMod = { path: string[]; start: number; end: number; conditional: boolean }
 export type ModScan = { decls: ModDecl[]; inlines: InlineMod[]; balanced: boolean; opaque: string | null }
 
 /** Small declaration scan over comment/string-blanked source: `mod` declarations and inline mod bodies by brace matching. */
-export function scanModules(code: string): ModScan {
+export function scanModules(code: string, source?: string): ModScan {
   const scan: ModScan = { decls: [], inlines: [], balanced: true, opaque: null }
   type Frame = { name: string | null; start: number; conditional: boolean }
   const stack: Frame[] = []
@@ -97,9 +98,18 @@ export function scanModules(code: string): ModScan {
     else if (m[0].startsWith('macro_rules')) scan.opaque ??= 'macro_rules! can generate module declarations'
     else {
       const attrs = m[1].match(ATTR) ?? []
-      if (attrs.some((a) => PATH_ATTR.test(a))) scan.opaque ??= '#[path] on a mod declaration is not resolved'
+      const pathAttrs = [...m[1].matchAll(ATTR)].filter((a) => PATH_ATTR.test(a[0]))
+      let path: string | undefined
+      if (pathAttrs.length) {
+        const attr = pathAttrs[0]
+        const start = m.index + attr.index
+        const literal = source && /^#\[\s*path\s*=\s*"([\w./-]+\.rs)"\s*\]$/.exec(source.slice(start, start + attr[0].length))
+        if (pathAttrs.length === 1 && literal && !literal[1].startsWith('/') && m[3] === ';' && stack.length === 0)
+          path = literal[1]
+        else scan.opaque ??= '#[path] on a mod declaration is not resolved'
+      }
       const conditional = attrs.some(isConditionalAttr) || inheritedConditional()
-      if (m[3] === ';') scan.decls.push({ name: m[2], inline: names(), conditional })
+      if (m[3] === ';') scan.decls.push({ name: m[2], inline: names(), conditional, ...(path ? { path } : {}) })
       else stack.push({ name: m[2], start: end, conditional })
     }
   }
@@ -112,7 +122,7 @@ export type RustFile = { tests: RustTest[]; scan: ModScan }
 
 export function analyzeRust(src: string): RustFile {
   const code = blankRustCommentsAndStrings(src)
-  const scan = scanModules(code)
+  const scan = scanModules(code, src)
   const tests: RustTest[] = []
   for (const m of code.matchAll(ATTRS_THEN_FN)) {
     const attrs = m[1].match(ATTR) ?? []
@@ -150,10 +160,14 @@ const dirOf = (p: string) => p.slice(0, p.lastIndexOf('/'))
  */
 export function buildModuleTree(files: Map<string, RustFile>): ModuleTree {
   const tree: ModuleTree = { places: new Map(), unsure: new Map(), opaque: new Map() }
-  const visit = (file: string, binary: string, modPath: string[], conditional: boolean, chain: string[]) => {
+  const visit = (file: string, binary: string, modPath: string[], conditional: boolean, chain: string[], pathSelected = false) => {
     const f = files.get(file)
     if (!f) return
-    if (chain.includes(file)) return void tree.unsure.set(file, 'module declarations form a cycle')
+    const cycleStart = chain.indexOf(file)
+    if (cycleStart !== -1) {
+      for (const member of chain.slice(cycleStart)) tree.unsure.set(member, 'module declarations form a cycle')
+      return
+    }
     const places = tree.places.get(file) ?? []
     if (places.some((p) => p.binary === binary)) return void tree.unsure.set(file, 'declared by more than one `mod`')
     tree.places.set(file, [...places, { binary, modPath }])
@@ -162,8 +176,16 @@ export function buildModuleTree(files: Map<string, RustFile>): ModuleTree {
     const opaque = f.scan.opaque ?? (!f.scan.balanced ? 'unbalanced braces (cannot scan modules)' : null)
     if (opaque && !tree.opaque.has(scope)) tree.opaque.set(scope, `${file}: ${opaque}`)
     const base = file.split('/').pop() as string
-    const childDir = chain.length === 0 || /^(?:mod|lib|main)\.rs$/.test(base) ? dirOf(file) : file.replace(/\.rs$/, '')
+    // A file loaded with #[path] resolves its child modules from its containing directory.
+    const childDir = pathSelected || chain.length === 0 || /^(?:mod|lib|main)\.rs$/.test(base)
+      ? dirOf(file) : file.replace(/\.rs$/, '')
     for (const d of f.scan.decls) {
+      if (d.path) {
+        const target = posix.join(dirOf(file), d.path)
+        if (files.has(target)) visit(target, binary, [...modPath, d.name], conditional || d.conditional, [...chain, file], true)
+        else if (!tree.opaque.has(scope)) tree.opaque.set(scope, `${file}: #[path] on a mod declaration is not resolved`)
+        continue
+      }
       const dir = [childDir, ...d.inline].join('/')
       const found = [`${dir}/${d.name}.rs`, `${dir}/${d.name}/mod.rs`].filter((c) => files.has(c))
       if (found.length > 1) for (const c of found) tree.unsure.set(c, 'module file is ambiguous (x.rs and x/mod.rs)')
@@ -182,9 +204,11 @@ export function rustPlacement(file: string, t: RustTest, files: Map<string, Rust
   const f = files.get(file)
   const refuse = (why: string): TestStatus => ({ runs: true, refuse: why })
   const names = (binary: string, modPath: string[]) => ({ binary, name: [...modPath, ...t.inline, t.name].join('::') })
+  const unsure = tree.unsure.get(file)
   const integration = /^server\/tests\/([^/]+\.rs)$/.exec(file)
   if (integration) {
     if (!f?.scan.balanced) return refuse('module nesting cannot be scanned (unbalanced braces)')
+    if (unsure) return refuse(`module tree position is ambiguous (${unsure})`)
     return { runs: true, expect: [names(`tests/${integration[1]}`, [])] }
   }
   const nestedIntegration = /^server\/tests\/.+\.rs$/.test(file)
@@ -194,10 +218,9 @@ export function rustPlacement(file: string, t: RustTest, files: Map<string, Rust
   if (!nestedIntegration && sourceOpaque) return refuse(`module tree cannot be resolved (${sourceOpaque})`)
   const places = tree.places.get(file)
   if (!places) return refuse('is not in the Rust module tree: no `mod` declaration reaches the file from a supported crate root')
-  const unsure = tree.unsure.get(file)
   if (unsure) return refuse(`module tree position is ambiguous (${unsure})`)
   for (const { binary } of places) {
-    const opaque = tree.opaque.get(binary)
+    const opaque = tree.opaque.get(binary.startsWith('tests/') ? binary : 'src')
     if (opaque) return refuse(`module tree cannot be resolved for ${binary} (${opaque})`)
   }
   return { runs: true, expect: places.map((p) => names(p.binary, p.modPath)) }

@@ -9,16 +9,15 @@ use tower::ServiceExt;
 
 pub(super) async fn fixture(pool: sqlx::PgPool) -> AppState {
     let state = AppState::for_test(pool).await;
-    setup_with_workers(
-        state.clone(),
-        SetupRequest {
+    setup(
+        State(state.clone()),
+        ApiJson(SetupRequest {
             setup_token: Some("setup-token-test-only".into()),
             organization_name: "Entropy test".into(),
             name: "Owner".into(),
             email: "owner@example.com".into(),
             password: "correct horse battery staple".into(),
-        },
-        &PASSWORD_WORKERS,
+        }),
     )
     .await
     .unwrap();
@@ -26,48 +25,26 @@ pub(super) async fn fixture(pool: sqlx::PgPool) -> AppState {
 }
 
 fn app_with_entropy(
-    state: AppState,
+    mut state: AppState,
     calls: Arc<AtomicUsize>,
     fail: bool,
     partial: bool,
 ) -> axum::Router {
-    axum::Router::new()
-        .route(
-            "/api/v1/native/session",
-            axum::routing::post(move |State(state), peer, headers, ApiJson(input)| {
-                let calls = calls.clone();
-                async move {
-                    sign_in_with_entropy(
-                        state,
-                        peer,
-                        headers,
-                        input,
-                        &PASSWORD_WORKERS,
-                        move |bytes| {
-                            calls.fetch_add(1, Ordering::SeqCst);
-                            assert_eq!(bytes.len(), 32);
-                            if !fail || partial {
-                                for (byte, value) in bytes.iter_mut().zip(0u8..) {
-                                    *byte = value;
-                                }
-                            }
-                            if fail {
-                                Err(ApiError(
-                                    StatusCode::INTERNAL_SERVER_ERROR,
-                                    "internal error",
-                                    None,
-                                ))
-                            } else {
-                                Ok(())
-                            }
-                        },
-                    )
-                    .await
-                    .map(IntoResponse::into_response)
-                }
-            }),
-        )
-        .with_state(state)
+    state.entropy = Entropy::new(move |bytes| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(bytes.len(), 32);
+        if !fail || partial {
+            for (byte, value) in bytes.iter_mut().zip(0u8..) {
+                *byte = value;
+            }
+        }
+        if fail {
+            Err(ApiError::internal())
+        } else {
+            Ok(())
+        }
+    });
+    crate::app(state, Default::default())
 }
 
 async fn sign_in_request(app: axum::Router) -> Response {
@@ -178,16 +155,15 @@ async fn setup_status_and_both_setup_checks_use_measured_acquisitions(pool: sqlx
             serde_json::from_slice::<Value>(&body).unwrap(),
             json!({"setup_required": setup_required})
         );
-        let (result, count) = crate::database::test_acquisitions(setup_with_workers(
-            state.clone(),
-            SetupRequest {
+        let (result, count) = crate::database::test_acquisitions(setup(
+            State(state.clone()),
+            ApiJson(SetupRequest {
                 setup_token: Some("setup-token-test-only".into()),
                 organization_name: "Measured setup".into(),
                 name: "Owner".into(),
                 email: "owner@example.com".into(),
                 password: "correct horse battery staple".into(),
-            },
-            &PASSWORD_WORKERS,
+            }),
         ))
         .await;
         if setup_required {

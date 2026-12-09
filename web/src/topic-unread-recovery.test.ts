@@ -9,11 +9,11 @@ import { deferred, flush, http, msg, ok, row, summary, unreadClient } from './un
 const history_generation = '00000000-0000-4000-8000-000000000515'
 const scope = { channel: 'A', topicId: 'T' }
 const read = (as_of_seq: number, position = 0, count = 3) => ({
-  history_generation, as_of_seq, topic: { ...summary('T', 3, position, count), mention_unread_count: count },
+  history_generation, as_of_seq, observed_seq: as_of_seq, topic: { ...summary('T', 3, position, count), mention_unread_count: count },
 })
 const page = (asOfSeq: number, position = 0, count = 3) => {
   const { topic } = read(asOfSeq, position, count)
-  return ok({ history_generation, as_of_seq: asOfSeq, topics: [topic], has_more: false })
+  return ok({ history_generation, as_of_seq: asOfSeq, observed_seq: asOfSeq, topics: [topic], has_more: false })
 }
 const hidden = { unreadCount: null, mentionUnreadCount: null }
 
@@ -99,9 +99,9 @@ async function sharedVisit(cached = true) {
     channelsApi: { listChannels: async () => lists, createChannel: async () => http(400) },
     topicsApi: {
       getTopicSummary, listTopics,
-      listTimeline: async () => ok({ history_generation, as_of_seq: 3, has_more: false,
+      listTimeline: async () => ok({ authors: { identities: [] }, history_generation, as_of_seq: 3, observed_seq: 3, has_more: false,
         items: cached ? [{ kind: 'topic', topic: read(3).topic }] : [] }),
-      listTopicMessages: async () => ok({ history_generation, as_of_seq: 3, messages: [1, 2, 3].map(seq => msg(seq, 'T')), has_more: false }),
+      listTopicMessages: async () => ok({ history_generation, as_of_seq: 3, observed_seq: 3, messages: [1, 2, 3].map(seq => msg(seq, 'T')), has_more: false }),
     },
     sync: { random: () => 0,
       connect(handlers) { socket = handlers; return { send() {}, close() {} } },
@@ -223,9 +223,12 @@ it('a later Topic invalidation restarts an uncached ordinary summary failure', a
 it('covering Topic evidence restores both badges and permits a fresh presentation', async () => {
   const c = await localVisit()
   try {
+    // This fixture runs without the activity controller's shared summary target.
+    c.topicsApi.getTopicSummary = vi.fn(async () => http(503))
+    const covering = deferred<Result<TopicSummaryResponse>>()
     c.unreadApi.markRead.mockResolvedValue(ok({ history_generation, read_seq: 3 }))
     c.unreadApi.getTopicSummary.mockResolvedValueOnce(http(503)).mockResolvedValueOnce(ok(read(3, 2, 1)))
-      .mockResolvedValueOnce(ok(read(4, 1, 2))).mockResolvedValueOnce(ok(read(4, 2, 1)))
+      .mockResolvedValueOnce(ok(read(4, 1, 2))).mockReturnValueOnce(covering.promise)
     c.handlers[0].onEvent({ type: 'message', kind: 'delete', seq: 4, message: { ...msg(1, 'T'), version: 4, deleted: true } })
     await flush()
     c.unread.activityRead('A', 'T', 2)
@@ -234,6 +237,7 @@ it('covering Topic evidence restores both badges and permits a fresh presentatio
     expect(c.counts()).toMatchObject(hidden)
     await vi.advanceTimersByTimeAsync(1000)
     expect(c.counts()).toMatchObject(hidden)
+    covering.resolve(ok(read(4, 2, 1)))
     await vi.advanceTimersByTimeAsync(2000)
     expect(c.counts()).toMatchObject({ position: 2, unreadCount: 1, mentionUnreadCount: 1 })
     c.unread.presented(c.visit, [3])

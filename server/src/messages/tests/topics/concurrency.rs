@@ -111,7 +111,7 @@ async fn topic_read_admission_rejection_returns_retry_after(pool: PgPool) {
     for _ in 0..4 {
         permits.push(
             delivery
-                .admission(&pool)
+                .admission()
                 .acquire(
                     org,
                     channel,
@@ -135,17 +135,7 @@ async fn topic_read_admission_rejection_returns_retry_after(pool: PgPool) {
             Value::Null,
         )
         .await;
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-        assert!(
-            (1..=5).contains(
-                &response.headers()[header::RETRY_AFTER]
-                    .to_str()
-                    .unwrap()
-                    .parse::<u64>()
-                    .unwrap()
-            )
-        );
+        assert_admission_unavailable(&response);
         assert_eq!(
             body(response).await,
             json!({"error":"projection admission unavailable"})

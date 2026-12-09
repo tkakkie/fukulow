@@ -1,4 +1,5 @@
 // Summarize captured first-paint runs.
+import { summarizeWasmInit } from './first-paint-startup-init.ts'
 import { firstPaintPercentile, nearestRank } from './measure-stats.ts'
 import { summarizeCellChannelReads, summarizeReportChannelReads, type CellChannelReadSummary, type ChannelReadSummary } from './read-reasons.ts'
 
@@ -32,6 +33,7 @@ export type RunMetrics = {
   jsEndMs: number
   cssEndMs: number
   wasmEndMs: number
+  wasmInitMs?: number | null
   assetsEndMs: number
   assetsTransferBytes: number
   appMountMs: number
@@ -66,6 +68,7 @@ export type CellSummary = {
   jsEndMs: PercentileSummary
   cssEndMs: PercentileSummary
   wasmEndMs: PercentileSummary
+  wasmInitMs?: ReturnType<typeof summarizeWasmInit>
   appMountMs: PercentileSummary
   wsSubscribedMs: PercentileSummary
   timelineVisibleMs: PercentileSummary
@@ -152,6 +155,9 @@ export function summarizeCell(
     jsEndMs: summarizeNumbers(runs.map((r) => r.jsEndMs)),
     cssEndMs: summarizeNumbers(runs.map((r) => r.cssEndMs)),
     wasmEndMs: summarizeNumbers(runs.map((r) => r.wasmEndMs)),
+    ...(runs.some(run => run.wasmInitMs !== undefined)
+      ? { wasmInitMs: summarizeWasmInit(runs.map(run => run.wasmInitMs)) }
+      : {}),
     appMountMs: summarizeNumbers(runs.map((r) => r.appMountMs)),
     wsSubscribedMs: summarizeNumbers(runs.map((r) => r.wsSubscribedMs)),
     timelineVisibleMs: summarizeNumbers(runs.map((r) => r.timelineVisibleMs)),

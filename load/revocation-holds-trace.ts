@@ -5,7 +5,6 @@ import { basename, dirname } from 'node:path';
 const TARGET = 'fukulow_revocation_measurement';
 export const TRACE_EVENTS = ['subscription_fallback_pass', 'revocation_fallback_snapshot',
   'revocation_fallback_outcome', 'revocation_fallback_check'] as const;
-type TraceName = typeof TRACE_EVENTS[number];
 type Line = { seq: number; bytes: number; receivedAt?: number };
 type Pass = Line & { name: typeof TRACE_EVENTS[0]; tick: number; started: number; session: number; completed: number; outcome: string; dropped: number };
 type Snapshot = Line & { name: typeof TRACE_EVENTS[1]; check: number; at: number; registrations: number; records: string };

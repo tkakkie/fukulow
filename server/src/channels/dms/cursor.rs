@@ -19,7 +19,7 @@ impl Cursor {
             Sha256::digest([b"fukulow-dm-cursor-v1\0".as_slice(), secret.as_bytes()].concat());
         aead::UnboundKey::new(&aead::AES_256_GCM, &key)
             .map(aead::LessSafeKey::new)
-            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal error", None))
+            .map_err(|_| ApiError::internal())
     }
     fn scope(auth: &Auth, lane: &str) -> Vec<u8> {
         [
@@ -38,9 +38,12 @@ impl Cursor {
     }
     pub fn encode(&self, secret: &str, auth: &Auth, lane: &str) -> Result<String, ApiError> {
         let mut nonce = [0; 12];
-        SystemRandom::new()
-            .fill(&mut nonce)
-            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal error", None))?;
+        let filled = SystemRandom::new().fill(&mut nonce);
+        #[cfg(test)]
+        let filled = crate::test_support::FAIL_CURSOR_NONCE
+            .try_with(|()| Err(ring::error::Unspecified))
+            .unwrap_or(filled);
+        filled.map_err(|_| ApiError::internal())?;
         let mut data = serde_json::to_vec(self).map_err(|_| ApiError::bad_request())?;
         Self::key(secret)?
             .seal_in_place_append_tag(

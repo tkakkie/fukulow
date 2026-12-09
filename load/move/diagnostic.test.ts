@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { appEvidence, cgroupSample, dbEvidence, k6CeilingWarnings, k6Evidence, parseDbSample, parseStatements,
-  readTimingProblems, requiredReadPhases, sendTimingProblems, statementGroup, statementGroupSql } from './diagnostic-evidence.ts';
-import { attributionLabel, diagnosticCommit, diagnosticSelection, diagnosticTargets, readSampleEnvironment, remainingArmsSkipped,
-  rejectDiagnosticImage } from './diagnostic-mode.ts';
+  readTimingProblems, requiredReadPhases, sendTimingProblems, statementGroup, statementGroupSql,
+  steadyChannelListTimings, steadyCpuUsage, steadyRequestRates } from './diagnostic-evidence.ts';
+import { attributionLabel, diagnosticCommit, diagnosticSelection, diagnosticTargets, f2PairArm, f2PairBaseline, readSampleEnvironment, remainingArmsSkipped,
+  rejectDiagnosticImage, sendRateEnvironment, splitPoolBaseline, splitPoolCandidate, splitPoolConfirmation, targetSendRate } from './diagnostic-mode.ts';
 import { judge } from './judge.ts';
 import { plan, type Step } from './plan.ts';
 
@@ -17,6 +22,8 @@ test('diagnostic selection retains the formal Part D fixture and order for the c
     [[100, 1, 'baseline'], [100, 1, 'move']]);
   const smoke = diagnosticSelection({ diagnostic: true, smoke: true })!;
   assert.equal(smoke.plan.seconds, 3);
+  assert.equal(attributionLabel(smoke.readLanes, smoke.plan), undefined);
+  assert.deepEqual(sendRateEnvironment(smoke.plan), []);
   assert.deepEqual(smoke.steps.map(s => [s.part, s.size, s.arm]), [['D', 2, 'baseline'], ['D', 2, 'move']]);
 });
 
@@ -214,6 +221,25 @@ test('k6 dispatch evidence retains count and time bounds outside the integrity s
   assert.deepEqual(evidence.stream, { series: {}, invalidPoints: 0, latencies: {} });
 });
 
+test('k6 Move outcomes require diagnostic Move tags', async () => {
+  const operationId = '00000000-0000-4000-8000-000000000001';
+  const destinationTopicId = '00000000-0000-4000-8000-000000000002';
+  const moveTags = { move_operation_id: operationId, move_accepted: 'true' };
+  async function* lines() {
+    for (const [i, tags] of [{}, moveTags, { ...moveTags, move_destination_topic_id: destinationTopicId }].entries()) {
+      yield JSON.stringify({ type: 'Point', metric: 'move_request_outcome_ms', data: {
+        time: '2026-11-20T00:00:01Z', value: 1,
+        tags: { scenario: 'move', diagnostic_id: `D-100-r1-move-move-${i}`, status: '200', terminal: 'response', ...tags },
+      } });
+    }
+  }
+  const evidence = await k6Evidence(lines());
+  assert.equal(evidence.invalidRequests, 2);
+  assert.deepEqual(evidence.requestOutcomes.map(row => row.move), [
+    undefined, undefined, { operationId, accepted: true, destinationTopicId },
+  ]);
+});
+
 test('PostgreSQL aggregation keeps query IDs precise and leaves sampling gaps unweighted', () => {
   const id = '-9223372036854775808';
   const waits = [{ id, type: 'Lock', event: 'advisory', count: 2 }, { id, type: 'IO', event: 'WALSync', count: 1 }];
@@ -256,7 +282,6 @@ test('diagnostic commit and read lanes are pinned choices recorded with the sele
 
 test('the #783 D0 pair uses the d655a3a target unchanged in both arms', () => {
   const pair = ['9cb1f78c938b72657fe91177f43ca34f65015857', '4e4b4b8b4d6c65446231c9e439950d2dde7d604e'];
-  assert.deepEqual(Object.keys(diagnosticTargets).sort(), [diagnosticCommit, mainCommit, ...pair].sort());
   const main = diagnosticSelection({ diagnostic: true, commit: mainCommit })!;
   for (const commit of pair) {
     assert.deepEqual(diagnosticTargets[commit], diagnosticTargets[mainCommit]);
@@ -265,10 +290,37 @@ test('the #783 D0 pair uses the d655a3a target unchanged in both arms', () => {
   }
 });
 
+test('the #519 pair selects the same current read-lane patch for both app commits', () => {
+  const selections = [f2PairBaseline, f2PairArm].map(commit => diagnosticSelection({ diagnostic: true, commit, 'read-lanes': 'all' })!);
+  for (const selection of selections) {
+    assert.equal(selection.patch, 'load/move/diagnostic-c9eb42a7.patch');
+    assert.equal(selection.readTimingSampleEvery, 8);
+    assert.equal(selection.sendBreakdown, true);
+    assert.equal(selection.sendRate, 250);
+    assert.deepEqual(selection.steps, selections[0].steps);
+  }
+});
+
+test('steady CPU interpolates usage at the request-rate window boundaries', () => {
+  const window = { start: 500, end: 2500 };
+  const samples = [0, 1, 2, 3, 4].map(i => ({ at: i * 1000, usageUsec: [0, 100_000, 500_000, 800_000, 2_000_000][i] }));
+  assert.deepEqual(steadyCpuUsage(samples, window), { usageUsec: 600_000, meanCores: 0.3, samples: 4,
+    startBracketMs: [0, 1000], endBracketMs: [2000, 3000] });
+  assert.equal(steadyCpuUsage(samples.slice(1), window), null);
+  assert.equal(steadyCpuUsage(samples.slice(0, 3), window), null);
+  assert.equal(steadyCpuUsage(samples.toSpliced(2, 1, { at: 2000, usageUsec: 1 }), window), null);
+  const dispatches = [499, 500, 1700, 2500].map((at, i) => ({ at, id: String(i), scenario: 'send' as const }));
+  const outcomes = [550, 2000, 2600, 2700].map((at, i) =>
+    ({ ...dispatches[i], at, status: 201, terminal: 'response' as const, durationMs: at - dispatches[i].at }));
+  assert.deepEqual(steadyRequestRates(window, dispatches, outcomes),
+    { send: { dispatched: 2, completed: 2, dispatchPerSecond: 1, completionPerSecond: 1 } });
+});
+
 test('the main patch ports every hook of the pinned patch and adds the read-lane phases', () => {
   const hooks = (file: string) => new Set([...readFileSync(new URL('../../' + file, import.meta.url), 'utf8')
     .split('\n').filter(line => line.startsWith('+')).map(line => line.slice(1)).join('\n')
-    .matchAll(/(?:timed|rejection)\(\s*"(\w+)"|Some\("(\w+)"\)|"(before_admission)"/g)].map(match => match[1] ?? match[2] ?? match[3]));
+    .matchAll(/(?:timed|send_sync|rejection|channel_checkout|Timer::start)\(\s*"(\w+)"|Some\("(\w+)"\)|"(before_admission)"|phase:\s*"(\w+)"/g)]
+    .map(match => match[1] ?? match[2] ?? match[3] ?? match[4]));
   const pinned = hooks(diagnosticTargets[diagnosticCommit].patch);
   const main = hooks(diagnosticTargets[mainCommit].patch);
   assert.ok(pinned.size >= 20);
@@ -276,12 +328,88 @@ test('the main patch ports every hook of the pinned patch and adds the read-lane
   for (const phase of ['topic_visible_scoped', 'topic_dm_check', 'topic_barrier', 'topic_page_tx', 'topic_page_sql',
     'channel_list_total', 'channel_visible_sql', 'channel_history_sql', 'channel_counts_sql', 'watermark_channel_timeout'])
     assert.ok(main.has(phase), phase);
+  const pair = hooks(diagnosticTargets[f2PairBaseline].patch);
+  // The F2 target uses pre-admission Mention extraction, omits DM member preparation timing, and has no send-time Channel log write.
+  const legacy = new Set(['send_mention_extract', 'send_dm_prepare_members', 'send_channel_log_sql']);
+  for (const hook of main) {
+    if (!legacy.has(hook)) assert.ok(pair.has(hook), hook);
+  }
+  for (const phase of ['channel_list_auth_hold', 'channel_list_data_hold', 'send_preparation_mention_extract'])
+    assert.ok(pair.has(phase), phase);
+  for (const commit of [splitPoolBaseline, splitPoolCandidate]) {
+    const port = hooks(diagnosticTargets[commit].patch);
+    assert.deepEqual([...pair].filter(hook => !port.has(hook)), [], commit);
+  }
+  assert.deepEqual(hooks(diagnosticTargets[splitPoolConfirmation].patch), hooks(diagnosticTargets[splitPoolCandidate].patch));
+});
+
+test('the #1321 patches apply to their detached app revisions', () => {
+  const repo = fileURLToPath(new URL('../..', import.meta.url));
+  const scratch = mkdtempSync(join(tmpdir(), 'move-diagnostic-patches-'));
+  const worktree = join(scratch, 'app');
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' });
+  try {
+    for (const [commit, splitPools, name] of [
+      [splitPoolBaseline, false, '59eb6c8e'], [splitPoolCandidate, true, '2c92fb79'],
+      [splitPoolConfirmation, true, '9ac7dc22'],
+    ] as const) {
+      const selection = diagnosticSelection({ diagnostic: true, commit })!;
+      assert.equal(selection.patch, `load/move/diagnostic-${name}.patch`);
+      assert.equal(selection.splitPools, splitPools);
+      assert.equal(selection.readTimingSampleEvery, 8);
+      assert.equal(selection.sendBreakdown, true);
+      git('worktree', 'add', '--detach', worktree, commit);
+      try {
+        git('-C', worktree, 'apply', '--check', '--whitespace=error', join(repo, selection.patch));
+      } finally {
+        git('worktree', 'remove', worktree);
+      }
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
 
 const organizations = { partD: '00000000-0000-4000-8000-00000000000d', reader: '00000000-0000-4000-8000-00000000000e' };
 const diagEvent = (fields: object) => JSON.stringify({ timestamp: '2026-11-20T00:00:01Z', fields });
 const diagTiming = (lane: string, phase: string, us: number, organization = '', interrupted = false) =>
   diagEvent({ event: 'move_diag_timing', lane, organization, phase, us, interrupted });
+
+test('checkout hold means use separate samples for Auth, data and the second Organization', () => {
+  const app = appEvidence([
+    diagTiming('channels', 'channel_list_auth_hold', 10, organizations.partD),
+    diagTiming('channels', 'channel_list_auth_hold', 40, organizations.partD),
+    diagTiming('channels', 'channel_list_data_hold', 100, organizations.partD),
+    diagTiming('channels', 'channel_counts_sql', 80, organizations.partD),
+    diagTiming('channels', 'channel_list_auth_hold', 30, organizations.reader),
+  ].join('\n'), organizations);
+  assert.equal(app.byLane.channels.phasesUs.channel_list_auth_hold.mean, 25);
+  assert.equal(app.byLane.channels.phasesUs.channel_list_data_hold.mean, 100);
+  assert.equal(app.byLane.channels.phasesUs.channel_counts_sql.p50, 80);
+  assert.equal(app.byLane.reader.phasesUs.channel_list_auth_hold.mean, 30);
+  assert.equal(app.invalidLines, 0);
+});
+
+test('steady Channel-list timings exclude startup and drain for both Organizations', () => {
+  const start = Date.parse('2026-11-20T00:00:01Z'), end = start + 60_000;
+  const phases = ['channel_list_auth_hold', 'channel_list_data_hold', 'channel_counts_sql'];
+  const log = Object.values(organizations).flatMap((organization, lane) => phases.flatMap((phase, i) => {
+    const us = 10 * (i + 1) + 100 * lane;
+    return [[start - 1, 1], [start, us], [end - 1, us + 2], [end, 1], [end + 1, 1]]
+      .map(([at, duration]) => JSON.stringify({ timestamp: new Date(at).toISOString(),
+        fields: { event: 'move_diag_timing', lane: 'channels', phase, organization, us: duration, interrupted: false } }));
+  }));
+  const app = appEvidence(log.join('\n'), organizations, { start: start - 1, end: end + 1000 });
+  const steady = steadyChannelListTimings({ start, end }, app.timing);
+  for (const [i, lane] of (['channels', 'reader'] as const).entries()) {
+    assert.deepEqual(phases.map(phase => app.byLane[lane].phasesUs[phase].count), [5, 5, 5]);
+    assert.deepEqual(phases.map(phase => steady[lane][phase].count), [2, 2, 2]);
+    assert.equal(steady[lane].channel_list_auth_hold.mean, 11 + 100 * i);
+    assert.equal(steady[lane].channel_list_data_hold.mean, 21 + 100 * i);
+    assert.equal(steady[lane].channel_counts_sql.p50, 30 + 100 * i);
+    assert.equal(steady[lane].channel_counts_sql.p95, 32 + 100 * i);
+  }
+});
 
 test('server parsing keeps Part D read lanes apart from the write-lane 503 accounting', () => {
   const app = appEvidence([diagTiming('topics', 'topic_page_sql', 40), diagTiming('topics', 'topic_barrier', 7),
@@ -369,4 +497,29 @@ test('#769: a DIAGNOSTIC arm with missing evidence skips the remaining arms; for
   assert.equal(remainingArmsSkipped(true, undefined), false);
   assert.equal(remainingArmsSkipped(true, ''), false);
   assert.equal(remainingArmsSkipped(false, 'stack launch failed (Error)'), false);
+});
+
+test('#758 plan v3.2: a calibrated DIAGNOSTIC send rate is bounded, labelled and passed to k6', () => {
+  const recorded = diagnosticSelection({ diagnostic: true, rehearsal: true })!;
+  assert.equal(recorded.sendRate, targetSendRate);
+  assert.equal(recorded.plan.sendRate, plan(false).sendRate);
+  assert.deepEqual(sendRateEnvironment(recorded.plan), []);
+  const calibrated = diagnosticSelection({ diagnostic: true, rehearsal: true, 'send-rate': '160' })!;
+  assert.equal(calibrated.plan.sendRate, 160);
+  assert.equal(calibrated.plan.channelRate, recorded.plan.channelRate);
+  assert.deepEqual(calibrated.steps, recorded.steps);
+  assert.deepEqual(sendRateEnvironment(calibrated.plan), ['-e', 'MOVE_SEND_RATE=160']);
+  assert.match(attributionLabel(calibrated.readLanes, calibrated.plan)!, /^CALIBRATED SEND RATE \(160\/s, target 250\/s\); not the Part D Done-when load$/);
+  assert.match(attributionLabel('topics', calibrated.plan)!, /topics only.*CALIBRATED SEND RATE/);
+  const minimum = diagnosticSelection({ diagnostic: true, 'send-rate': '50' })!;
+  assert.equal(minimum.plan.sendRate, 50);
+  assert.deepEqual(sendRateEnvironment(minimum.plan), ['-e', 'MOVE_SEND_RATE=50']);
+  const target = diagnosticSelection({ diagnostic: true, 'send-rate': '250' })!;
+  assert.equal(target.plan.sendRate, 250);
+  assert.deepEqual(sendRateEnvironment(target.plan), []);
+  assert.equal(attributionLabel(target.readLanes, target.plan), undefined);
+  for (const bad of ['49', '251', '0', '160.5', '1e2', '', 'abc'])
+    assert.throws(() => diagnosticSelection({ diagnostic: true, 'send-rate': bad }), /Use --send-rate 50\.\.250/, bad);
+  assert.throws(() => diagnosticSelection({ 'send-rate': '160' }), /require --diagnostic/);
+  assert.throws(() => diagnosticSelection({ diagnostic: true, smoke: true, 'send-rate': '160' }), /fixed small fixture/);
 });

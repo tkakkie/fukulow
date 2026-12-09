@@ -4,6 +4,9 @@ import { sectionGeneration } from './section-generation'
 type MoveEvent = Extract<ServerEvent, { kind: 'move' }>
 const moveFields = ['type', 'kind', 'history_generation', 'channel_id', 'seq', 'version', 'root_id',
   'source_topic_id', 'destination_topic_id', 'operation_id'] satisfies (keyof MoveEvent)[]
+type ReactionEvent = Extract<ServerEvent, { kind: 'reaction' }>
+const reactionFields = ['type', 'kind', 'history_generation', 'channel_id', 'seq', 'message_id',
+  'actor_member_id', 'emoji', 'present', 'operation_id', 'reactions_version', 'deleted', 'reactions'] satisfies (keyof ReactionEvent)[]
 
 /** The transport has no reconnect, subscription or cursor policy; sync owns its lifetime. */
 export type SocketLike = {
@@ -38,6 +41,7 @@ function isMessage(value: unknown): value is Message {
   return isObject(value) && typeof value.history_generation === 'string' && !('seq' in value) && typeof value.channel_id === 'string' && isSequence(value.created_seq, 1) && isSequence(value.version, 1) && value.version >= value.created_seq && typeof value.deleted === 'boolean' &&
     typeof value.id === 'string' && typeof value.sender === 'string' &&
     typeof value.client_message_id === 'string' &&
+    (value.edited_at == null || typeof value.edited_at === 'string') &&
     typeof value.created_at === 'string' && (value.topic_id === null || typeof value.topic_id === 'string') &&
     (value.reply_to === null || typeof value.reply_to === 'string') &&
     (value.reply_root_id === null || typeof value.reply_root_id === 'string') &&
@@ -66,7 +70,19 @@ function isServerEvent(value: unknown): value is ServerEvent {
           (value.source_topic_id === null || typeof value.source_topic_id === 'string') &&
           Object.keys(value).every(key => moveFields.some(field => field === key))
       }
-      return value.kind === 'create' && isMessage(value.message) && value.message.created_seq === value.seq
+      if (value.kind === 'reaction') {
+        return isSequence(value.reactions_version, value.seq) && typeof value.history_generation === 'string' &&
+          typeof value.channel_id === 'string' && typeof value.message_id === 'string' &&
+          typeof value.actor_member_id === 'string' && typeof value.emoji === 'string' &&
+          typeof value.present === 'boolean' && typeof value.operation_id === 'string' &&
+          typeof value.deleted === 'boolean' && Object.keys(value).every(key => reactionFields.some(field => field === key)) &&
+          (value.deleted ? !('reactions' in value) : Array.isArray(value.reactions) && value.reactions.length <= 20 &&
+            value.reactions.every(entry => isObject(entry) && typeof entry.emoji === 'string' && isSequence(entry.count, 1)))
+      }
+      if (!isMessage(value.message)) return false
+      // The core handles mutation position failures with a fresh Channel bootstrap.
+      return value.kind === 'edit' || value.kind === 'delete' ||
+        (value.kind === 'create' && value.message.created_seq === value.seq)
     case 'channel_access_lost': return typeof value.channel_id === 'string' && Object.keys(value).every(k => k === 'type' || k === 'channel_id')
     case 'subscribed': return typeof value.history_generation === 'string' && typeof value.channel_id === 'string' && isSequence(value.caught_up_seq, 0)
     case 'error': return typeof value.code === 'string' &&

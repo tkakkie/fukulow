@@ -113,6 +113,49 @@ test('first Unread pages beyond the main cap and read reporting survives trimmin
   } finally { await peer.close() }
 })
 
+test('waits for the late startup Channel list before showing the first Unread outside the initial page', async ({ page, browser }) => {
+  const org = await signInOwner(page.request)
+  const channel = await createChannel(page.request, org, `unread-startup-${crypto.randomUUID().slice(0, 8)}`)
+  const peer = await createSecondMemberRequest(page.request, browser, org)
+  let releaseList!: () => void
+  const list = new Promise<void>(resolve => { releaseList = resolve })
+  try {
+    const first = await postMessage(peer.request, org, channel.id, '初期ページより前の未読')
+    for (let i = 1; i <= 50; i += 8) {
+      await Promise.all(Array.from({ length: Math.min(8, 51 - i) }, (_, n) =>
+        postMessage(peer.request, org, channel.id, `未読履歴 ${i + n}`)))
+    }
+    const channels = `/api/v1/orgs/${org}/channels`
+    let marks = 0
+    page.on('request', request => {
+      if (request.method() === 'PUT' && new URL(request.url()).pathname === `${channels}/${channel.id}/read`) marks++
+    })
+    // Hold both L and its replacement if the socket gate fires before the assertions finish.
+    await page.route(url => url.pathname === channels || url.pathname === `/api/v1/orgs/${org}/startup`, async route => {
+      await list
+      await route.continue()
+    })
+    await page.goto(`/o/${org}/c/${channel.id}`)
+    const main = page.locator('#main-content')
+    const scroll = main.locator('.timeline-scroll')
+    const row = scroll.locator('[data-confirmed-seq]').first()
+    await expect(row).toBeAttached()
+    await expect(scroll).toHaveAttribute('aria-busy', 'true')
+    await expect(scroll).toHaveAttribute('inert', '')
+    await expect(row).toBeHidden()
+    await expect(main.getByRole('textbox', { name: 'メッセージ', exact: true })).toBeEditable()
+    expect(marks).toBe(0)
+
+    releaseList()
+    await expect(main.locator(`[data-message-id="${first.id}"] [data-read-marker="true"]`)).toBeInViewport()
+    await expect(scroll).not.toHaveAttribute('inert')
+  } finally {
+    releaseList()
+    await page.unrouteAll({ behavior: 'wait' })
+    await peer.close()
+  }
+})
+
 test('desktop 1280px: second user posts in main and Topics; first user sees badges, opens at first Unread with 未読 marker, scrolls to mark main read, Topic view marks only its Topic, and badge stays 0 after reload', async ({
   page,
   browser,

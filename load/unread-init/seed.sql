@@ -1,5 +1,7 @@
 -- Owner-only deterministic fixture; all measured mutations run as fukulow_app.
-INSERT INTO organizations (organization_id,name) VALUES (md5('org')::uuid,'Unread init'),(md5('foreign')::uuid,'Foreign noise');
+INSERT INTO organizations (organization_id,name,history_generation) VALUES
+    (md5('org')::uuid,'Unread init',md5('org-generation')::uuid),
+    (md5('foreign')::uuid,'Foreign noise',md5('foreign-generation')::uuid);
 INSERT INTO accounts (id,email,password_hash)
 SELECT md5('account-'||g)::uuid,'u'||g||'@unread.invalid','test-only' FROM generate_series(0,@members@+1) g;
 INSERT INTO users (organization_id,id,name,role,account_id)

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dmListState, stepDmList } from '../web/src/dm-list.ts';
+import { dmListState, stepDmList } from './dms-list-reference.ts';
 import { demandFormalMix, retainFormalCohort, assertFormalCohort } from './dms-formal-mix.ts';
 const dm=(id:string)=>({history_generation:'00000000-0000-4000-8000-000000000515',id,kind:'dm' as const,peer:{id:'peer-'+id,name:'Peer',active:true},capabilities:{can_add_members:{allowed:false},can_remove_members:{allowed:false},can_manage_managers:{allowed:false},can_leave:{allowed:false},can_rename:{allowed:false},can_archive:{allowed:false}},as_of_seq:0,read_seq:0,unread_count:0,main_unread_count:0,mention_unread_count:0});
 for(const retained of [0,50,200])test(`successful multi-page discovery and concurrent creates preserve ${retained}-row samples across repeated O5 runs`,()=>{
@@ -30,6 +30,32 @@ for(const retained of [0,50,200])test(`successful multi-page discovery and concu
     assert.ok(Object.values(state.lanes).some(lane=>lane.pending),'continuation debt remains distinct from completed attempts');
   }
   for(const lane of ['delta','coverage','browse','recovery',...(retained?['held']:[])])assert.ok(lanes.has(lane));
+});
+
+test('retained-zero O5 consumes a second recovery attempt only while its traversal can continue',()=>{
+  for(const exhaustedOnFirstPage of [true,false]) {
+    let state=stepDmList(dmListState(),{type:'demand',boundary:true,periodic:true,replace:[]}).state;
+    state=demandFormalMix(state,'own-member');
+    const lanes:string[]=[];
+    for(;;) {
+      state=stepDmList(state,{type:'wake',now:0}).state;
+      const request=state.request;
+      if(!request)break;
+      lanes.push(request.lane);
+      const discovery=request.lane==='delta'||request.lane==='coverage';
+      const data=discovery?{dms:[],next_cursor:'discovery-cursor',caught_up:true}:{
+        history_generation:'00000000-0000-4000-8000-000000000515',
+        dms:[dm('authorized-dm')],
+        next_cursor:request.lane==='recovery' && !exhaustedOnFirstPage && !request.cursor?'next-page':null,
+      };
+      state=stepDmList(state,{type:'result',request,data}).state;
+      state=retainFormalCohort(state,0);
+    }
+    assert.equal(state.recoveryAbsent,true);
+    assert.deepEqual(lanes,exhaustedOnFirstPage?
+      ['delta','coverage','browse','recovery']:['delta','coverage','browse','recovery','recovery']);
+    assert.equal(state.budget,exhaustedOnFirstPage?1:0);
+  }
 });
 
 test('main has exactly 100 DMs per Member and no supplemental empty pairs',async()=>{
@@ -76,7 +102,7 @@ test('formal creates stay unused and distinct throughout the mixed window in bot
 
 test('held assignment and explicit traversal demand make the five-lane mix eligible',async()=>{
   const {retainedAssignment,demandFormalMix}=await import('./dms-formal-mix.ts');
-  const {dmListState,stepDmList}=await import('../web/src/dm-list.ts');
+  const {dmListState,stepDmList}=await import('./dms-list-reference.ts');
   assert.deepEqual(Array.from({length:6},(_,i)=>retainedAssignment(i)),[0,50,0,50,0,50]);
   assert.deepEqual(Array.from({length:6},(_,i)=>retainedAssignment(i,'held200')),[0,50,200,0,50,200]);
   for(const held of [0,50,200]) {

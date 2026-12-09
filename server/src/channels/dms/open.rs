@@ -20,8 +20,8 @@ pub(crate) async fn open(
 ) -> Result<(Uuid, bool, Option<activity::DmPublication>), ApiError> {
     let org = auth.identity.organization.organization_id;
     let caller = auth.identity.member.id;
-    auth::members::lock_organization(connection, org).await?;
-    let caller_rows = auth::members::participants(connection, org, &[caller], false).await?;
+    auth::organizations::lock_organization(connection, org).await?;
+    let caller_rows = auth::member_queries::participants(connection, org, &[caller], false).await?;
     let fresh = caller_rows
         .first()
         .filter(|m| m.active && m.membership_revision == auth.membership_revision)
@@ -47,7 +47,7 @@ pub(crate) async fn open(
     ids.sort();
     let existing: Option<Uuid> = sqlx::query_scalar("SELECT id FROM channels WHERE organization_id=$1 AND lower_member_id=$2 AND higher_member_id=$3 AND kind='dm' FOR NO KEY UPDATE")
         .bind(org).bind(ids[0]).bind(ids[1]).fetch_optional(&mut *connection).await?;
-    let members = auth::members::participants(connection, org, &ids, true).await?;
+    let members = auth::member_queries::participants(connection, org, &ids, true).await?;
     let actor = members
         .iter()
         .find(|m| m.id == caller && m.active && m.membership_revision == auth.membership_revision)
@@ -79,7 +79,7 @@ pub(crate) async fn open(
     members
         .iter()
         .find(|m| m.id == input.member_id && m.active)
-        .ok_or(ApiError(StatusCode::NOT_FOUND, "member_not_found", None))?;
+        .ok_or_else(ApiError::member_not_found)?;
     let channel = existing.unwrap_or_else(Uuid::new_v4);
     let lifetimes: Vec<_> = members
         .iter()

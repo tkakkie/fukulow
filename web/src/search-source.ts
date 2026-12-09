@@ -2,9 +2,12 @@ import {
   isOrganizationUnavailable,
   isSessionEnded,
   searchMessages,
+  type SearchHit,
   type SearchPage,
   type SearchQuery,
 } from './api'
+import { knownMessageState } from './identity-order'
+import type { createSync } from './sync'
 
 const SEARCH_MIN_SCALARS = 2
 
@@ -25,12 +28,15 @@ export type SearchResponse =
 
 export interface SearchSource {
   search(request: SearchRequest): Promise<SearchResponse>
+  currentHit?(hit: SearchHit): SearchHit | undefined
+  subscribeHits?(listener: (update: (hit: SearchHit) => SearchHit | undefined) => void): () => void
 }
 
 export type DefaultSearchSourceOptions = {
   searchApi?: typeof searchMessages
   onEnded?: () => void
   onUnavailable?: () => void
+  sync?: ReturnType<typeof createSync>
 }
 
 export function createDefaultSearchSource(
@@ -38,8 +44,36 @@ export function createDefaultSearchSource(
   options: DefaultSearchSourceOptions = {},
 ): SearchSource {
   const searchApi = options.searchApi ?? searchMessages
+  const sync = options.sync
+  const reconcile = (hit: SearchHit, incoming = hit.message) => {
+    const state = sync?.get()
+    const channel = state?.channels[incoming.channel_id]
+    if (sync?.channelAccess.isBlocked(incoming.channel_id) || channel?.state === 'unavailable' ||
+      (state && (!state.running || state.organization === 'unavailable')) ||
+      (state?.historyGeneration && state.historyGeneration !== incoming.history_generation)) return
+    const message = knownMessageState(channel, hit.message, incoming)
+    if (!message || message.deleted) return
+    return message === hit.message ? hit : { ...hit, message }
+  }
 
   return {
+    currentHit: reconcile,
+    subscribeHits(listener) {
+      let previous = sync?.get()
+      return sync?.subscribe((changed, records) => {
+        const next = sync.get()
+        const before = previous
+        previous = next
+        listener(hit => {
+          const { channel_id, id } = hit.message
+          if (before?.historyEpoch !== next.historyEpoch) return
+          if (!changed.has(channel_id)) return next.running && next.organization === 'available' ? hit : undefined
+          const old = before?.channels[channel_id], channel = next.channels[channel_id]
+          if (old && channel && ((old.cursor !== null && channel.cursor === null) || old.versionEpoch !== channel.versionEpoch)) return
+          return reconcile(hit, records?.get(channel_id)?.find(m => m.id === id))
+        })
+      }) ?? (() => {})
+    },
     async search(request: SearchRequest): Promise<SearchResponse> {
       if (request.signal?.aborted) {
         return { ok: false, failure: { kind: 'error', retryable: true } }
@@ -49,9 +83,20 @@ export function createDefaultSearchSource(
         ...(request.channel_id !== undefined ? { channel_id: request.channel_id } : {}),
         ...(request.cursor !== undefined ? { cursor: request.cursor } : {}),
       }
+      const started = sync?.get()
+      const access = sync?.channelAccess.capture()
       const result = await searchApi(organizationId, query, undefined, request.signal)
       if (result.ok) {
-        return { ok: true, page: result.data }
+        const current = sync?.get()
+        const hits = result.data.hits.flatMap(hit => {
+          const { channel_id: id } = hit.message
+          const prior = started?.channels[id], channel = current?.channels[id]
+          if (access?.isCurrent(id) === false || started?.historyEpoch !== current?.historyEpoch ||
+            (prior && channel && (prior.versionEpoch !== channel.versionEpoch || (prior.cursor !== null && channel.cursor === null)))) return []
+          const visible = reconcile(hit)
+          return visible ? [visible] : []
+        })
+        return { ok: true, page: { ...result.data, hits } }
       }
       if (result.kind === 'network') {
         if (result.error === 'search_unavailable') {

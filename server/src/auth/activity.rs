@@ -42,12 +42,3 @@ pub trait ActivityChange: Send {
     fn committed(self: Box<Self>, pool: sqlx::PgPool);
 }
 pub(crate) type Hook = Arc<dyn ActivityChanges>;
-
-pub(crate) async fn notice_target(
-    connection: &mut sqlx::PgConnection,
-    organization: Uuid,
-    target: Uuid,
-) -> Result<Option<(Role, i64)>, sqlx::Error> {
-    sqlx::query_as("SELECT role,membership_revision FROM users WHERE organization_id=$1 AND id=$2 AND deactivated_at IS NULL")
-        .bind(organization).bind(target).fetch_optional(connection).await
-}

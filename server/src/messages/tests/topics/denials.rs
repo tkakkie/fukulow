@@ -203,7 +203,7 @@ async fn newer_timeline_accepts_dm_but_topic_list_rejects_it(pool: PgPool) {
     assert_eq!(timeline.status(), StatusCode::OK);
     assert_eq!(
         body(timeline).await["items"],
-        json!([{"kind":"message","message":message}])
+        json!([{"kind":"message","message":crate::test_support::with_empty_reactions(message)}])
     );
 
     let topics = projection(&app, &token, dm, "topics", query).await;
@@ -323,12 +323,7 @@ async fn topic_rest_denial_matrix_has_positive_controls_and_authorization_before
         }
         // Saturation must not hide any denial, including a canonical retry.
         let waiters = (0..CHANNEL_QUEUE_CAP)
-            .map(|_| {
-                delivery
-                    .admission(&pool)
-                    .reserve_send(org, channel)
-                    .unwrap()
-            })
+            .map(|_| delivery.admission().reserve_send(org, channel).unwrap())
             .collect::<Vec<_>>();
         for name in SURFACES {
             let response = surface(&app, &token, channel, topic, key, name).await;
@@ -343,7 +338,7 @@ async fn topic_rest_denial_matrix_has_positive_controls_and_authorization_before
                 json!({"error":expected}),
                 "{denial}/{name}"
             );
-            assert_eq!(delivery.admission(&pool).queued_sends(), CHANNEL_QUEUE_CAP);
+            assert_eq!(delivery.admission().queued_sends(), CHANNEL_QUEUE_CAP);
         }
         if other != org {
             let scoped_token = format!("{org}.unused");
@@ -423,7 +418,7 @@ async fn topic_stale_member_revision_denies_every_rest_surface_after_auth(pool: 
                 "new" | "existing" | "retry" => {
                     send_message(
                         State(state.clone()),
-                        DeferredOrganizationAuth(Some(auth)),
+                        crate::auth::SendAuth(Some(auth)),
                         Ok(Path((org, channel))),
                         ApiJson(SendMessageRequest {
                             history_generation: None,

@@ -106,7 +106,7 @@
     const element = scrollEl
     if (controller && element) return untrack(() => controller.attach(element))
   })
-  $effect(() => {
+  $effect.pre(() => {
     const controller = viewport
     const displayed = viewportDisplayed
     untrack(() => controller?.setDisplayed(displayed))

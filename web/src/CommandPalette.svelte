@@ -7,12 +7,8 @@
     type PaletteCommand,
     type PaletteItem,
   } from './command-palette'
-  import {
-    focusTarget,
-    restoreFocusAfterDialogClose,
-    stepDialogTab,
-    type FocusableTarget,
-  } from './focus-management'
+  import { restoreFocusAfterDialogClose, stepDialogTab } from './dialog-focus'
+  import { focusTarget, type FocusableTarget } from './focus-management'
   import type { KeymapPlatform } from './keymap'
   import { formatAriaLabelWithShortcut } from './keymap-format'
   import { isImeComposing, matchesShortcut } from './keymap-match'

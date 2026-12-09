@@ -42,7 +42,7 @@ test('local comparison is labelled MAC-RELATIVE, never formal acceptance; a diff
 });
 test('scaled Q4 uses full targets, retains one-offer boundaries and rejects a 1% shortfall',()=>{
   const load=scaledLoad('1/10'),core={from:1000000,to:1120000};
-  const buckets:OfferedBucket[]=Array.from({length:2},(_,i)=>{const from=core.from+i*60000;return {from,to:from+60000,offered:{send:1200,resolve:6,create:3,renew:3,first:300,deep:300},rounds:Array.from({length:100},(_,index)=>[0,30000].map(offset=>{const member=scaledSocketMember(index,100,20);return {member,retained:member%2?50:0,at:from+offset,lanes:['delta','coverage','browse','recovery',member%2?'held':'delta']};})).flat()};});
+  const buckets:OfferedBucket[]=Array.from({length:2},(_,i)=>{const from=core.from+i*60000;return {from,to:from+60000,offered:{send:1200,resolve:6,create:3,renew:3,first:300,deep:300},rounds:Array.from({length:100},(_,index)=>[0,30000].map(offset=>{const member=scaledSocketMember(index,100,20);return {member,retained:member%2?50:0,at:from+offset,lanes:['delta','coverage','browse','recovery',member%2?'held':'recovery']};})).flat()};});
   const summary={fullIntervals:[{start:core.from,end:core.to}],offeredWork:{bucketMs:60000,buckets}};
   const check=()=>concurrentBrowsingReasons(core,Array(10).fill(summary),summary,'main',load);
   assert.deepEqual(check(),[]);
@@ -84,7 +84,7 @@ for(const failSeed of [false,true])test(failSeed?'local executor retains timing 
   t.after(()=>{for(const root of roots)rmSync(root,{recursive:true,force:true});});
   const patch=createHash('sha256').update(readFileSync(import.meta.dirname+'/pool-overhead-baseline.patch')).digest('hex');
   const timing='{"kind":"organization","organization":0,"durationMs":123}\n';
-  const running=run({target:'local',pilot:true,pilotSeconds:30,loadScale:'1/50',app:'app',db:'db',generator:'generator',sha:testImage.revision,imageId:testImage.imageId,output,scenario:'pool-overhead',mode:'formal',attempts:3,reviewedPatchSha256:patch},{vmLogDirectory:dir+'/vm',on:()=>{},off:()=>{},transfer:async()=>{throw new Error('No image transfer on shared daemon');},exec:async command=>{
+  const running=run({target:'local',pilot:true,pilotSeconds:30,loadScale:'1/50',app:'app',db:'db',generator:'generator',sha:testImage.revision,imageId:testImage.imageId,output,scenario:'pool-overhead',mode:'formal',attempts:3,reviewedPatchSha256:patch},{startSpace:{platform:'darwin',freeBytes:()=>0},vmLogDirectory:dir+'/vm',on:()=>{},off:()=>{},transfer:async()=>{throw new Error('No image transfer on shared daemon');},exec:async command=>{
     assert.ok(command.timeout);assert.ok(!['ssh','scp','timeout'].includes(command.program));
     events.push(command.program+' '+command.args.join(' '));
     if(command.program==='docker' && command.args[0]==='image') {
@@ -159,7 +159,7 @@ test('scaled fractional Q4 targets use exact ceil, including a decimal that woul
     const from=core.from+i*60000;
     return {from,to:from+60000,offered:{send:1680,resolve:i<3?8:9,create:i<4?4:5,renew:i<4?4:5,first:420,deep:420},rounds:Array.from({length:load.socketsPerOrganization},(_,index)=>[0,30000].map(offset=>{
       const member=scaledSocketMember(index,load.socketsPerOrganization,load.sendersPerOrganization);
-      return {member,retained:member%2?50:0,at:from+offset,lanes:['delta','coverage','browse','recovery',member%2?'held':'delta']};
+      return {member,retained:member%2?50:0,at:from+offset,lanes:['delta','coverage','browse','recovery',member%2?'held':'recovery']};
     })).flat()};
   });
   const summary={fullIntervals:[{start:core.from,end:core.to}],offeredWork:{bucketMs:60000,buckets}};

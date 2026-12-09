@@ -52,7 +52,7 @@ it('stops setup when the target is absent from the measured Member’s visible C
 it('requires every newest-page sender to be absent from the measured Member’s Member list', async () => {
   const responses = {
     [channelsPath]: { channels: [{ id: CHANNEL_FIRST_VISIT_ID }] },
-    [timelinePath]: { items: [
+    [timelinePath]: { authors: { identities: [] }, items: [
       { kind: 'message', message: { sender: 'sender-1' } },
       { kind: 'message', message: { sender: 'sender-2' } },
     ] },
@@ -75,7 +75,7 @@ it('requires every newest-page sender to be absent from the measured Member’s 
 it('rejects a newest-page sender already present in the hot Channel startup author identities', async () => {
   const api = measuredMemberApi({
     [channelsPath]: { channels: [{ id: CHANNEL_FIRST_VISIT_ID }] },
-    [timelinePath]: { items: [
+    [timelinePath]: { authors: { identities: [] }, items: [
       { kind: 'message', message: { sender: 'sender-1' } },
       { kind: 'message', message: { sender: 'sender-2' } },
     ] },

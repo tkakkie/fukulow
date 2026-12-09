@@ -13,15 +13,12 @@ import {
   computeNameUpdateLayoutShift,
   extractRunMetricsInPage,
   findDiagnosticStarts,
-  installFirstPaintProbe,
-  parseNetworkProfiles,
-  resolveArmSourceSha,
-  summarizeCell,
   waitForPageMilestones,
   type MilestoneProbe,
-  type RunMetrics,
-} from './first-paint.ts'
-import { summarizeReportChannelReads } from './read-reasons.ts'
+} from './first-paint-extract.ts'
+import { installFirstPaintProbe } from './first-paint-probe.ts'
+import { parseNetworkProfiles, resolveArmSourceSha, summarizeCell, type RunMetrics } from './first-paint.ts'
+import { CHANNEL_READ_ID_HEADER, CHANNEL_READ_MARK_NAME, summarizeReportChannelReads } from './read-reasons.ts'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 
@@ -377,18 +374,32 @@ describe('first-paint measurement diagnostics (#954 R1)', () => {
   })
 
   it('captures x-fukulow-read-id headers and pairs them one-to-one with fukulow:read:channels marks', async () => {
+    // Let Vitest resolve the product modules' bundler-style imports.
+    const { CHANNEL_READ_MARK, markChannelsRead } = await vi.importActual<{
+      CHANNEL_READ_MARK: string
+      markChannelsRead(reasons: string[]): string
+    }>('../src/channels.ts')
+    const { getStartupChannels, CHANNEL_READ_ID_HEADER: productReadIdHeader } = await vi.importActual<{
+      CHANNEL_READ_ID_HEADER: string
+      getStartupChannels(org: string, fetcher: typeof fetch, signal: undefined, readId: string): Promise<unknown>
+    }>('../src/api.ts')
+    expect(CHANNEL_READ_MARK_NAME).toBe(CHANNEL_READ_MARK)
+    expect(CHANNEL_READ_ID_HEADER).toBe(productReadIdHeader)
     performance.clearMarks('fukulow:read:channels')
     try {
       await withProbeGlobals(({ win }) => (async () => {
         installFirstPaintProbe({ expectedOrg: 'org-1', expectedChannel: 'ch-1' })
         const fetchFn = win.fetch as typeof fetch
-        performance.mark('fukulow:read:channels', { detail: { id: 'ch-1', reasons: ['initial'] } })
-        await fetchFn('/api/v1/orgs/org-1/channels', { headers: { 'x-fukulow-read-id': 'ch-1' } })
-        performance.mark('fukulow:read:channels', { detail: { id: 'ch-2', reasons: ['periodic'] } })
-        await fetchFn('/api/v1/orgs/org-1/channels?history_generation=g1', { headers: { 'x-fukulow-read-id': 'ch-2' } })
+        performance.mark('fukulow:read:channels', { detail: { id: 'legacy-1', reasons: ['initial'] } })
+        await fetchFn('/api/v1/orgs/org-1/channels', { headers: { 'x-fukulow-read-id': 'legacy-1' } })
+        performance.mark('fukulow:read:channels', { detail: { id: 'legacy-2', reasons: ['periodic'] } })
+        await fetchFn('/api/v1/orgs/org-1/channels?history_generation=g1', { headers: { 'x-fukulow-read-id': 'legacy-2' } })
         // Archived channel list requests carry their own read id and mark and are classified too.
-        performance.mark('fukulow:read:channels', { detail: { id: 'ch-3', reasons: ['reconcile'] } })
-        await fetchFn('/api/v1/orgs/org-1/channels?archived=true', { headers: { 'x-fukulow-read-id': 'ch-3' } })
+        performance.mark('fukulow:read:channels', { detail: { id: 'legacy-3', reasons: ['reconcile'] } })
+        await fetchFn('/api/v1/orgs/org-1/channels?archived=true', { headers: { 'x-fukulow-read-id': 'legacy-3' } })
+
+        const startupId = markChannelsRead(['initial', 'startup-list'])
+        await getStartupChannels('org-1', fetchFn, undefined, startupId)
 
         const probe = win.__fp345 as Record<string, unknown>
         Object.assign(probe, {
@@ -414,23 +425,28 @@ describe('first-paint measurement diagnostics (#954 R1)', () => {
           expectedChannel: 'ch-1',
           diagnosticTimeoutMs: 50,
         })
+        expect(metrics.apiCalls.slice(3)).toMatchObject([
+          { path: '/api/v1/orgs/{org}/startup', search: '?timeline=false', label: 'GET /api/v1/orgs/{org}/startup', readId: startupId },
+        ])
         expect(metrics.channelReads.valid).toBe(true)
         expect(metrics.channelReads.countsByClass).toEqual({
           'O5-only': 1,
-          startup: 2,
+          startup: 3,
           composite: 0,
           empty: 0,
           unknown: 0,
         })
-        expect(metrics.channelReads.countedReads).toBe(2)
+        expect(metrics.channelReads.countedReads).toBe(3)
         expect(metrics.channelReads.reads).toEqual([
-          { seq: 1, readId: 'ch-1', reasons: ['initial'], classification: 'startup', counted: true },
-          { seq: 2, readId: 'ch-2', reasons: ['periodic'], classification: 'O5-only', counted: false },
-          { seq: 3, readId: 'ch-3', reasons: ['reconcile'], classification: 'startup', counted: true },
+          { seq: 1, readId: 'legacy-1', reasons: ['initial'], classification: 'startup', counted: true },
+          { seq: 2, readId: 'legacy-2', reasons: ['periodic'], classification: 'O5-only', counted: false },
+          { seq: 3, readId: 'legacy-3', reasons: ['reconcile'], classification: 'startup', counted: true },
+          { seq: 4, readId: startupId, reasons: ['initial', 'startup-list'], classification: 'startup', counted: true },
         ])
       })())
     } finally {
       performance.clearMarks('fukulow:read:channels')
+      performance.clearMarks(CHANNEL_READ_MARK)
     }
   })
 
@@ -608,12 +624,24 @@ describe('first-paint measurement diagnostics (#954 R1)', () => {
   })
 
   it('measures each run once without re-measuring on invalid channel reads', async () => {
-    // (iv) No rerun helper or inconclusive/rerunAttempted state exists in first-paint.ts.
+    // (iv) Neither the runner nor its extracted phases define rerun helpers or state.
     expect('measureRunWithInvalidityRerun' in firstPaintModule).toBe(false)
-    const source = readFileSync(resolve(root, 'web/scripts/first-paint.ts'), 'utf8')
-    expect(source).not.toContain('measureRunWithInvalidityRerun')
-    expect(source).not.toContain('rerunAttempted')
-    expect(source).not.toContain('inconclusive')
+    for (const file of [
+      'first-paint.ts',
+      'first-paint-probe.ts',
+      'first-paint-extract.ts',
+      'first-paint-scenarios.ts',
+      'first-paint-scenario-browser.ts',
+      'first-paint-scenario-extract.ts',
+      'first-paint-org-switch.ts',
+      'first-paint-switch-back.ts',
+      'first-paint-channel-first-visit.ts',
+    ]) {
+      const source = readFileSync(resolve(root, 'web/scripts', file), 'utf8')
+      expect(source).not.toContain('measureRunWithInvalidityRerun')
+      expect(source).not.toContain('rerunAttempted')
+      expect(source).not.toContain('inconclusive')
+    }
 
     // Behavioral check: collectRunMetrics evaluates the page exactly once even when reads are invalid.
     performance.clearMarks('fukulow:read:channels')

@@ -3,29 +3,8 @@ use super::{
     create::{name_write_error, validate_name},
     read::{ChannelSelection, visible_channel_rows},
 };
-use auth::DeferredOrganizationAuth;
-use axum::{
-    extract::{FromRequestParts, Path, rejection::PathRejection},
-    http::request::Parts,
-};
-
-pub struct ChannelMetadataAuth(pub(crate) Option<Auth>);
-
-impl FromRequestParts<AppState> for ChannelMetadataAuth {
-    type Rejection = ApiError;
-
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
-        let auth = DeferredOrganizationAuth::from_request_parts(parts, state).await;
-        if matches!(&auth, Err(error) if error.0 == StatusCode::BAD_REQUEST) {
-            // These routes require a Session check even when the path cannot be decoded.
-            auth::AccountAuth::from_request_parts(parts, state).await?;
-        }
-        auth.map(|DeferredOrganizationAuth(auth)| Self(auth))
-    }
-}
+use auth::SessionFirstOrganizationAuth;
+use axum::extract::{Path, rejection::PathRejection};
 
 #[derive(Deserialize, ToSchema)]
 #[serde(untagged, deny_unknown_fields)]
@@ -58,7 +37,7 @@ pub(super) fn channel_archived() -> ApiError {
         (status = 500, description = "Database failure", body = ErrorBody)))]
 pub async fn get_channel(
     State(state): State<AppState>,
-    ChannelMetadataAuth(auth): ChannelMetadataAuth,
+    SessionFirstOrganizationAuth(auth): SessionFirstOrganizationAuth,
     path: Result<Path<(Uuid, Uuid)>, PathRejection>,
 ) -> Result<Response, ApiError> {
     let Path((_, id)) = path.map_err(|_| ApiError::bad_request())?;
@@ -98,7 +77,7 @@ pub async fn get_channel(
         (status = 503, description = "lock_contention on a lock timeout (no Retry-After)", body = ErrorBody)))]
 pub async fn update_channel(
     State(state): State<AppState>,
-    ChannelMetadataAuth(auth): ChannelMetadataAuth,
+    SessionFirstOrganizationAuth(auth): SessionFirstOrganizationAuth,
     path: Result<Path<(Uuid, Uuid)>, PathRejection>,
     ApiJson(input): ApiJson<UpdateChannelRequest>,
 ) -> Result<Response, ApiError> {
@@ -147,7 +126,7 @@ async fn update(
     sqlx::query(crate::database::LOCK_TIMEOUT_SQL)
         .execute(&mut *tx)
         .await?;
-    auth::members::lock_organization(tx, org).await?;
+    auth::organizations::lock_organization(tx, org).await?;
     let (actor, resource, archived) = match lock_channel_access(
         tx,
         org,

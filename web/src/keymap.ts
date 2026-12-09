@@ -3,6 +3,8 @@
  * Both event matching (`keymap-match.ts`) and UI presentation (`keymap-format.ts`) derive from `SHORTCUTS`.
  */
 
+import { messageWritesEnabled as defaultMessageWritesEnabled } from './message-writes'
+
 export type KeymapPlatform = 'mac' | 'other'
 
 export type PlatformHint = {
@@ -31,9 +33,11 @@ export type ShortcutDefinition<Id extends string = string> = {
   readonly chords: readonly KeyChord[]
   /** When false, text editing wins while a text field has text. */
   readonly allowInNonEmptyTextField: boolean
+  /** When true, the shortcut is active and listed only while message writes are enabled. */
+  readonly requiresMessageWrites?: boolean
 }
 
-export const SHORTCUTS = [
+const BASE_SHORTCUTS = [
   {
     id: 'open-palette',
     category: 'navigation',
@@ -180,6 +184,38 @@ export const SHORTCUTS = [
   },
 ] as const satisfies readonly ShortcutDefinition[]
 
+const MESSAGE_WRITE_SHORTCUTS = [
+  {
+    id: 'message-edit',
+    category: 'messages',
+    scopes: ['message-row'],
+    label: 'メッセージを編集',
+    where: 'メッセージ行にフォーカス中',
+    chords: [{ key: 'e' }],
+    allowInNonEmptyTextField: false,
+    requiresMessageWrites: true,
+  },
+  {
+    id: 'message-delete',
+    category: 'messages',
+    scopes: ['message-row'],
+    label: 'メッセージを削除',
+    where: 'メッセージ行にフォーカス中',
+    chords: [{ key: 'Delete' }],
+    allowInNonEmptyTextField: false,
+    requiresMessageWrites: true,
+  },
+] as const satisfies readonly ShortcutDefinition[]
+
+const ALL_SHORTCUTS = [...BASE_SHORTCUTS, ...MESSAGE_WRITE_SHORTCUTS] as const
+
+type AnyShortcutEntry = (typeof ALL_SHORTCUTS)[number]
+
+/** Production-active declarative shortcut table (excludes message-write shortcuts while writes are off). */
+export const SHORTCUTS: readonly ShortcutDefinition<ShortcutId>[] = defaultMessageWritesEnabled
+  ? ALL_SHORTCUTS
+  : BASE_SHORTCUTS
+
 type IdForScope<Entry, S extends ShortcutScope> = Entry extends {
   readonly id: infer Id
   readonly scopes: readonly (infer Sc)[]
@@ -189,20 +225,34 @@ type IdForScope<Entry, S extends ShortcutScope> = Entry extends {
     : never
   : never
 
-export type ShortcutId = (typeof SHORTCUTS)[number]['id']
-export type ShortcutIdForScope<S extends ShortcutScope> = IdForScope<(typeof SHORTCUTS)[number], S>
+export type ShortcutId = AnyShortcutEntry['id']
+export type ShortcutIdForScope<S extends ShortcutScope> = IdForScope<AnyShortcutEntry, S>
 export type GlobalShortcutId = ShortcutIdForScope<'global'>
 export type MessageRowShortcutId = ShortcutIdForScope<'message-row'>
 export type ComposerShortcutId = ShortcutIdForScope<'composer'>
 
 const SHORTCUT_BY_ID: ReadonlyMap<ShortcutId, ShortcutDefinition<ShortcutId>> = new Map(
-  SHORTCUTS.map((def) => [def.id, def]),
+  ALL_SHORTCUTS.map((def) => [def.id, def]),
 )
 
-const SHORTCUTS_BY_SCOPE: Readonly<Record<ShortcutScope, readonly ShortcutDefinition<ShortcutId>[]>> = {
-  global: SHORTCUTS.filter((def) => (def.scopes as readonly ShortcutScope[]).includes('global')),
-  'message-row': SHORTCUTS.filter((def) => (def.scopes as readonly ShortcutScope[]).includes('message-row')),
-  composer: SHORTCUTS.filter((def) => (def.scopes as readonly ShortcutScope[]).includes('composer')),
+const ALL_SHORTCUTS_BY_SCOPE: Readonly<Record<ShortcutScope, readonly ShortcutDefinition<ShortcutId>[]>> = {
+  global: ALL_SHORTCUTS.filter((def) => (def.scopes as readonly ShortcutScope[]).includes('global')),
+  'message-row': ALL_SHORTCUTS.filter((def) => (def.scopes as readonly ShortcutScope[]).includes('message-row')),
+  composer: ALL_SHORTCUTS.filter((def) => (def.scopes as readonly ShortcutScope[]).includes('composer')),
+}
+
+const BASE_SHORTCUTS_BY_SCOPE: Readonly<Record<ShortcutScope, readonly ShortcutDefinition<ShortcutId>[]>> = {
+  global: BASE_SHORTCUTS.filter((def) => (def.scopes as readonly ShortcutScope[]).includes('global')),
+  'message-row': BASE_SHORTCUTS.filter((def) => (def.scopes as readonly ShortcutScope[]).includes('message-row')),
+  composer: BASE_SHORTCUTS.filter((def) => (def.scopes as readonly ShortcutScope[]).includes('composer')),
+}
+
+/** Returns all active shortcuts for the given write-enablement flag, derived from the single registry. */
+export function getShortcuts(
+  options: { readonly messageWritesEnabled?: boolean } = {},
+): readonly ShortcutDefinition<ShortcutId>[] {
+  const writes = options.messageWritesEnabled ?? defaultMessageWritesEnabled
+  return writes ? ALL_SHORTCUTS : BASE_SHORTCUTS
 }
 
 /** Looks up a shortcut definition by ID from the declarative registry. */
@@ -210,11 +260,14 @@ export function getShortcutDefinition(id: ShortcutId): ShortcutDefinition<Shortc
   return SHORTCUT_BY_ID.get(id)
 }
 
-/** Returns all shortcut definitions registered for `scope`, derived directly from `SHORTCUTS`. */
+/** Returns all shortcut definitions registered for `scope`, derived directly from the shared registry. */
 export function getShortcutsForScope<S extends ShortcutScope>(
   scope: S,
+  options: { readonly messageWritesEnabled?: boolean } = {},
 ): readonly ShortcutDefinition<ShortcutIdForScope<S>>[] {
-  return SHORTCUTS_BY_SCOPE[scope] as readonly ShortcutDefinition<ShortcutIdForScope<S>>[]
+  const writes = options.messageWritesEnabled ?? defaultMessageWritesEnabled
+  const table = writes ? ALL_SHORTCUTS_BY_SCOPE : BASE_SHORTCUTS_BY_SCOPE
+  return table[scope] as readonly ShortcutDefinition<ShortcutIdForScope<S>>[]
 }
 
 /** Detects `'mac'` on Apple platforms and `'other'` elsewhere (`docs/ui.md` §9). */

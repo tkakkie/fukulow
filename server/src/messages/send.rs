@@ -6,15 +6,18 @@ use axum::{
 use uuid::Uuid;
 
 use super::{
-    Message, MessageError, SendMessageRequest, limiter, no_store_json, reject_dm_topics_scoped,
-    require_visible_scoped, topics,
+    Message, MessageError, SendMessageRequest, guards::check_visibility, limiter, no_store_json,
+    topics,
 };
 use crate::{
     AppState,
-    auth::{ApiJson, DeferredOrganizationAuth, ErrorBody},
+    auth::{ApiJson, ErrorBody, SendAuth},
+    channels,
 };
 
 mod admitted;
+mod auth;
+mod preflight;
 pub(super) mod preparation;
 mod receipt;
 #[cfg(test)]
@@ -36,17 +39,17 @@ pub(super) use receipt::committed;
         (status = 400, description = "Malformed Organization id, Channel id or Message JSON; body must be 1..=4000 scalars, nonblank and NUL-free; topic_name must be 1..=60 scalars, NUL-free and have no surrounding str::trim whitespace; topic_id is forbidden; reply_to with topic_name gives reply_topic_not_allowed; accessible DMs reject non-null Topic intent with dm_topics_not_allowed", body = ErrorBody),
         (status = 401, description = "Missing, invalid, expired, or revoked Account Session credential", body = ErrorBody),
         (status = 404, description = "organization_unavailable for an unavailable Organization; otherwise Channel does not exist or is private and the caller is not a member; reply_parent_not_found for an unknown, uncommitted or foreign Organization/Channel parent", body = ErrorBody),
-        (status = 409, description = "history_generation_changed; Client message id reused with different body, Channel, normalized Topic name or reply target; channel_archived; new DM send: dm_peer_deactivated or dm_peer_access_lapsed", body = ErrorBody),
+        (status = 409, description = "history_generation_changed; Client message id reused with different body, Channel, normalized Topic name or reply target; channel_archived; new Reply to a deleted parent: message_deleted; new DM send: dm_peer_deactivated or dm_peer_access_lapsed", body = ErrorBody),
         (status = 413, description = "Message send request body exceeds the size limit", body = ErrorBody),
         (status = 415, description = "Sending a Message requires an application/json content type", body = ErrorBody),
         (status = 429, description = "send_rate_limited: the per-(Organization, Member) send limit (burst 10, 1 per second) is exhausted; checked after Channel authorization and before admission; nothing was charged, queued or persisted; retry after the delay with the same request and client_message_id", body = ErrorBody,
             headers(("Retry-After" = inline(crate::auth::RetryAfterSeconds), description = "Whole seconds until the next token; at least 1"))),
         (status = 500, description = "Database or worker failure while resolving the session, checking Channel visibility, or persisting the Message, including unknown COMMIT outcome or the 10 second database-work deadline; retry with the same client_message_id", body = ErrorBody),
-        (status = 503, description = "Send admission queue is full or the 30 second admission wait expired (Retry-After 1 through 5, jittered), or a send-limiter tracking cap is full (Retry-After 1, nothing charged); persistence has not started; retry with the same client_message_id", body = ErrorBody,
+        (status = 503, description = "A send preflight connection timeout returns send admission unavailable before the charge. A full send admission queue or expired 30 second admission wait returns the same error (Retry-After 1 through 5, jittered for all three). A full send-limiter tracking cap returns send limiter unavailable (Retry-After 1, nothing charged). Persistence has not started; retry with the same client_message_id", body = ErrorBody,
             headers(("Retry-After" = inline(crate::auth::RetryAfterSeconds), description = "Retry delay in seconds, at least 1")))))]
 pub async fn send_message(
     State(state): State<AppState>,
-    DeferredOrganizationAuth(auth): DeferredOrganizationAuth,
+    SendAuth(auth): SendAuth,
     path: Result<Path<(Uuid, Uuid)>, PathRejection>,
     ApiJson(input): ApiJson<SendMessageRequest>,
 ) -> Result<Response, MessageError> {
@@ -55,10 +58,18 @@ pub async fn send_message(
     let auth = auth.ok_or(MessageError::OrganizationUnavailable)?;
     let organization_id = auth.identity.organization.organization_id;
     let sender = (auth.identity.member.id, auth.membership_revision);
-    require_visible_scoped(&state.pool, organization_id, sender, channel_id).await?;
+    let pool = &state.send_preflight_pool;
+    #[cfg(test)]
+    crate::messages::tests::send_preflight::before_checkout(input.client_message_id).await;
+    let mut checkout = preflight::acquire(pool).await?;
+    check_visibility(
+        channels::is_visible_on(&mut checkout, organization_id, sender, channel_id).await?,
+    )?;
+    let mut checkout = Some(checkout);
     let limiter = &state.message_delivery.send_limiter;
     let key = (organization_id, sender.0, input.client_message_id);
     let intent = send_intent(channel_id, &input);
+    let canonical = async || committed(pool, organization_id, sender, channel_id, &input).await;
     // One execution per key at a time; waiters take no charge or slot. Identical
     // requests settle with that execution; another intent never inherits its failure (S6).
     let mut lead = loop {
@@ -67,31 +78,41 @@ pub async fn send_message(
             Ok(limiter::Begin::Wait(settled, identical)) => (settled, identical),
             Err(limiter::Refusal::Saturated) => {
                 // A committed retry still answers canonically at the tracking cap (S5).
-                return match committed(&state.pool, organization_id, sender, channel_id, &input)
-                    .await?
-                {
+                let message = match checkout.take() {
+                    Some(mut checkout) => {
+                        receipt::committed_on(
+                            &mut checkout,
+                            organization_id,
+                            sender,
+                            channel_id,
+                            &input,
+                        )
+                        .await?
+                    }
+                    None => canonical().await?,
+                };
+                return match message {
                     Some(message) => Ok(created(message)),
                     None => Err(MessageError::LimiterSaturated),
                 };
             }
             Err(refusal) => return Err(refusal.into()),
         };
+        drop(checkout.take());
         let _ = settled.changed().await;
         let outcome = settled.borrow().clone();
+        #[cfg(test)]
+        crate::messages::tests::send_preflight::after_wait(input.client_message_id).await;
         if let limiter::Settled::Refused(refusal) = &outcome
             && identical
         {
-            if let Some(message) =
-                committed(&state.pool, organization_id, sender, channel_id, &input).await?
-            {
+            if let Some(message) = canonical().await? {
                 return Ok(created(message));
             }
             return Err(refusal.replay());
         }
         if let limiter::Settled::Executed(failure) = outcome {
-            if let Some(message) =
-                committed(&state.pool, organization_id, sender, channel_id, &input).await?
-            {
+            if let Some(message) = canonical().await? {
                 return Ok(created(message));
             }
             if let Some(failure) = failure.filter(|_| identical) {
@@ -99,19 +120,20 @@ pub async fn send_message(
             }
         }
     };
-    // A committed retry answers before the limiter and admission (S5).
+    let checkout = match checkout {
+        Some(checkout) => checkout,
+        None => preflight::acquire(pool).await?,
+    };
+    // A committed retry answers before the charge and admission (S5).
     if let Some(message) =
-        committed(&state.pool, organization_id, sender, channel_id, &input).await?
+        preflight::check(checkout, organization_id, sender, channel_id, &input).await?
     {
         return Ok(created(message));
-    }
-    if input.topic_name.is_some() {
-        reject_dm_topics_scoped(&state, &auth, channel_id).await?;
     }
     lead.charge()?;
     #[cfg(test)]
     limiter::charged(input.client_message_id).await;
-    let admission = state.message_delivery.admission(&state.pool);
+    let admission = state.message_delivery.admission();
     let waiter = match admission.reserve_send(organization_id, channel_id) {
         Ok(waiter) => waiter,
         Err(refusal) => {
@@ -122,25 +144,18 @@ pub async fn send_message(
     };
     // Finish persistence even if the HTTP caller disconnects; notification is detached.
     let work = state.message_delivery.work.enter();
-    let message = tokio::spawn(async move {
+    let execution = async move {
         let _work = work;
         lead.executing();
-        let result = persist(
-            &state.pool,
-            &state.message_delivery,
-            organization_id,
-            sender,
-            channel_id,
-            input,
-            waiter,
-        )
-        .await;
+        let result = persist(&state, organization_id, sender, channel_id, input, waiter).await;
         let failure = result.as_ref().err();
         let unknown = failure.is_some_and(MessageError::send_outcome_unknown);
         lead.settle(unknown, failure.map(MessageError::replay));
         result
-    })
-    .await??;
+    };
+    #[cfg(test)]
+    let execution = crate::database::test_inherit_acquisitions(execution);
+    let message = tokio::spawn(execution).await??;
     Ok(created(message))
 }
 
@@ -166,9 +181,7 @@ impl ValidateSendMessage for SendMessageRequest {
         if self.reply_to.is_some() && self.topic_name.is_some() {
             return Err(MessageError::ReplyTopicNotAllowed);
         }
-        if self.body.contains('\0')
-            || self.body.trim().is_empty()
-            || self.body.chars().count() > 4000
+        if !valid_body(&self.body)
             || self
                 .topic_name
                 .as_ref()
@@ -178,4 +191,8 @@ impl ValidateSendMessage for SendMessageRequest {
         }
         Ok(())
     }
+}
+
+pub(super) fn valid_body(body: &str) -> bool {
+    !body.contains('\0') && !body.trim().is_empty() && body.chars().count() <= 4000
 }

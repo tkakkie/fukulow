@@ -59,8 +59,8 @@ export function client(db: Db = database(), options: {
       open: async () => network,
     },
     topicsApi: {
-      listTimeline: async () => ok({ history_generation: history, as_of_seq: 5, has_more: false, items: [] }),
-      listTopics: async () => ok({ history_generation: history, as_of_seq: 5, topics: [], has_more: false }),
+      listTimeline: async () => ok({ authors: { identities: [] }, history_generation: history, as_of_seq: 5, observed_seq: 5, has_more: false, items: [] }),
+      listTopics: async () => ok({ history_generation: history, as_of_seq: 5, observed_seq: 5, topics: [], has_more: false }),
       getTopicSummary: async () => network,
       listTopicMessages: async () => network,
     },
@@ -81,7 +81,7 @@ export function client(db: Db = database(), options: {
       checkMembership: async () => network,
       random: () => 0.5, requestTimeoutMs: options.timeoutMs,
       api: {
-        listMessages: async () => ok({ history_generation: history, as_of_seq: 5, has_more: false, messages: [] }),
+        listMessages: async () => ok({ history_generation: history, as_of_seq: 5, observed_seq: 5, has_more: false, messages: [] }),
         listChannelEvents: async () => network, sendMessage: async () => network,
       },
     },

@@ -11,8 +11,8 @@ export function trimMessages<K>(records: Map<K, Message>, limit: number, edge: '
 /** Sequence metadata survives body eviction; replay contributes at most once to each W-relative count. */
 type SequenceRange = { start: number; end: number; total: number }
 export const EVIDENCE_LIMIT = 400
-export type TopicEvidence = { sequences: Map<string, SequenceRange[]>; floor: number }
-export const topicEvidence = (): TopicEvidence => ({ sequences: new Map(), floor: 0 })
+export type TopicEvidence = { sequences: Map<string, SequenceRange[]>; mutations: Map<string, number>; floor: number }
+export const topicEvidence = (): TopicEvidence => ({ sequences: new Map(), mutations: new Map(), floor: 0 })
 export function rememberSequence(ranges: SequenceRange[], seq: number) {
   let lo = 0, hi = ranges.length
   while (lo < hi) {
@@ -39,10 +39,25 @@ export function countSequencesAfter(ranges: SequenceRange[], seq: number) {
   const range = ranges[lo]
   return range ? ranges.at(-1)!.total - (ranges[lo - 1]?.total ?? 0) - Math.max(0, seq - range.start + 1) : 0
 }
+export function forgetSequence(ranges: SequenceRange[], seq: number) {
+  const index = ranges.findIndex(range => range.start <= seq && range.end >= seq)
+  if (index < 0) return false
+  const { start, end } = ranges[index]
+  const remaining: SequenceRange[] = []
+  if (start < seq) remaining.push({ start, end: seq - 1, total: 0 })
+  if (seq < end) remaining.push({ start: seq + 1, end, total: 0 })
+  ranges.splice(index, 1, ...remaining)
+  for (let i = index; i < ranges.length; i++) ranges[i].total = (ranges[i - 1]?.total ?? 0) + ranges[i].end - ranges[i].start + 1
+  return true
+}
 export function rememberTopicMessages(evidence: TopicEvidence, messages: Iterable<Message>) {
   for (const m of messages) {
     if (!m.topic_id || m.created_seq <= evidence.floor) continue
     let seqs = evidence.sequences.get(m.topic_id)
+    if (m.deleted) {
+      if (seqs) forgetSequence(seqs, m.created_seq)
+      continue
+    }
     if (!seqs) evidence.sequences.set(m.topic_id, seqs = [])
     rememberSequence(seqs, m.created_seq)
   }

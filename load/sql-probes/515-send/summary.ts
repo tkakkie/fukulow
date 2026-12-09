@@ -11,12 +11,12 @@ const sqlPhases = ['preparation', 'term_insert'] as const;
 const rustPhases = ['preparation_wait', 'normalization', 'gram_dedup'] as const;
 type Phase = typeof sharedPhases[number] | typeof candidatePhases[number] | typeof sqlPhases[number] | typeof rustPhases[number];
 type Interval = [phase: Phase, offsetNs: number, elapsedNs: number];
-export type Trace = { key: string; ok: boolean; phases: Interval[] };
+export type Trace = { key: string; ok: boolean; phases: Interval[]; timestamp?: string };
 
-export function tracesFromLogs(log: string): Trace[] {
+export function tracesFromLogs(log: string, withTimestamp = false): Trace[] {
   return log.split('\n').filter(line => line.includes('"event":"DIAGNOSTIC_515_SEND"')).map(line => {
-    const { fields } = JSON.parse(line.slice(line.indexOf('{')));
-    return { key: fields.client_message_id, ok: fields.worker_ok, phases: JSON.parse(fields.phases) };
+    const { fields, timestamp } = JSON.parse(line.slice(line.indexOf('{')));
+    return { key: fields.client_message_id, ok: fields.worker_ok, phases: JSON.parse(fields.phases), ...(withTimestamp && { timestamp }) };
   });
 }
 

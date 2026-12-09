@@ -319,7 +319,7 @@ fn access_rows_sql() -> String {
         LEFT JOIN LATERAL ({} OFFSET 0) u ON true
         LEFT JOIN channels c ON c.organization_id=$1 AND c.id=r.channel_id AND u.id IS NOT NULL
         LEFT JOIN LATERAL (SELECT grant_id FROM channel_members WHERE organization_id=$1 AND channel_id=r.channel_id AND member_id=r.member_id AND membership_revision=r.revision AND u.id IS NOT NULL AND c.id IS NOT NULL OFFSET 0) cm ON true
-        ORDER BY r.n", auth::candidate_member_sql("r.member_id", "r.revision"))
+        ORDER BY r.n", auth::member_queries::candidate_member_sql("r.member_id", "r.revision"))
 }
 
 fn order_access_rows_sql(sql: &str) -> String {

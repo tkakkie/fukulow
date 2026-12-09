@@ -6,7 +6,13 @@ import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'
 import { checkFirstPaintEligibility } from './first-paint-eligibility.ts'
 import { parseStartupFault } from './first-paint-startup-fault.ts'
-import { STARTUP_BASELINE_SHA, startupCellId, startupCellKey, startupCells, type StartupCell } from './first-paint-startup-schedule.ts'
+import { STARTUP_BASELINE_SHA, startupCellId, startupCellKey, startupCells as stagedCells, timelineFault,
+  type StartupCell as StagedCell } from './first-paint-startup-plan.ts'
+
+type StartupCell = Omit<StagedCell, 'arm'> & { arm: 'A' | 'B' }
+const startupCells: StartupCell[] = stagedCells.filter((cell) =>
+  (cell.arm === 'B' || cell.arm === 'A′') && !timelineFault(cell.condition))
+  .map((cell) => ({ ...cell, arm: cell.arm === 'B' ? 'B' : 'A' }))
 import { cappedStartupTimes } from './first-paint-startup-stats.ts'
 import { STARTUP_THROTTLE } from './first-paint-startup-treatment.ts'
 
@@ -52,7 +58,7 @@ function report(cell: StartupCell) {
     requestCountBeforeTimelineOrCap: 5, apiRequestCountBeforeTimelineOrCap: 1, fallbackReads: 0,
   }))
   return {
-    scenario: 'startup-fault', startupFaultRevision: 3, startupFault: fault, arm: cell.arm, sourceSha: source[cell.arm],
+    scenario: 'startup-fault', startupFaultRevision: 4, startupFault: fault, arm: cell.arm, sourceSha: source[cell.arm],
     image: images[cell.arm], imageDigest: images[cell.arm], baseUrl: 'https://localhost:1234', warmupRuns: 12,
     runsPerCell: 5, summaries: [{ pathLabel: cell.path, path: cell.path === '/' ? '/' : '/o/a/c/b', cache: 'warm',
       network: cell.profile, runs: 5, validRuns: 5, reachedRuns: 0,
@@ -61,7 +67,7 @@ function report(cell: StartupCell) {
   }
 }
 
-it('accepts a rev 3 rehearsal even when the product never reaches the Timeline or reads fallback', () => {
+it('accepts a rev 4 rehearsal even when the product never reaches the Timeline or reads fallback', () => {
   expect(checkFirstPaintEligibility(startupCells.map(report))).toEqual({ ok: true, failures: [] })
 })
 
@@ -104,10 +110,12 @@ it('runs the shell gate on exactly the complete rehearsal matrix and rejects mis
     return { status: result.status, error: result.stderr }
   }
   try {
-    writeFileSync(join(dir, 'matrix.json'), JSON.stringify({
-      mode: '--rehearsal', outcome: 'COMPLETE', startupFaultRevision: 3, seed: 1173,
+    const manifestFile = join(dir, 'matrix.json')
+    const manifest = {
+      mode: '--rehearsal', outcome: 'COMPLETE', startupFaultRevision: 4, seed: 1173,
       images, pins: { A: { sha: source.A }, B: { sha: source.B } },
-    }))
+    }
+    writeFileSync(manifestFile, JSON.stringify(manifest))
     expect(runGate()).toMatchObject({ status: 1, error: expect.stringContaining('Missing rehearsal cell') })
     for (const cell of startupCells) {
       const path = join(dir, startupCellId(cell))
@@ -115,7 +123,20 @@ it('runs the shell gate on exactly the complete rehearsal matrix and rejects mis
       writeFileSync(join(path, 'results.json'), JSON.stringify(report(cell)))
     }
     expect(runGate()).toEqual({ status: 0, error: '' })
-    writeFileSync(join(dir, startupCellId(startupCells[0]), 'results.json'), JSON.stringify(report(startupCells[1])))
+    writeFileSync(manifestFile, JSON.stringify({ ...manifest, startupFaultRevision: 3 }))
+    expect(runGate()).toMatchObject({ status: 1, error: expect.stringContaining('Expected a rev 4 rehearsal matrix') })
+    writeFileSync(manifestFile, JSON.stringify(manifest))
+    const firstReport = join(dir, startupCellId(startupCells[0]), 'results.json')
+    writeFileSync(firstReport, JSON.stringify({ ...report(startupCells[0]), startupFaultRevision: 3 }))
+    expect(runGate()).toMatchObject({ status: 1, error: expect.stringContaining('Expected a rev 4 startup-fault cell report') })
+    const instrumented = report(startupCells[0])
+    for (const runs of Object.values(instrumented.rawCells)) {
+      for (const run of runs) Object.assign(run, { wasmInitMs: 3.25 })
+    }
+    Object.assign(instrumented.summaries[0], { wasmInitMs: { observed: 5, p50: 3.25, p95: 3.25 } })
+    writeFileSync(firstReport, JSON.stringify(instrumented))
+    expect(runGate()).toEqual({ status: 0, error: '' })
+    writeFileSync(firstReport, JSON.stringify(report(startupCells[1])))
     expect(runGate()).toMatchObject({ status: 1, error: expect.stringContaining('cell identity differs') })
   } finally {
     rmSync(dir, { recursive: true, force: true })

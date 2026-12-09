@@ -1,13 +1,18 @@
 use uuid::Uuid;
 
-use crate::auth::{self, Action, Actor, Resource, Role, authorize};
+use super::dms;
+use crate::auth::{self, Action, Actor, ApiError, Resource, Role, authorize};
 
 async fn current_role(
     connection: &mut sqlx::PgConnection,
     organization: Uuid,
     member: (Uuid, i64),
+    lock: bool,
 ) -> Result<Option<Role>, sqlx::Error> {
-    let sql = format!("SELECT role FROM ({}) u", auth::current_member_sql(true));
+    let sql = format!(
+        "SELECT role FROM ({}) u",
+        auth::member_queries::current_member_sql(lock)
+    );
     sqlx::query_scalar(&sql)
         .bind(organization)
         .bind(member.0)
@@ -25,7 +30,7 @@ pub(crate) async fn is_visible_for_write(
 ) -> Result<Option<bool>, sqlx::Error> {
     // Lock Member first, then the grant through COMMIT. DELETE/renewal cannot
     // pass an admitted send or mark-read; public non-Guests need no grant.
-    let role = current_role(connection, organization_id, member).await?;
+    let role = current_role(connection, organization_id, member, true).await?;
     let Some(role) = role else {
         return Ok(None);
     };
@@ -100,25 +105,87 @@ pub(crate) async fn lock_channel_access(
     channel: Uuid,
     lock: ChannelLock,
 ) -> Result<LockedAccess, sqlx::Error> {
+    let row = channel_row(tx, organization, member.0, channel, Some(lock)).await?;
+    member_access(tx, organization, member, channel, row, true).await
+}
+
+/// Call in a read-only snapshot to check the same authority without row locks.
+pub(crate) async fn channel_access_in_snapshot(
+    tx: &mut sqlx::PgConnection,
+    organization: Uuid,
+    member: (Uuid, i64),
+    channel: Uuid,
+) -> Result<LockedAccess, sqlx::Error> {
+    let row = channel_row(tx, organization, member.0, channel, None).await?;
+    member_access(tx, organization, member, channel, row, false).await
+}
+
+pub(crate) async fn lock_message_access_with_peer_check(
+    tx: &mut sqlx::PgConnection,
+    organization: Uuid,
+    member: (Uuid, i64),
+    channel: Uuid,
+    require_dm_peer: bool,
+) -> Result<(bool, Result<(), ApiError>), dms::SendError> {
+    let row = channel_row(
+        tx,
+        organization,
+        member.0,
+        channel,
+        Some(ChannelLock::Share),
+    )
+    .await?;
+    if require_dm_peer && let Some((None, archived, Some(a), Some(b))) = row {
+        let peer = dms::lock_mutation_peers(tx, organization, member, channel, [a, b]).await?;
+        return Ok((archived, peer));
+    }
+    match member_access(tx, organization, member, channel, row, true).await? {
+        LockedAccess::OrganizationUnavailable => Err(ApiError::organization_unavailable().into()),
+        LockedAccess::ChannelUnavailable => Err(ApiError::channel_not_found().into()),
+        LockedAccess::Visible { archived, .. } => Ok((archived, Ok(()))),
+    }
+}
+
+type ChannelRow = (Option<bool>, bool, Option<Uuid>, Option<Uuid>);
+
+async fn channel_row(
+    tx: &mut sqlx::PgConnection,
+    organization: Uuid,
+    member: Uuid,
+    channel: Uuid,
+    lock: Option<ChannelLock>,
+) -> Result<Option<ChannelRow>, sqlx::Error> {
     let locking = match lock {
-        ChannelLock::Share => "FOR SHARE",
-        ChannelLock::NoKeyUpdate => "FOR NO KEY UPDATE",
+        Some(ChannelLock::Share) => "FOR SHARE",
+        Some(ChannelLock::NoKeyUpdate) => "FOR NO KEY UPDATE",
+        None => "",
     };
     let sql = format!(
-        "SELECT visibility='public', archived_at IS NOT NULL FROM channels WHERE organization_id=$1 AND id=$2 \
+        "SELECT visibility='public', archived_at IS NOT NULL, lower_member_id, higher_member_id \
+         FROM channels WHERE organization_id=$1 AND id=$2 \
          AND (kind='channel' OR $3 IN(lower_member_id,higher_member_id)) {locking}"
     );
-    let channel_state = sqlx::query_as::<_, (Option<bool>, bool)>(&sql)
+    sqlx::query_as(&sql)
         .bind(organization)
         .bind(channel)
-        .bind(member.0)
-        .fetch_optional(&mut *tx)
-        .await?;
-    let role = current_role(tx, organization, member).await?;
+        .bind(member)
+        .fetch_optional(tx)
+        .await
+}
+
+async fn member_access(
+    tx: &mut sqlx::PgConnection,
+    organization: Uuid,
+    member: (Uuid, i64),
+    channel: Uuid,
+    channel_state: Option<ChannelRow>,
+    lock: bool,
+) -> Result<LockedAccess, sqlx::Error> {
+    let role = current_role(tx, organization, member, lock).await?;
     let Some(role) = role else {
         return Ok(LockedAccess::OrganizationUnavailable);
     };
-    let Some((public, archived)) = channel_state else {
+    let Some((public, archived, ..)) = channel_state else {
         return Ok(LockedAccess::ChannelUnavailable);
     };
     let resource = match public {
@@ -131,10 +198,11 @@ pub(crate) async fn lock_channel_access(
     let manager = if public == Some(true) && role != Role::Guest {
         None
     } else {
-        sqlx::query_scalar::<_, bool>(
+        let locking = if lock { " FOR SHARE" } else { "" };
+        sqlx::query_scalar::<_, bool>(&format!(
             "SELECT manager FROM channel_members WHERE organization_id=$1 AND channel_id=$2 \
-             AND member_id=$3 AND membership_revision=$4 FOR SHARE",
-        )
+             AND member_id=$3 AND membership_revision=$4{locking}"
+        ))
         .bind(organization)
         .bind(channel)
         .bind(member.0)
@@ -185,7 +253,7 @@ pub(crate) async fn authorize_send_targets(
     ids.push(sender.0);
     ids.sort_unstable();
     ids.dedup();
-    let members = auth::members::lock_send_members(connection, organization, &ids).await?;
+    let members = auth::member_queries::lock_send_members(connection, organization, &ids).await?;
     if !members
         .iter()
         .any(|&(id, revision, _)| (id, revision) == sender)
@@ -196,7 +264,7 @@ pub(crate) async fn authorize_send_targets(
             accepted_targets: Vec::new(),
         });
     }
-    let Some((public, archived)) = channel_state else {
+    let Some((public, archived, ..)) = channel_state else {
         return Ok(SendTargetAccess {
             sender_visible: Some(false),
             archived: false,

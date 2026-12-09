@@ -243,8 +243,9 @@ async fn archived_send_denies_before_the_limiter_without_charging(pool: PgPool) 
     let f = Fixture::new(&pool).await;
     owner(&pool, &f).await;
     let mut state = f.state.clone();
-    state.message_delivery =
-        Delivery::with_send_limit(SendLimit::configured(Some("1"), None).unwrap());
+    state
+        .message_delivery
+        .set_send_limit(SendLimit::configured(Some("1"), None).unwrap());
     let limiter = state.message_delivery.send_limiter.enforce();
     let app = crate::app(state.clone(), Default::default());
     let fresh = input(Uuid::new_v4(), "First");

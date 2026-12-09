@@ -102,6 +102,18 @@ test('preparation is explicit and accepts the matching local arm option without 
   assert.throws(()=>localImagePins(runConfig),/DM_FORMAL_IMAGE_ID/);
 });
 
+test('the start-space option must be used by itself', t => {
+  const path = temporary(t), file = `${path}/config.env`;
+  writeFileSync(file, env(path, `DM_FORMAL_TARGET=local\nDM_FORMAL_SCENARIO=pool-overhead\nDM_FORMAL_REVIEWED_PATCH_SHA256=${'a'.repeat(64)}\n`), { mode: 0o600 });
+  assert.deepEqual(readRunConfig([file, '--check-start-space'], checkout), {
+    ...readRunConfig([file], checkout), checkStartSpace: true,
+  });
+  for (const option of ['--pilot', '--prepare-image', '--seed-diagnostic']) {
+    assert.throws(() => readRunConfig([file, '--check-start-space', option], checkout), /Expected/);
+    assert.throws(() => readRunConfig([file, option, '--check-start-space'], checkout), /Expected/);
+  }
+});
+
 test('formal comparisons accept separate full local image pins; B7 and pilots use one pin', t => {
   const path=temporary(t),file=path+'/config.env',patch='a'.repeat(64);
   const base=`DM_FORMAL_TARGET=local\nDM_FORMAL_SCENARIO=pool-overhead\nDM_FORMAL_REVIEWED_PATCH_SHA256=${patch}\n`;

@@ -70,10 +70,8 @@ async fn one_statement_paths_read_only_the_context_organization_under_rls(pool: 
             AppState::for_test(senders.clone()).await,
             Default::default(),
         );
-        // A one-connection pool has no watermark slot: size admission from the
-        // larger pool, then read watermarks on the reused single connection.
+        // Read watermarks on the reused single connection.
         let watermarks = messages::Delivery::default();
-        watermarks.admission(&senders);
         // Sends use the shared COMMIT-barrier statement.
         for round in 0..3 {
             for (index, (_, token, _)) in tenants.iter().enumerate() {

@@ -400,7 +400,7 @@ async fn role_demotion_races_with_demotion_removal_and_leave_preserve_a_manager(
             member(&pool, org, reader, "guest").await;
             grant(&pool, org, c, reader).await;
             let mut blocker = pool.begin().await.unwrap();
-            auth::members::lock_organization(&mut blocker, org)
+            auth::organizations::lock_organization(&mut blocker, org)
                 .await
                 .unwrap();
             let mut tasks = Vec::new();

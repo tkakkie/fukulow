@@ -1,7 +1,7 @@
 import { rejectDiagnosticEvidence } from './diagnostic-mode.ts';
 import { settings } from '../pool-before-after-summary.ts';
 import { evidenceComplete, walInvalid, worst, type Evidence, type Status, type Wal } from '../slice5/judge.ts';
-import { cells, moveInterval, moveLimits, thresholds, type Cell, type Plan, type Step } from './plan.ts';
+import { cells, moveInterval, moveLimits, stepId, thresholds, type Cell, type Plan, type Step } from './plan.ts';
 
 import { outcomes, type Lane } from './metrics.ts';
 export type LaneName = 'reader' | 'send' | 'move' | 'channels' | 'topics' | 'replay' | 'create';
@@ -76,6 +76,12 @@ export function armInvalid(p: Plan, step: Step, attempt: Attempt | undefined): s
   if (!attempt.measurement || attempt.problem || attempt.infrastructure)
     return [attempt.problem ?? attempt.infrastructure ?? 'missing step evidence'];
   return validity(p, step, attempt.measurement);
+}
+
+// #769 fail fast: stop after the first measured arm if judge() would already call it INVALID.
+// DIAGNOSTIC arms keep their own missing-evidence stop (remainingArmsSkipped) after every arm.
+export function firstArmInvalid(p: Plan, diagnostic: boolean, row: Result) {
+  return diagnostic ? [] : armInvalid(p, row, row.attempts.at(-1));
 }
 
 function lastAttempt(row: Result, reruns: number): Attempt | undefined {
@@ -228,4 +234,33 @@ export function limitDecision(rows: (Cell & Verdict)[]) {
     return { status: 'no eligible passing size', size: null } as const;
   }
   return { status: 'NOT EVALUATED', size: null } as const;
+}
+
+// A rehearsal applies every per-arm validity check to its arms and judge()'s functional checks to each
+// rehearsed round; it is clean only when none fails. Performance gates stay NOT EVALUATED in judge().
+export function rehearsalChecks(p: Plan, results: Result[]) {
+  const arms = results.map(row => ({ step: stepId(row), problems: armInvalid(p, row, row.attempts.at(-1)) }));
+  const rehearsed = (part: string, size: number, round: number) => results.some(row => row.part === part && row.size === size && row.round === round);
+  const functional = judge(p, results, true).rows.flatMap(row => row.rounds
+    .filter(round => rehearsed(row.part, row.size, round.round) && round.functional.status !== 'PASS')
+    .map(round => ({ step: `${row.part}-${row.size}-r${round.round}-functional`,
+      problems: round.functional.reasons.length ? round.functional.reasons : [round.functional.status] })));
+  return [...arms, ...functional];
+}
+
+// Any INVALID or unjudged verdict is never evidence. A valid FAIL stays evidence-eligible but fails the run.
+// FAIL outranks INVALID in a round, so INVALID arms are checked directly; one clears evidence for the whole run.
+export function verdictInvalid(p: Plan, results: Result[], verdict: ReturnType<typeof judge>) {
+  return !(['PASS', 'FAIL'] as string[]).includes(verdict.overall)
+    || verdict.rows.some(row => row.rounds.some(round => round.status === 'INVALID' || round.functional.status === 'INVALID'))
+    || results.some(row => armInvalid(p, row, row.attempts.at(-1)).length > 0);
+}
+
+// status.json flags from the final verdict and exit decision (harness-core/stages.ts semantics). A DIAGNOSTIC run
+// (--diagnostic, with or without --rehearsal) is never evidence; diagnosticIncomplete still decides its capture result.
+export function statusFlags(o: { passed: boolean; finished: boolean; cleanupIssues: number; stoppedEarly: boolean; armProblem: boolean;
+  diagnostic?: boolean; diagnosticIncomplete: boolean; judged?: { p: Plan; results: Result[]; verdict: ReturnType<typeof judge> } }) {
+  const incomplete = !o.finished || o.cleanupIssues > 0 || o.stoppedEarly || o.diagnosticIncomplete;
+  return { failed: !o.passed || incomplete || o.armProblem,
+    invalidEvidence: incomplete || o.diagnostic === true || (o.judged !== undefined && verdictInvalid(o.judged.p, o.judged.results, o.judged.verdict)) };
 }

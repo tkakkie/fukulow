@@ -78,13 +78,15 @@ Values in `web/src/app.css` under `:root`; each colour token is declared once wi
 - Panel slide, hover and badge pop use the `--duration-fast`, `--duration-normal`, `--duration-panel` scale and `--ease-out`. No motion under `prefers-reduced-motion: reduce`.
 
 ## 5. Components and states
-Compose screens from the shared components (one per kind) in `web/src/ui/`: Button (primary, secondary, quiet, icon), Input/Textarea, Chip, Badge (Unread count, @), ListRow (チャンネル, トピック), MessageRow, ReadMarker, TopicSummaryLine, Panel (back/close header, tabs), Dialog, StatusBanner, EmptyState, Skeleton. Give one-off styles a PR reason.
+Compose screens from the shared components (one per kind) in `web/src/ui/`: Button (primary, secondary, quiet, icon), Input/Textarea, Chip, Badge (Unread count, @), ListRow (チャンネル, トピック), MessageRow, ReactionBar, ReactorListDialog, ReactionPickerDialog, ReadMarker, TopicSummaryLine, Panel (back/close header, tabs), Dialog, StatusBanner, EmptyState, Skeleton. Give one-off styles a PR reason.
 
 - Use the native element when it provides the behaviour (`<dialog>`, `<details>`, `<form>` submit, `required`); script only the rules in this doc (IME, busy, focus targets). A native element never relaxes §6 or §9.
 
-- `Button` accepts optional `tabindex` (`0 | -1`) and `buttonRef` so composite widgets can exclude secondary pointer buttons from `Tab` while keeping a programmatic return-focus target.
-- `MessageRow` accepts `focusable`, `rovingTabindex` (`0 | -1`), `onrowfocus`, `onrowkeydown`, `onopenreplies(opener)`. Each timeline gives exactly one confirmed row `rovingTabindex={0}` (active, otherwise latest, §9). `Tab` enters without clearing the Composer draft. Row `Enter`/`R` passes `rowRef` as opener; clicking the inline reply Button (`tabindex={-1}`) passes `buttonRef`.
-- `Timeline`, `TopicView` and `ReplyPanel` share `createTimelineScrollController`, `measureTimelineItems`, `handleTimelineContainerScroll` and `applyTimelineScrollAction` from `web/src/timeline-scroll.ts` for pinned tracking, anchoring, own-send scroll to bottom and `新着 n件 ↓` (§8).
+- `Button` accepts `tabindex` (`0 | -1`) and `buttonRef` to keep pointer buttons out of `Tab` but focusable.
+- `MessageRow` gives each timeline one confirmed row `tabindex={0}` (active, else latest, §9); `Tab` enters without clearing drafts, and active-row links, Reaction chips and actions share `tabindex={0}`. Row `Enter`/`R` passes `rowRef`; reply click (`tabindex={-1}`) passes `buttonRef`.
+- Reactions (#629): `ReactionBar` shows count chips (`aria-current="true"` read-only; `aria-pressed="true"` writable) in `--tint`/`--on-tint`, opening paged `ReactorListDialog` (`名前（無効）`). `reactionWritesEnabled` gates writes and `ReactionPickerDialog` (300 ms settle, one in flight per (Message, emoji), 20-distinct limit allowing joins).
+- Edit/Delete (#287): edited Messages show muted `(編集済み)` without re-announcing; deleted roots show `このメッセージは削除されました` without meta/actions; `messageWritesEnabled` gates `編集`/`削除`, `E`/`Delete`, inline edit (`Esc` -> row focus) and delete `<dialog>` (cancel focused).
+- `Timeline`, `TopicView` and `ReplyPanel` share the Timeline and Viewport Controllers (§8).
 - Sender labels: show authorized Messages once positioned after a short bounded wait for first-page author names, rendering `メンバー` for pending or unknown authors and updating labels in place when names arrive without remounting rows or re-announcing; see §10 for deactivated authors.
 
 Render states consistently everywhere (A2-2). Each state with fixed copy is one component, and views pass only its actions (target until #835 merges).
@@ -128,10 +130,10 @@ Render states consistently everywhere (A2-2). Each state with fixed copy is one 
 - Main, Topic and Reply timelines mount viewport rows with 560px overscan. Attached rows use ResizeObserver; one persistent IntersectionObserver attaches/detaches rows for presentation. Spacer heights use measured geometry via `--row-space`; native scroll anchoring is disabled because the shared controller preserves the anchor.
 - Arrow/Home/End navigate retained Message IDs and mount their destination before focus; Tab enters one mounted confirmed row. Evicted focus falls back to the Composer. A visit's Unread marker returns when its row is mounted again.
 - Pinned = scrolled to within 64px of the bottom. When pinned, new Messages keep the view at the bottom; when not pinned, the position does not move and `新着 n件 ↓` appears.
-- Your own send scrolls to the bottom: it is your action, not an automatic follow.
+- First confirmation of your send can scroll to bottom and exit Search, even after an unknown outcome. Newer viewport input preserves position and Search. Geometry-only overlay scrollbar drags cannot override placement.
 - Older pages, gap fills and reordering above the viewport keep the first visible Message at the same offset (measured anchor, not only `overflow-anchor`); focus does not move.
 - Selecting another Message in the same Reply chain reveals that row. A cached target already fully in view keeps the scroll position and virtual list; an offscreen target is mounted before revealing it. The active navigation anchor remains available separately from bounded history.
-- On entering the main timeline or a トピック view, the entry boundary is that scope's read position at entry. If an other-sender Message exists above the boundary, older projection pages load until that first Unread Message is in the window, the view opens positioned at it, and `ReadMarker` (`未読`) is shown above it for the whole visit while the read position advances. With no Unread, the view opens pinned at the bottom with no marker. Until the entry position is applied (#968), rows stay mounted but hidden and inert under `Skeleton` (`aria-busy`), so nothing moves after the user acts; the Composer stays usable. If the boundary fails, the 10 s loading timeout (counted only while the view is displayed) passes or your own send is accepted first, the visit opens at the bottom with no marker, and a later boundary does not move it.
+- Main and トピック views snapshot the scope's read position on entry. Page older projections to the first Unread Message from another sender above that boundary and open there. Keep `ReadMarker` (`未読`) above it for the visit as the read position advances. With no Unread, open pinned at bottom without a marker. Until entry positioning (#968), keep rows mounted, hidden and inert under `Skeleton` (`aria-busy`) to prevent shifts after user action. Keep the Composer usable. If the boundary fails, loading reaches 10 s while displayed or your send is confirmed with scroll intent intact, open at bottom without a marker. Late boundaries add no marker or shift.
 - A confirmed Message of the active scope is marked presented when its row is inside the timeline viewport while that view is selected and `document.visibilityState === 'visible'`. Hidden tabs, main-timeline `TopicSummaryLine` rows and `ReplyPanel` never advance read positions.
 
 ## 9. Keyboard and command palette
@@ -160,7 +162,7 @@ Keyboard first: every action has a keyboard path; frequent ones have shortcuts a
 - Errors: what happened + what to do, for example `メッセージを読み込めませんでした。通信状況を確認して、もう一度お試しください。` Never show raw codes, HTTP status or English error values.
 - Desktop notifications (#413): `新しいダイレクトメッセージがあります` for DMs, else `新しいメンションがあります`; no body, sender, names or count.
 - Buttons are verbs: `送信`, `再試行`, `再送する`, `破棄`, `チャンネル一覧へ`.
-- Unread badges use `未読 n件` as their accessible label (`Badge`); the timeline read marker uses `未読` (`ReadMarker`).
+- Unread badges use `未読 n件` as their accessible label (`Badge`); timeline read marker uses `未読` (`ReadMarker`); Reaction chips announce `<label> n件` (plus `（リアクション済み）` when own), picker trigger `リアクションを追加`.
 - Terms only from `docs/spec.md`; no synonyms (not スレッド for 返信のつながり, not ワークスペース for 組織).
 - Channel creation: `公開範囲` groups the native radio choices `公開` (default) / `非公開`. The form uses `can_create_channels`; Guests see neither the form nor the choices. Successful creation resets the choices to `公開`; a refusal preserves the selection.
   Capability revalidation keeps an already allowed form and its input focus mounted; drafting stays usable, submission waits for current permission. A confirmed denial removes the form.

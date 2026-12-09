@@ -1,0 +1,11 @@
+--- a/server/src/lib.rs
++++ b/server/src/lib.rs
+@@ -202,7 +202,7 @@
+         axum::routing::post(messages::reactions::handlers::writes_disabled)
+     };
+     #[cfg(not(test))]
+-    let delete_writes = false;
++    let delete_writes = true;
+     let edits = if delete_writes {
+         axum::routing::post(messages::mutation_handlers::edit_message)
+             .layer(axum::extract::DefaultBodyLimit::max(32 * 1024))

@@ -32,10 +32,14 @@ fn message(channel: Uuid, seq: i64) -> Message {
         sender: MEMBER,
         body: Some(format!("Message {seq}")),
         created_at: "2026-01-01T00:00:00Z".into(),
+        edited_at: None,
         topic_id: None,
         reply_to: None,
         reply_root_id: None,
         mentions: None,
+        reactions: None,
+        my_reactions: None,
+        reactions_version: None,
     }
 }
 
@@ -47,6 +51,7 @@ fn history(channel: Uuid, cursor: i64, generation: Option<Uuid>) -> HttpStep {
         format!("/channels/{channel}/messages?limit=50{filter}"),
         MessagePage {
             as_of_seq: cursor,
+            observed_seq: cursor,
             history_generation: GENERATION,
             messages: (cursor > 0)
                 .then(|| message(channel, cursor))
@@ -66,7 +71,7 @@ fn subscribe(channel_id: Uuid, after_seq: i64) -> Action {
 }
 
 fn subscribed(channel_id: Uuid, caught_up_seq: i64) -> Action {
-    Action::Event(ServerEvent::Subscribed {
+    Action::event(ServerEvent::Subscribed {
         channel_id,
         caught_up_seq,
         history_generation: GENERATION,
@@ -133,17 +138,17 @@ async fn reconnect_replays_from_each_channels_own_cursor() {
             vec![
                 subscribe(A, 3),
                 subscribed(A, 3),
-                Action::Event(event(A, 4)),
+                Action::event(event(A, 4)),
                 subscribe(B, 7),
                 subscribed(B, 7),
                 Action::Disconnect,
             ],
             vec![
                 subscribe(A, 4),
-                Action::Event(event(A, 5)),
+                Action::event(event(A, 5)),
                 subscribed(A, 5),
                 subscribe(B, 7),
-                Action::Event(event(B, 8)),
+                Action::event(event(B, 8)),
                 subscribed(B, 8),
             ],
         ],
@@ -224,7 +229,7 @@ async fn refused_private_channel_stays_unavailable_after_reconnect() {
                 subscribe(A, 3),
                 subscribed(A, 3),
                 subscribe(B, 7),
-                Action::Event(ServerEvent::Error {
+                Action::event(ServerEvent::Error {
                     channel_id: Some(B),
                     code: "channel_not_found".into(),
                 }),
@@ -233,7 +238,7 @@ async fn refused_private_channel_stays_unavailable_after_reconnect() {
             ],
             vec![
                 subscribe(A, 3),
-                Action::Event(event(A, 4)),
+                Action::event(event(A, 4)),
                 subscribed(A, 4),
             ],
         ],
@@ -275,8 +280,8 @@ async fn missing_replay_range_is_filled_without_duplicate_or_lost_messages() {
         ],
         vec![vec![
             subscribe(A, 2),
-            Action::Event(event(A, 5)),
-            Action::Event(event(A, 5)),
+            Action::event(event(A, 5)),
+            Action::event(event(A, 5)),
             subscribed(A, 5),
         ]],
     )

@@ -1,10 +1,40 @@
 -- Query tokens are already normalized. The writer indexes every contiguous 2-gram and 3-gram.
-WITH other_terms AS MATERIALIZED (
-    SELECT coalesce(array_agg(DISTINCT substr(token, position, 3) COLLATE pg_catalog."C") FILTER (
-        WHERE substr(token, position, 3) COLLATE pg_catalog."C" <> $3 COLLATE pg_catalog."C"), '{}') AS terms
-    FROM unnest($4::text[]) AS query(token)
-    CROSS JOIN LATERAL generate_series(1, greatest(char_length(token) - 2, 1)) AS positions(position)
-    WHERE char_length(token) >= 2
+WITH driving AS MATERIALIZED (
+    SELECT candidate.term
+    FROM unnest($3::text[]) WITH ORDINALITY AS candidate(term, rank)
+    CROSS JOIN LATERAL (
+        SELECT count(*) AS frequency
+        FROM (
+            SELECT 1
+            FROM unnest($2::uuid[]) AS count_scope(channel_id)
+            CROSS JOIN LATERAL (
+                SELECT 1
+                FROM message_search_terms t
+                WHERE t.organization_id = $1 AND t.channel_id = count_scope.channel_id
+                    AND t.term = candidate.term COLLATE pg_catalog."C"
+                    AND (t.created_at, t.message_id) < ($5::text::timestamptz, $6::uuid)
+                ORDER BY t.created_at DESC, t.message_id DESC
+                LIMIT 16384
+            ) per_scope
+            LIMIT 16384
+        ) capped
+    ) counted
+    WHERE candidate.rank <= 8
+    ORDER BY counted.frequency, candidate.rank
+    LIMIT 1
+),
+other_terms AS MATERIALIZED (
+    SELECT coalesce(array_agg(gram ORDER BY other_token DESC, gram), '{}') AS terms
+    FROM (
+        SELECT substr(token, position, 3) COLLATE pg_catalog."C" AS gram,
+            bool_or(strpos(token COLLATE pg_catalog."C", driving.term) = 0) AS other_token
+        FROM driving
+        CROSS JOIN unnest($4::text[]) AS query(token)
+        CROSS JOIN LATERAL generate_series(1, greatest(char_length(token) - 2, 1)) AS positions(position)
+        WHERE char_length(token) >= 2
+            AND substr(token, position, 3) COLLATE pg_catalog."C" <> driving.term
+        GROUP BY gram
+    ) probes
 ),
 candidates AS MATERIALIZED (
     SELECT c.channel_id, c.created_at, c.message_id, c.rank
@@ -14,7 +44,7 @@ candidates AS MATERIALIZED (
             row_number() OVER (ORDER BY t.created_at DESC, t.message_id DESC) AS rank
         FROM message_search_terms t
         WHERE t.organization_id = $1 AND t.channel_id = scope.channel_id
-            AND t.term = $3 COLLATE pg_catalog."C"
+            AND t.term = (SELECT term FROM driving) COLLATE pg_catalog."C"
             AND (t.created_at, t.message_id) < ($5::text::timestamptz, $6::uuid)
         ORDER BY t.created_at DESC, t.message_id DESC
         LIMIT $7 + 1
@@ -89,7 +119,7 @@ FROM (
             OFFSET 0
         ) matched
         WHERE t.organization_id = $1 AND t.channel_id = scope.channel_id
-            AND t.term = $3 COLLATE pg_catalog."C"
+            AND t.term = (SELECT term FROM driving) COLLATE pg_catalog."C"
             AND (t.created_at, t.message_id) < ($5::text::timestamptz, $6::uuid)
             AND NOT EXISTS (
                 SELECT 1 FROM unnest((SELECT terms FROM other_terms)) AS other(term)

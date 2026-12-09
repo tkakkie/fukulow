@@ -29,6 +29,7 @@ export function selectMainTimeline(messages: Message[], pageMessages: Iterable<M
   }
   const lines: MainTimelineLine[] = []
   for (const m of records.values()) {
+    if (m.deleted) continue
     if (m.topic_id === null) { lines.push({ kind: 'message', message: m }); continue }
     let topic = topics.get(m.topic_id)
     if (!topic) {
@@ -36,8 +37,10 @@ export function selectMainTimeline(messages: Message[], pageMessages: Iterable<M
       topics.set(m.topic_id, topic)
     } else {
       if (!evidence && topic.baseline && m.created_seq > topic.baseline.asOfSeq) topic.messageCount = (topic.messageCount ?? 0) + 1
-      const coveredTombstone = m.deleted && topic.baseline !== null && topic.baseline.asOfSeq >= m.version && !topic.latestMessage.deleted
-      if (!coveredTombstone) {
+      if (topic.latestMessage.deleted && m.id !== topic.latestMessage.id) {
+        topic.latestMessage = m
+        topic.position = m.created_seq
+      } else {
         topic.latestMessage = latestMessageCopy(topic.latestMessage, m)
         topic.position = Math.max(topic.position, m.created_seq)
       }
@@ -45,7 +48,7 @@ export function selectMainTimeline(messages: Message[], pageMessages: Iterable<M
   }
   if (evidence) for (const topic of topics.values()) {
     topic.position = Math.max(topic.position, evidence.sequences.get(topic.topicId)?.at(-1)?.end ?? 0)
-    if (topic.baseline) topic.messageCount = topic.baseline.asOfSeq < evidence.floor ? null : topic.baseline.summary.message_count +
+    if (topic.baseline) topic.messageCount = topic.baseline.asOfSeq < Math.max(evidence.floor, evidence.mutations.get(topic.topicId) ?? 0) ? null : topic.baseline.summary.message_count +
       countSequencesAfter(evidence.sequences.get(topic.topicId) ?? [], topic.baseline.asOfSeq)
   }
   return [...lines, ...topics.values()].sort((a, b) => linePosition(a) - linePosition(b))
@@ -57,5 +60,5 @@ export function selectTopicMessages(topicId: string, messages: Message[], pageMe
   for (const m of pageMessages) if (m.topic_id === topicId || matching.has(m.id)) records.set(m.created_seq, m)
   for (const m of messages) if (m.topic_id === topicId || records.has(m.created_seq))
     records.set(m.created_seq, mergeMessageState(records.get(m.created_seq), m))
-  return [...records.values()].filter(m => m.topic_id === topicId).sort((a, b) => a.created_seq - b.created_seq)
+  return [...records.values()].filter(m => m.topic_id === topicId && !m.deleted).sort((a, b) => a.created_seq - b.created_seq)
 }

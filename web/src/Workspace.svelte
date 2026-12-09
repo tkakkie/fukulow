@@ -2,12 +2,11 @@
   import { onDestroy, tick, untrack } from 'svelte'
   import type { Navigation } from './navigation'
   import { navigationAdapter } from './navigation.svelte'
-  import type { SearchPresentation } from './search-anchor.svelte'
   import { MediaQuery } from 'svelte/reactivity'
   import { BREAKPOINT_QUERIES, resolveViewportClass, type ViewportClass } from './breakpoints'
   import type { MentionName } from './mentions'
   import { senderName } from './authors'
-  import type { Channel, ChannelVisibility, DmDiscovery, Identity, Message, SearchHit } from './api'
+  import type { Channel, ChannelVisibility, DmDiscovery, Identity, Message, ReactionEmoji } from './api'
   import type { ChannelCreationBlocked } from './channel-creation'
   import Logo from './Logo.svelte'
   import type { Organization } from './api-schema.d.ts'
@@ -17,22 +16,25 @@
   import { detectPlatform } from './keymap'
   import { formatAriaLabelWithShortcut } from './keymap-format'
   import ShortcutListDialog from './ShortcutListDialog.svelte'
+  import { focusAfterPanelClose } from './dialog-focus'
   import {
-    createTopicSummaryFocusController,
-    focusAfterPanelClose,
     focusIfVisible,
     focusTarget,
     resolveChannelListNavigation,
-    resolveMainTimelineFocusStatus,
     resolveSkipLinkTargetId,
     type FocusableTarget,
     type SkipLinkTargetId,
   } from './focus-management'
+  import {
+    createTopicSummaryFocusController,
+    resolveMainTimelineFocusStatus,
+  } from './topic-summary-focus'
   import type { membersAdapter } from './members.svelte'
-  import type { SearchTarget } from './search'
   import type { SearchSource } from './search-source'
   import { watchWorkspaceAuthors } from './workspace-authors'
   import {
+    buildColumnNavContext,
+    buildCommandSnapshot,
     buildWorkspacePaletteItems,
     dispatchWorkspacePaletteCommand,
     dispatchWorkspaceShortcut,
@@ -40,9 +42,10 @@
     type WorkspaceCommandSnapshot,
   } from './workspace-commands'
   import { createWorkspaceController } from './workspace-controller'
-  import { channelMemberTarget, createSearchRouteSync } from './workspace-lifetimes'
+  import { channelMemberTarget } from './workspace-lifetimes'
   import { resolveReplyTarget, resolveWorkspaceReplyAnchor } from './workspace-replies'
   import { workspaceAnnouncementsAdapter, workspaceLifetimesAdapter, workspaceRepliesAdapter } from './workspace-adapter.svelte'
+  import { workspaceSearchAdapter } from './workspace-search.svelte'
   import WorkspaceChannelColumn from './WorkspaceChannelColumn.svelte'
   import WorkspaceMainView from './WorkspaceMainView.svelte'
   import WorkspacePanelContent from './WorkspacePanelContent.svelte'
@@ -53,7 +56,12 @@
     resolveMobileLevel,
   } from './workspace-routing'
   import Button from './ui/Button.svelte'
+  import DeleteMessageDialog from './ui/DeleteMessageDialog.svelte'
+  import Dialog from './ui/Dialog.svelte'
   import Panel from './ui/Panel.svelte'
+  import ReactionPickerDialog from './ui/ReactionPickerDialog.svelte'
+  import ReactorListDialog from './ui/ReactorListDialog.svelte'
+  import { canDeleteAnyMessage } from './message-permissions'
 
   // The session's controllers outlive this component: unmounting it never closes the connection.
   let {
@@ -106,26 +114,40 @@
   const sectionsState = $derived(session.sections?.state)
   const dmState = $derived(session.dms?.state)
   const channelListStatus = $derived(s.status)
+  const startupPending = $derived(s.startupPending)
   const currentOrganizationId = $derived(selectedOrganizationId || organization?.organization.organization_id || '')
   const workspace = createWorkspaceController()
   const lifetimes = workspaceLifetimesAdapter()
   const replies = workspaceRepliesAdapter()
   const nav = navigationAdapter(() => navigation)
   const route = $derived(nav.state.target)
-  const routeChannelId = $derived(route?.organizationId === currentOrganizationId ? route.channelId : s.selectedId)
-  const selected = $derived<Channel | DmDiscovery | undefined>(dmState?.rows.find(row => row.identity.id === routeChannelId)?.identity ?? s.channels.find((c) => c.id === routeChannelId) ?? (s.openChannel?.id === routeChannelId ? s.openChannel : undefined) ?? s.archivedList?.channels.find((c) => c.id === routeChannelId) ?? (routeChannelId ? {
-    id: routeChannelId, kind: 'channel', archived: false, name: 'チャンネル', visibility: 'public',
-    capabilities: { can_add_members: { allowed: false }, can_remove_members: { allowed: false }, can_manage_managers: { allowed: false }, can_leave: { allowed: false }, can_rename: { allowed: false }, can_archive: { allowed: false } },
-  } : undefined))
+  const routeChannelId = $derived(workspace.channelForRoute(s, route, currentOrganizationId))
+  const startupHeader = $derived(s.startupChannel?.channel_id === routeChannelId ? s.startupChannel?.channel : undefined)
+  const selectedDm = $derived(dmState?.rows.find(row => row.identity.id === routeChannelId)?.identity)
+  const awaitingDmIdentity = $derived(startupHeader?.kind === 'dm' && !selectedDm)
+  const selected = $derived.by<Channel | DmDiscovery | undefined>(() => {
+    if (awaitingDmIdentity) return
+    return selectedDm ?? s.channels.find(c => c.id === routeChannelId)
+      ?? (s.openChannel?.id === routeChannelId ? s.openChannel : undefined)
+      ?? s.archivedList?.channels.find(c => c.id === routeChannelId)
+      ?? (routeChannelId ? {
+        id: routeChannelId, kind: 'channel', archived: startupHeader?.archived ?? false,
+        name: startupHeader?.name ?? 'チャンネル', visibility: 'public',
+        capabilities: { can_add_members: { allowed: false }, can_remove_members: { allowed: false }, can_manage_managers: { allowed: false }, can_leave: { allowed: false }, can_rename: { allowed: false }, can_archive: { allowed: false } },
+      } : undefined)
+  })
+  const selectedChannelId = $derived(selected?.id)
   const conversationName = $derived(selected?.kind === 'dm' ? selected.peer.name : selected?.name ?? '')
   const dmLapsed = $derived(selected?.kind === 'dm' && dmState?.sendBlocks[selected.id] === 'dm_peer_access_lapsed')
   const dmSendDisabled = $derived(selected?.kind === 'dm' && (!selected.peer.active || Boolean(dmState?.sendBlocks[selected.id])))
   const selectedArchived = $derived(selected?.kind === 'channel' && (selected.archived || channels.isArchived(selected.id)))
   const archiveStatePending = $derived(s.openChannelPending && s.openChannel?.id === selected?.id)
-  const sendDisabled = $derived(dmSendDisabled || selectedArchived || archiveStatePending)
-  const currentChannel = $derived(selected ? session.sync.channel(selected.id) : null)
+  const currentChannel = $derived(routeChannelId ? session.sync.channel(routeChannelId) : null)
   const currentTimeline = $derived(currentChannel ? currentChannel.timeline : null)
   const currentLive = $derived(currentChannel ? currentChannel.live : false)
+  const sendDisabled = $derived(dmSendDisabled || selectedArchived || archiveStatePending)
+  const reactionAddDisabled = $derived(sendDisabled || Boolean(currentChannel?.revoked))
+  const reactionRemoveDisabled = $derived(selectedArchived || archiveStatePending)
   const currentTopics = $derived(selected?.kind === 'channel' ? session.topics(selected.id) : null)
   const currentTopicsState = $derived(currentTopics ? currentTopics.state : null)
   const currentProjection = $derived(selected ? session.topics(selected.id) : null)
@@ -140,14 +162,28 @@
   const channelMentionUnreadCount = (id: string): number | null =>
     session.unread?.(id).state.mentionUnreadCount ?? null
   const activeReplyMessageId = $derived(parseReplyMessageId(route?.panel))
-  const searchResult = $derived(route?.organizationId === currentOrganizationId ? nav.state.searchResult : undefined)
-  const searchRead = $derived(session.searchAnchor?.state)
-  const searchView = $derived(searchRead?.target === searchResult ? searchRead : undefined)
-  const search = $derived<SearchPresentation | undefined>(session.searchAnchor && searchResult && !searchResult.replyRootId
-    ? { target: searchResult, view: searchView, retry: session.searchAnchor.retry, loadOlder: session.searchAnchor.loadOlder,
-        loadNewer: session.searchAnchor.loadNewer, latest: navigation.leaveSearchResult }
-    : undefined)
-  const searchReply = $derived(Boolean(searchResult?.replyRootId))
+  const workspaceSearch = workspaceSearchAdapter({
+    getSession: () => session,
+    getNavigation: () => navigation,
+    getNavState: () => nav.state,
+    getRoute: () => route,
+    getOrganizationId: () => currentOrganizationId,
+    isOrganizationUnavailable: () => organizationUnavailable,
+    getSearchSource: () => searchSource,
+    getChannelsState: () => s,
+    getDmRows: () => dmState?.rows,
+    isDm: (id) => isDm(id),
+    isKnownChannel: (id) => isKnownChannel(id),
+    selectChannel: (id, result) => handleSelectChannel(id, result),
+    closeDrawer: () => { drawerOpen = false },
+    onAnnounce: (message) => onannounce?.(message),
+    workspace,
+    lifetimes,
+  })
+  const searchView = $derived(workspaceSearch.view)
+  const searchRoute = $derived(workspaceSearch.route)
+  const search = $derived(workspaceSearch.presentation)
+  const searchReply = $derived(workspaceSearch.reply)
   const inMemoryReplyAnchor = $derived(
     replies.resolveInMemory({
       activeReplyMessageId,
@@ -185,6 +221,15 @@
       : '',
   )
   const organizationUnavailable = $derived(session.sync.unavailable)
+  const canDeleteAny = $derived(
+    canDeleteAnyMessage({
+      channel: selected,
+      role: organization?.member.role,
+      archived: selectedArchived,
+      archiveStatePending,
+      unavailable: organizationUnavailable || currentTimeline?.status === 'unavailable' || Boolean(currentChannel?.revoked),
+    }),
+  )
   const otherOrg = $derived(organizations.find((o) => o.organization_id !== currentOrganizationId))
 
   const announcements = workspaceAnnouncementsAdapter({ onAnnounce: msg => onannounce?.(msg) })
@@ -194,9 +239,103 @@
   let paletteOpen = $state(false)
   let paletteReturnFocusTarget = $state<FocusableTarget | null>(null)
   let shortcutListOpen = $state(false)
+  let reactionPickerTarget = $state<{ channelId: string; messageId: string } | null>(null)
+  const reactorListState = $derived(session.reactorList?.state ?? null)
+
+  function resolveWorkspaceMessage(channelId: string, messageId: string): Message | null {
+    if (selected?.id !== channelId) return null
+    const fromTimeline = currentTimeline?.messages.find(m => m.id === messageId)
+    if (fromTimeline) return fromTimeline
+    if (currentProjectionState) {
+      for (const line of currentProjectionState.lines) {
+        if (line.kind === 'message' && line.message.id === messageId) return line.message
+      }
+    }
+    if (route?.topicId && currentTopicsState) {
+      const fromTopic = currentTopicsState.topic(route.topicId).messages.find(m => m.id === messageId)
+      if (fromTopic) return fromTopic
+    }
+    if (currentRepliesState) {
+      const fromReply = currentRepliesState.messages.find(m => m.id === messageId)
+      if (fromReply) return fromReply
+      if (currentRepliesState.anchor?.id === messageId) return currentRepliesState.anchor
+    }
+    if (searchView?.messages) {
+      const fromSearch = searchView.messages.find(m => m.id === messageId)
+      if (fromSearch) return fromSearch
+    }
+    if (searchView?.lines) {
+      for (const line of searchView.lines) {
+        if (line.kind === 'message' && line.message.id === messageId) return line.message
+      }
+    }
+    return null
+  }
+
+  const resolvedPickerMessage = $derived(
+    reactionPickerTarget ? resolveWorkspaceMessage(reactionPickerTarget.channelId, reactionPickerTarget.messageId) : null,
+  )
+
+  function handleOpenReactors(channelId: string, message: Message, emoji: ReactionEmoji) {
+    void session.reactorList?.open(channelId, message.id, emoji)
+  }
+
+  function handleOpenReactionPicker(channelId: string, message: Message) {
+    if (!session.reactions?.writesEnabled || reactionAddDisabled || message.deleted) return
+    reactionPickerTarget = { channelId, messageId: message.id }
+  }
+
+  let pendingDeleteAfter = $state<(() => void) | null>(null)
+  const deleteDialogState = $derived(session.messageDelete?.writesEnabled ? session.messageDelete.state : null)
+  const pendingEditSwitch = $derived(session.messageEdit?.writesEnabled ? session.messageEdit.pendingSwitch : null)
+
+  function handleRequestDelete(
+    channelId: string,
+    message: Message,
+    sender: string,
+    afterDelete: () => void,
+  ) {
+    if (!session.messageDelete?.writesEnabled) return
+    pendingDeleteAfter = afterDelete
+    session.messageDelete.open(channelId, message, sender)
+  }
+
+  async function handleConfirmDelete() {
+    if (!session.messageDelete?.writesEnabled || selectedArchived) return
+    const after = pendingDeleteAfter
+    const res = await session.messageDelete.confirm()
+    if (res.ok) {
+      pendingDeleteAfter = null
+      after?.()
+    }
+  }
+
+  function handleCancelDelete() {
+    if (session.messageDelete?.cancel()) {
+      pendingDeleteAfter = null
+    }
+  }
+
+  $effect(() => {
+    void selectedChannelId
+    void organizationUnavailable
+    session.reactorList?.close()
+    reactionPickerTarget = null
+    session.messageEdit?.onNavigate(selectedChannelId)
+    session.messageDelete?.onNavigate(selectedChannelId)
+  })
+
+  $effect(() => {
+    if (
+      reactionPickerTarget &&
+      (!resolvedPickerMessage || resolvedPickerMessage.deleted || reactionAddDisabled || currentTimeline?.status === 'unavailable')
+    ) {
+      reactionPickerTarget = null
+    }
+  })
   let collapsedSections = $state<Record<string, boolean>>({})
   const keymapPlatform = detectPlatform()
-  const panelOpen = $derived(!!route?.panel)
+  const panelOpen = $derived(!awaitingDmIdentity && !!route?.panel)
   const activePanelTab = $derived(parsePanelTab(route?.panel))
   $effect(() => {
     workspace.syncDmPanel(selected?.kind, () => route?.panel, nav.navigate)
@@ -230,14 +369,9 @@
   let navFocusBaseline: { revision: number; active: Element | null } = { revision: -1, active: null }
   const topicSummaryFocus = createTopicSummaryFocusController()
 
-  const resolvedSearchSource = $derived(searchSource ?? session.searchSource)
-  const searchModel = $derived(lifetimes.search({
-    get organizationId() { return currentOrganizationId },
-    get source() { return resolvedSearchSource },
-  }))
-  const searchState = $derived(searchModel?.state)
-  const searchOpen = $derived(Boolean(searchState?.open && !organizationUnavailable))
-  const effectiveMobileLevel = $derived(resolveMobileLevel(route, () => searchOpen))
+  const searchState = $derived(workspaceSearch.state)
+  const searchOpen = $derived(workspaceSearch.open)
+  const effectiveMobileLevel = $derived(awaitingDmIdentity ? 'view' : resolveMobileLevel(route, () => searchOpen))
   const mainViewSelected = $derived(
     !isPhone || effectiveMobileLevel === 'view',
   )
@@ -248,20 +382,8 @@
       panelOpen,
     }),
   )
-  $effect(() => lifetimes.mountSearch(
-    { organizationId: currentOrganizationId, source: resolvedSearchSource },
-    {
-      onOpenResult: handleOpenSearchResult,
-      onAnnounce: message => onannounce?.(message),
-      onChannelRevoked: revoke => session.onChannelRevoked?.(revoke),
-    },
-  ))
-  const syncSearchRoute = createSearchRouteSync()
-  $effect(() => {
-    syncSearchRoute(route, () => untrack(() => searchModel?.close()))
-  })
+  workspaceSearch.mountRouteSync()
 
-  const selectedChannelId = $derived(selected?.id)
   const selectedKind = $derived(selected?.kind)
   const memberTarget = $derived(channelMemberTarget(panelOpen, () => activePanelTab, () => selectedChannelId, () => selectedKind))
   const channelMemberModel = $derived(lifetimes.channelMembers({
@@ -423,6 +545,11 @@
   })
 
   $effect(() => {
+    workspace.observeListDisplay(s, Boolean(sectionsState && sectionsState.generation === undefined &&
+      !sectionsState.reconnecting && !sectionsState.error))
+  })
+
+  $effect(() => {
     workspace.initialize(s.status, () => currentOrganizationId, () => isPhone ? null : s.selectedId, nav.initialize)
   })
 
@@ -431,9 +558,11 @@
       channelListStatus,
       () => route,
       () => currentOrganizationId,
-      // Follow URL changes without reselecting the old Channel during creation.
+      // Follow URL changes only. A read of `s` here would rerun on every Channel state change and undo a
+      // selection (a created Channel, an opened DM) before it reaches the URL.
       () => untrack(() => s.selectedId),
       channelId => channels.selectHint(channelId),
+      startupPending,
     )
   })
 
@@ -450,9 +579,7 @@
     })
   })
 
-  $effect(() => {
-    workspace.syncSearchAnchor(session.searchAnchor, searchResult, () => { drawerOpen = false })
-  })
+  workspaceSearch.mountAnchorSync()
 
   $effect(() => {
     replies.sync({
@@ -593,7 +720,7 @@
   $effect(() => {
     announcements.syncView({
       selected,
-      isChannelListLoading: () => s.status === 'loading',
+      isChannelListLoading: () => s.status === 'loading' && !startupHeader,
       topicId: () => route?.topicId,
       topicName: () => resolvedTopicName,
       isTopicLoading: () => session.navigationTargets?.state.topic.status === 'loading',
@@ -654,7 +781,7 @@
     workspace.selectTopic(topicId, {
       selected,
       organizationId: () => currentOrganizationId,
-      closeSearch: () => searchModel?.close(),
+      closeSearch: () => workspaceSearch.model?.close(),
       currentTopicId: () => route?.topicId,
       phone: () => isPhone,
       navigate: nav.navigate,
@@ -704,7 +831,7 @@
   }
 
   function openPanel() {
-    if (selected?.kind === 'dm') return
+    if (awaitingDmIdentity || selected?.kind === 'dm') return
     const active = typeof document !== 'undefined' ? document.activeElement : null
     const opener = searchOpen
       ? (active instanceof HTMLElement && active !== document.body && active !== document.documentElement
@@ -751,39 +878,8 @@
     return focusIfVisible(document.getElementById(currentSkipTargetId))
   }
 
-  function resolveSearchContext(hit: SearchHit): string {
-    const channelId = hit.message.channel_id
-    if (hit.channel_kind === 'dm') {
-      const peer = dmState?.rows.find((row) => row.identity.id === channelId)?.identity.peer
-      if (!peer) return 'ダイレクトメッセージ'
-      return `ダイレクトメッセージ: ${peer.name}${peer.active ? '' : '（無効）'}`
-    }
-    const channelName =
-      s.channels.find((c) => c.id === channelId)?.name ??
-      s.archivedList?.channels.find((c) => c.id === channelId)?.name ??
-      (s.openChannel?.id === channelId ? s.openChannel.name : undefined)
-    const base = channelName ? `# ${channelName}` : 'チャンネル'
-    const topicId = hit.message.topic_id
-    if (!topicId) return base
-    const topicName = session.topics(channelId).state.topics
-      .find((t) => t.topicId === topicId)?.baseline?.summary.name
-    return topicName ? `${base} › ${topicName}` : base
-  }
-
-  function handleOpenSearchResult(organizationId: string, target: SearchTarget): boolean {
-    return workspace.openSearchResult(organizationId, target, {
-      get currentOrganizationId() { return currentOrganizationId },
-      organizationUnavailable: () => organizationUnavailable,
-      isDm,
-      isKnownChannel,
-      topics: id => session.topics(id).state,
-      select: handleSelectChannel,
-    })
-  }
-
   function handleSubmitSearch(value: string, origin: 'main' | 'channel-list') {
-    if (!searchModel) return
-    void searchModel.submit(value)
+    if (!workspaceSearch.submit(value)) return
     if (origin === 'channel-list' && value.trim().length > 0) {
       void tick().then(() => {
         if (!focusTarget(searchInputRef)) focusTarget(searchResultsHeadingRef)
@@ -792,7 +888,7 @@
   }
 
   function handleCloseSearch() {
-    searchModel?.close()
+    workspaceSearch.close()
     void tick().then(() => {
       const target =
         isPhone && !route?.channelId
@@ -812,68 +908,65 @@
     paletteReturnFocusTarget = null
   }
 
-  function buildColumnNavContext(includeUnread: boolean) {
-    const activeChannelId = routeChannelId ?? s.selectedId
-    const selectedTopics =
-      currentTopicsState && selected?.id === activeChannelId ? currentTopicsState.topics : []
-    return {
-      organizationUnavailable,
-      columnNav: {
-        channels: s.channels,
-        sectionGroups: sectionsState?.groups,
-        collapsedSections,
-        selectedChannelId: activeChannelId,
-        selectedChannelTopics: selectedTopics,
-        dmChannelIds: (dmState?.rows ?? []).map((row) => row.identity.id),
-        ...(includeUnread
-          ? {
-              channelUnreadCount,
-              topicUnreadCounts: selectedChannelUnreadState?.topics ?? {},
-            }
-          : {}),
-      },
-      currentTarget: { channelId: activeChannelId, topicId: route?.topicId ?? null },
+  function captureChannelUnreadCounts(): Record<string, number | null> {
+    if (organizationUnavailable) return {}
+    const counts: Record<string, number | null> = {}
+    for (const c of s.channels) counts[c.id] = channelUnreadCount(c.id)
+    for (const group of sectionsState?.groups ?? []) {
+      for (const c of group.channels) {
+        if (!Object.hasOwn(counts, c.id)) counts[c.id] = channelUnreadCount(c.id)
+      }
     }
+    for (const row of dmState?.rows ?? []) {
+      if (!Object.hasOwn(counts, row.identity.id)) counts[row.identity.id] = channelUnreadCount(row.identity.id)
+    }
+    return counts
+  }
+
+  function getColumnNavContext(includeUnread: boolean) {
+    return buildColumnNavContext({
+      organizationUnavailable,
+      routeChannelId,
+      selectedId: s.selectedId,
+      selectedChannelId: selected?.id,
+      routeTopicId: route?.topicId ?? null,
+      channels: s.channels,
+      sectionGroups: sectionsState?.groups,
+      collapsedSections,
+      currentTopics: currentTopicsState?.topics,
+      dmChannelIds: (dmState?.rows ?? []).map((row) => row.identity.id),
+      includeUnread,
+      ...(includeUnread
+        ? {
+            channelUnreadCounts: captureChannelUnreadCounts(),
+            topicUnreadCounts: selectedChannelUnreadState?.topics,
+          }
+        : {}),
+    })
   }
 
   function canTogglePanel(): boolean {
     return Boolean(panelOpen || (selected && currentChannel && selected.kind !== 'dm'))
   }
 
-  function buildCommandSnapshot(): WorkspaceCommandSnapshot {
-    const navContext = buildColumnNavContext(true)
-    const loadedChannels = organizationUnavailable
-      ? []
-      : [
-          ...s.channels.map((c) => ({
-            id: c.id,
-            name: c.name,
-            unread: (channelUnreadCount(c.id) ?? 0) > 0,
-          })),
-          ...(dmState?.rows ?? []).map((row) => ({
-            id: row.identity.id,
-            name: `${row.identity.peer.name}${row.identity.peer.active ? '' : '（無効）'}`,
-            isDm: true,
-            unread: (channelUnreadCount(row.identity.id) ?? row.baseline?.unread_count ?? 0) > 0,
-          })),
-        ]
-    const loadedTopics =
-      organizationUnavailable || !selected || selected.kind !== 'channel' || !currentTopicsState
-        ? []
-        : currentTopicsState.topics.map((t) => ({
-            topicId: t.topicId,
-            name: t.baseline?.summary.name ?? '',
-            channelName: selected.name,
-            unread: (selectedChannelUnreadState?.topics[t.topicId]?.unreadCount ?? 0) > 0,
-          }))
-    return {
-      ...navContext,
-      channels: loadedChannels,
-      topics: loadedTopics,
+  function getCommandSnapshot(): WorkspaceCommandSnapshot {
+    return buildCommandSnapshot({
+      organizationUnavailable,
+      routeChannelId,
+      selectedId: s.selectedId,
+      selected,
+      routeTopicId: route?.topicId ?? null,
+      channels: s.channels,
+      sectionGroups: sectionsState?.groups,
+      collapsedSections,
+      currentTopics: currentTopicsState?.topics,
+      dmRows: dmState?.rows,
+      channelUnreadCounts: captureChannelUnreadCounts(),
+      topicUnreadCounts: selectedChannelUnreadState?.topics,
       canTogglePanel: canTogglePanel(),
       panelOpen,
       platform: keymapPlatform,
-    }
+    })
   }
 
   const commandActions: WorkspaceCommandActions = {
@@ -891,11 +984,11 @@
 
   const paletteItems = $derived.by(() => {
     if (!paletteOpen) return []
-    return buildWorkspacePaletteItems(buildCommandSnapshot())
+    return buildWorkspacePaletteItems(getCommandSnapshot())
   })
 
   function runPaletteCommand(command: PaletteCommand) {
-    dispatchWorkspacePaletteCommand(command, buildCommandSnapshot(), commandActions)
+    dispatchWorkspacePaletteCommand(command, getCommandSnapshot(), commandActions)
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
@@ -908,7 +1001,7 @@
         e,
         {
           platform: keymapPlatform,
-          getColumnNav: buildColumnNavContext,
+          getColumnNav: getColumnNavContext,
           canTogglePanel,
           getLayerState: () => ({
             drawerOpen,
@@ -992,7 +1085,7 @@
       {currentOrganizationId}
       {organization}
       {organizationUnavailable}
-      showMobileSearch={isPhone && effectiveMobileLevel === 'channels' && Boolean(searchModel && searchState)}
+      showMobileSearch={isPhone && effectiveMobileLevel === 'channels' && Boolean(workspaceSearch.model && searchState)}
       searchInput={searchState?.input ?? ''}
       {searchOpen}
       searchDisabled={organizationUnavailable || !currentOrganizationId}
@@ -1027,7 +1120,7 @@
       bind:headingRef={channelListHeadingRef}
       bind:searchInputRef={channelListSearchInputRef}
       {onselectorganization}
-      onsearchinput={(value) => searchModel?.setInput(value)}
+      onsearchinput={(value) => workspaceSearch.setInput(value)}
       onsearchsubmit={(value) => handleSubmitSearch(value, 'channel-list')}
       onretrychannels={() => {
         announcements.resetChannelListTimeout()
@@ -1053,10 +1146,11 @@
 
   <main id="main-content" class="main-card" tabindex="-1">
     <WorkspaceMainView
-      searchState={searchModel ? searchState : undefined}
+      searchState={workspaceSearch.model ? searchState : undefined}
       {searchOpen}
       searchDisabled={organizationUnavailable || !currentOrganizationId}
       {selected}
+      {awaitingDmIdentity}
       {conversationName}
       {currentChannel}
       {currentLive}
@@ -1065,6 +1159,10 @@
       {currentProjection}
       {currentReplies}
       {currentUnread}
+      reactions={session.reactions ?? null}
+      messageEdit={session.messageEdit ?? null}
+      {canDeleteAny}
+      {dmSendDisabled}
       activeTopicId={route?.topicId ?? null}
       {resolvedTopicName}
       topicStatus={session.navigationTargets?.state.topic.status ?? 'idle'}
@@ -1077,6 +1175,8 @@
       {selectedArchived}
       {archiveStatePending}
       {sendDisabled}
+      {reactionAddDisabled}
+      {reactionRemoveDisabled}
       {organizationUnavailable}
       reconnecting={announcementView.reconnecting}
       channelListStatus={s.status}
@@ -1085,7 +1185,7 @@
       {awaitingInitialSenders}
       members={members?.state.members ?? []}
       resolveSenderName={resolveSender}
-      {resolveSearchContext}
+      resolveSearchContext={workspaceSearch.resolveContext}
       {resolveMentionName}
       bind:searchInputRef={searchInputRef}
       bind:searchResultsHeadingRef={searchResultsHeadingRef}
@@ -1094,12 +1194,12 @@
       bind:composerRef={mainComposerRef}
       bind:topicInputRef={mainTopicInputRef}
       bind:timelineRef={mainTimelineRef}
-      onsearchinput={(value) => searchModel?.setInput(value)}
+      onsearchinput={(value) => workspaceSearch.setInput(value)}
       onsearchsubmit={(value) => handleSubmitSearch(value, 'main')}
       onclosesearch={handleCloseSearch}
-      onopensearchresult={(target) => searchModel?.openSearchResult(target)}
-      onloadmoresearch={() => { void searchModel?.loadMore() }}
-      onretrysearch={() => { void searchModel?.retry() }}
+      onopensearchresult={(target) => workspaceSearch.openSearchResult(target)}
+      onloadmoresearch={() => workspaceSearch.loadMore()}
+      onretrysearch={() => workspaceSearch.retry()}
       onbacktochannels={() => {
         if (isPhone) nav.navigate({ type: 'list' })
       }}
@@ -1109,6 +1209,9 @@
       onmentionrequest={() => { void members?.load() }}
       onopentopic={handleSelectTopic}
       onopenreplies={handleOpenReplies}
+      onopenreactors={session.reactorList ? handleOpenReactors : undefined}
+      onopenreactionpicker={session.reactions?.writesEnabled ? handleOpenReactionPicker : undefined}
+      onrequestdelete={session.messageDelete?.writesEnabled ? handleRequestDelete : undefined}
       onretrytopicmeta={() => {
         if (route) void session.navigationTargets?.load(route, true)
       }}
@@ -1144,6 +1247,10 @@
           {currentTopics}
           {currentReplies}
           {currentUnread}
+          reactions={session.reactions ?? null}
+          messageEdit={session.messageEdit ?? null}
+          {canDeleteAny}
+          {dmSendDisabled}
           {channelMemberModel}
           moveChain={session.moveChain}
           activeTopicId={route?.topicId ?? null}
@@ -1151,11 +1258,14 @@
           {resolvedReplyAnchor}
           replyTargetStatus={replyTargetState.status}
           {searchReply}
-          searchVisit={searchReply ? searchView?.visit : undefined}
+          searchVisit={searchReply ? searchRoute?.visit : undefined}
+          searchRoute={searchReply ? searchRoute : undefined}
           selfId={organization?.member.id}
           {organizationUnavailable}
           currentTimelineUnavailable={currentTimeline?.status === 'unavailable'}
           {sendDisabled}
+          {reactionAddDisabled}
+          {reactionRemoveDisabled}
           {selectedArchived}
           {archiveStatePending}
           members={members?.state.members ?? []}
@@ -1165,6 +1275,9 @@
           {onannounce}
           onmentionrequest={() => { void members?.load() }}
           onopenreplies={handleOpenReplies}
+          onopenreactors={session.reactorList ? handleOpenReactors : undefined}
+          onopenreactionpicker={session.reactions?.writesEnabled ? handleOpenReactionPicker : undefined}
+          onrequestdelete={session.messageDelete?.writesEnabled ? handleRequestDelete : undefined}
           onretrytarget={() => {
             if (searchReply) void session.searchAnchor?.retry()
             else if (route) void session.navigationTargets?.load(route, true)
@@ -1197,9 +1310,71 @@
   <ShortcutListDialog
     open={shortcutListOpen}
     platform={keymapPlatform}
+    messageWritesEnabled={Boolean(session.messageEdit?.writesEnabled || session.messageDelete?.writesEnabled)}
     returnFocusFallback={mainComposerRef}
     onclose={() => { shortcutListOpen = false }}
   />
+  {#if session.reactorList && reactorListState}
+    <ReactorListDialog
+      open={reactorListState.open}
+      emoji={reactorListState.emoji}
+      members={reactorListState.members}
+      hasMore={reactorListState.nextCursor !== null}
+      loading={reactorListState.loading}
+      error={reactorListState.error}
+      retryable={reactorListState.retryable}
+      returnFocusFallback={mainComposerRef}
+      onloadmore={() => { void session.reactorList?.loadMore() }}
+      onretry={() => { void session.reactorList?.retry() }}
+      onclose={() => { session.reactorList?.close() }}
+    />
+  {/if}
+  {#if session.reactions?.writesEnabled}
+    <ReactionPickerDialog
+      open={reactionPickerTarget !== null && resolvedPickerMessage !== null && !resolvedPickerMessage.deleted && !reactionAddDisabled}
+      currentReactions={reactionPickerTarget && resolvedPickerMessage
+        ? session.reactions.displayReactions(reactionPickerTarget.channelId, resolvedPickerMessage)
+        : []}
+      returnFocusFallback={mainComposerRef}
+      onselect={(emoji) => {
+        const target = reactionPickerTarget
+        const current = target ? resolveWorkspaceMessage(target.channelId, target.messageId) : null
+        if (target && current && !current.deleted && !reactionAddDisabled) {
+          session.reactions?.toggle(target.channelId, current, emoji)
+        }
+      }}
+      onclose={() => { reactionPickerTarget = null }}
+    />
+  {/if}
+  {#if session.messageDelete?.writesEnabled}
+    <DeleteMessageDialog
+      open={Boolean(deleteDialogState)}
+      busy={deleteDialogState?.busy ?? false}
+      senderName={deleteDialogState?.senderName ?? ''}
+      body={deleteDialogState?.body ?? ''}
+      error={deleteDialogState?.error ?? null}
+      versionConflict={deleteDialogState?.versionConflict ?? false}
+      conflictUnresolved={deleteDialogState?.conflictUnresolved ?? false}
+      alreadyDeleted={deleteDialogState?.alreadyDeleted ?? false}
+      archived={Boolean(deleteDialogState?.archived) || selectedArchived}
+      archiveStatePending={deleteDialogState?.archiveStatePending ?? false}
+      returnFocusFallback={mainComposerRef}
+      onconfirm={() => void handleConfirmDelete().catch(console.error)}
+      oncancel={handleCancelDelete}
+    />
+  {/if}
+  {#if session.messageEdit?.writesEnabled}
+    <Dialog
+      open={Boolean(pendingEditSwitch)}
+      title="編集中の内容を破棄しますか？"
+      description="別のメッセージの編集を始めると、現在入力中の編集内容は失われます。"
+      cancelLabel="キャンセル"
+      confirmLabel="破棄して切り替え"
+      returnFocusFallback={mainComposerRef}
+      onconfirm={() => { session.messageEdit?.confirmSwitch() }}
+      oncancel={() => { session.messageEdit?.cancelSwitch() }}
+    />
+  {/if}
 </div>
 
 <style>

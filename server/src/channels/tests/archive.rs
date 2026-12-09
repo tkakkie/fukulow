@@ -242,7 +242,8 @@ async fn archive_permissions_and_capabilities(pool: PgPool) {
 
 #[fukulow_test::test]
 async fn archive_rechecks_role_grant_and_revision_after_auth(pool: PgPool) {
-    use crate::channels::archive::{ChannelMetadataAuth, UpdateChannelRequest, update_channel};
+    use crate::auth::SessionFirstOrganizationAuth;
+    use crate::channels::archive::{UpdateChannelRequest, update_channel};
     use axum::extract::Path;
 
     let state = AppState::for_test(pool.clone()).await;
@@ -260,7 +261,7 @@ async fn archive_rechecks_role_grant_and_revision_after_auth(pool: PgPool) {
     let archive_as_old_admin = async |channel| {
         update_channel(
             State(state.clone()),
-            ChannelMetadataAuth(Some(old_auth.clone())),
+            SessionFirstOrganizationAuth(Some(old_auth.clone())),
             Ok(Path((org, channel))),
             ApiJson(UpdateChannelRequest::Archive { archived: true }),
         )

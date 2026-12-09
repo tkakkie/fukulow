@@ -22,6 +22,8 @@ impl Step<'_> {
             channel: id,
             page,
             mutation_seq,
+            seq,
+            baseline_retry,
             stale,
             ..
         }) = self.core.requests.remove(&request)
@@ -97,20 +99,45 @@ impl Step<'_> {
                     self.reconcile(id, true);
                     return;
                 }
+                // Validate before any record from this page can settle a send or reach projections.
+                if result.events.iter().any(|event| match event {
+                    fukulow_api::ServerEvent::Reaction(event) => {
+                        event.channel_id == id
+                            && event.history_generation == result.history_generation
+                            && !Self::reaction_position_consistent(event)
+                    }
+                    fukulow_api::ServerEvent::Message { seq, kind, message } => {
+                        message.channel_id == id
+                            && message.history_generation == result.history_generation
+                            && !matches!(kind, fukulow_api::MessageStateKind::Create)
+                            && !Self::envelope_consistent(*kind, *seq, message)
+                    }
+                    _ => false,
+                }) {
+                    self.restart_channel_history(id);
+                    return;
+                }
                 let before = c.cursor;
                 for event in result.events {
                     match event {
                         fukulow_api::ServerEvent::Message { seq, kind, message }
                             if message.channel_id == id
+                                && message.history_generation == result.history_generation
                                 && Self::envelope_consistent(kind, seq, &message) =>
                         {
-                            self.merge_event(id, vec![message], Source::Events, Some(seq));
+                            self.merge_message_position(kind, seq, message, Source::Events);
                         }
                         fukulow_api::ServerEvent::Move(event)
                             if event.channel_id == id
                                 && event.history_generation == result.history_generation =>
                         {
                             self.merge_move(event, Source::Events);
+                        }
+                        fukulow_api::ServerEvent::Reaction(event)
+                            if event.channel_id == id
+                                && event.history_generation == result.history_generation =>
+                        {
+                            self.merge_reaction_position(event, Source::Events);
                         }
                         _ => {}
                     }
@@ -121,11 +148,25 @@ impl Step<'_> {
             }
             Ok(HistoryPage::Messages(result)) => {
                 let before = c.cursor;
+                let start = c
+                    .stream_base
+                    .or((page == Page::Latest).then_some(result.as_of_seq));
+                let retry_baseline = !baseline_retry
+                    && start.is_some_and(|start| result.observed_seq < start)
+                    && result
+                        .messages
+                        .iter()
+                        .any(|m| !m.deleted && m.my_reactions.is_some());
+                if retry_baseline {
+                    self.request_history(id, page, seq, true);
+                    return;
+                }
                 let bootstrap = c.cursor.is_none() && page == Page::Latest;
                 if bootstrap {
                     c.cursor = Some(result.as_of_seq);
-                    c.stream_base = c.cursor;
+                    self.start_reaction_coverage(id, result.as_of_seq);
                 }
+                let c = self.channel(id);
                 c.snapshot_seq = Some(result.as_of_seq);
                 let first = result.messages.first().map(|m| m.created_seq);
                 if page == Page::Latest {
@@ -139,7 +180,7 @@ impl Step<'_> {
                             .filter(|through| *through > 0);
                     }
                 }
-                self.merge(id, result.messages, Source::Window);
+                self.merge(id, result.messages, Source::Window(result.observed_seq));
                 let c = self.channel(id);
                 if page != Page::After
                     && (page == Page::Before
@@ -211,6 +252,83 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn reaction_in_rest_event_page_keeps_the_whole_gap_fill_parseable() {
+        let generation = Uuid::from_u128(1);
+        let channel = Uuid::from_u128(2);
+        let message = Uuid::from_u128(3);
+        let member = Uuid::from_u128(4);
+        let operation = Uuid::from_u128(5);
+        let input: Input = serde_json::from_value(json!({
+            "type": "events_result", "request": 1,
+            "page": {"history_generation": generation, "has_more": false, "events": [
+                {"type": "message", "kind": "reaction", "history_generation": generation,
+                 "channel_id": channel, "message_id": message, "actor_member_id": member,
+                 "operation_id": operation, "emoji": "👍", "present": true, "seq": 2,
+                 "reactions_version": 3, "deleted": false, "reactions": [{"emoji": "👍", "count": 2}]},
+                {"type": "message", "kind": "reaction", "history_generation": generation,
+                 "channel_id": channel, "message_id": message, "actor_member_id": member,
+                 "operation_id": operation, "emoji": "👍", "present": false, "seq": 3,
+                 "reactions_version": 3, "deleted": true}
+            ]}
+        })).unwrap();
+        let Input::EventsResult { page, .. } = input else {
+            panic!("expected an event page")
+        };
+        assert!(
+            matches!(page.events.as_slice(), [fukulow_api::ServerEvent::Reaction(first),
+            fukulow_api::ServerEvent::Reaction(second)] if first.seq == 2 && second.seq == 3 && second.deleted)
+        );
+    }
+
+    #[test]
+    fn malformed_reaction_restarts_history_without_retrying_the_gap() {
+        let generation = Uuid::from_u128(1);
+        let channel = Uuid::from_u128(2);
+        let mut core = Core::new(Uuid::from_u128(3));
+        let mut step = Step::new(&mut core);
+        let c = step.channel(channel);
+        c.watched = true;
+        c.cursor = Some(1);
+        c.held_through = Some(4);
+        step.history(channel, Page::After, Some(1));
+        let request = step.channel(channel).fill.unwrap();
+        step.out.effects.clear();
+        let page = serde_json::from_value(json!({
+            "history_generation": generation, "has_more": false, "events": [
+                {"type": "message", "kind": "create", "seq": 2, "message": {
+                    "history_generation": generation, "channel_id": channel, "id": Uuid::from_u128(4),
+                    "client_message_id": Uuid::from_u128(8), "sender": Uuid::from_u128(5),
+                    "created_seq": 2, "version": 2, "deleted": false, "body": "message",
+                    "created_at": "2026-01-01T00:00:00Z"
+                }},
+                {"type": "message", "kind": "reaction", "history_generation": generation,
+                 "channel_id": channel, "message_id": Uuid::from_u128(4),
+                 "actor_member_id": Uuid::from_u128(5), "operation_id": Uuid::from_u128(6),
+                 "emoji": "👍", "present": true, "seq": 3,
+                 "reactions_version": 2, "deleted": false, "reactions": []},
+                {"type": "message", "kind": "reaction", "history_generation": generation,
+                 "channel_id": channel, "message_id": Uuid::from_u128(4),
+                 "actor_member_id": Uuid::from_u128(5), "operation_id": Uuid::from_u128(7),
+                 "emoji": "😮", "present": true, "seq": 4,
+                 "reactions_version": 4, "deleted": false, "reactions": []}
+            ]
+        }))
+        .unwrap();
+
+        step.history_response(request, Ok(HistoryPage::Events(page)));
+
+        let c = step.channel(channel);
+        assert_eq!(c.cursor, None);
+        assert_eq!(c.held_through, None);
+        assert!(c.advancing.is_empty());
+        assert!(step.out.records.is_empty());
+        assert!(matches!(
+            step.out.effects.as_slice(),
+            [Effect::FetchHistory { channel: id, page: Page::Latest, .. }] if *id == channel
+        ));
+    }
+
+    #[test]
     fn fill_backoff_uses_the_current_nonzero_attempt_for_its_wait() {
         let channel = Uuid::from_u128(1);
         let mut core = Core::new(Uuid::from_u128(2));
@@ -246,7 +364,7 @@ mod tests {
         step.history(channel, Page::Latest, None);
         let request = step.channel(channel).latest.unwrap();
         let page = serde_json::from_value(json!({
-            "history_generation": Uuid::nil(), "as_of_seq": 10, "has_more": true,
+            "history_generation": Uuid::nil(), "as_of_seq": 10, "observed_seq": 10, "has_more": true,
             "messages": [{
                 "history_generation": Uuid::nil(), "channel_id": channel,
                 "id": Uuid::from_u128(3), "client_message_id": Uuid::from_u128(4),

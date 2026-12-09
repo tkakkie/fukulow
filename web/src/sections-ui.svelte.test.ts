@@ -1055,4 +1055,62 @@ describe('personal sections adapter & UI', () => {
 
     expect(dom.doc.activeElement).toBe(host.querySelector('[data-section-heading="C"]'))
   })
+
+  it('routes subsequent edits to a replaced sections prop', async () => {
+    vi.useFakeTimers()
+    const db1 = database()
+    db1.layout = {
+      generation: '1',
+      sections: [
+        { id: 's1', name: '一', channel_ids: [] },
+        { id: 's2', name: '二', channel_ids: [] },
+      ],
+      other_channel_ids: [],
+    }
+    db1.rows = []
+    const c1 = client(db1)
+    cleanups.push(() => c1.session.close())
+
+    const db2 = database()
+    db2.layout = {
+      generation: '1',
+      sections: [
+        { id: 't1', name: '甲', channel_ids: [] },
+        { id: 't2', name: '乙', channel_ids: [] },
+      ],
+      other_channel_ids: [],
+    }
+    db2.rows = []
+    const c2 = client(db2)
+    cleanups.push(() => c2.session.close())
+
+    await vi.advanceTimersByTimeAsync(0)
+    await c1.ready()
+    await c2.ready()
+
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const props = $state({
+      channels: [],
+      selectedId: null as string | null,
+      sections: sectionsAdapter(c1.sections),
+      onselect: vi.fn(),
+    })
+    const inst = mount(ChannelList, {
+      target: host as unknown as Element,
+      props,
+    })
+    cleanups.push(() => unmount(inst))
+    await settle()
+
+    props.sections = sectionsAdapter(c2.sections)
+    await settle()
+
+    c2.sectionsApi.reorder.mockResolvedValueOnce(ok(undefined))
+    host.querySelector('[data-testid="section-move-up-t2"]')!.click()
+    await settle()
+
+    expect(c1.sectionsApi.reorder).not.toHaveBeenCalled()
+    expect(c2.sectionsApi.reorder).toHaveBeenCalledWith({ section_ids: ['t2', 't1'] }, expect.any(AbortSignal))
+  })
 })

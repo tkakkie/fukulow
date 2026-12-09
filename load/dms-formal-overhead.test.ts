@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { overheadOrder, overheadMetrics, overheadClasses, overheadConditionKeys, judgeOverhead, type OverheadArm } from './dms-formal-overhead.ts';
 import { overheadResources } from './dms-formal-overhead-results.ts';
+import { placementFixture } from './dms-formal-run-fixture.ts';
+import { placementConditions } from './dms-formal-placement.ts';
 function arms():OverheadArm[] {return overheadOrder.map(arm=>({arm,metrics:Object.fromEntries(overheadMetrics.map(m=>[m,100])),samples:Object.fromEntries(Object.keys(overheadClasses).map(c=>[c,1500])),conditions:Object.fromEntries(overheadConditionKeys.map(k=>[k,'same'])),imageDigest:'sha256:'+(arm==='B'?'b':'c').repeat(64),reasons:[]}));}
 test('overhead PASS reports every metric, pair, mean and spread with class counts',()=>{
   const report=judgeOverhead(arms());assert.equal(report.status,'PASS');assert.equal(report.acceptance,true);
@@ -59,4 +61,42 @@ test('decimal 10% edges use exact comparison without epsilon tolerance',()=>{
   assert.equal(judgeOverhead(rows).status,'PASS');
   rows[1]!.metrics['app.cpuMean']=7.700000000000001;
   assert.equal(judgeOverhead(rows).status,'FAIL');
+});
+
+test('Ubuntu comparison rejects mixed machines, local labels and SSH arms', () => {
+  const host={machine:'a'.repeat(64),kernel:'linux test x64'};
+  const server=placementConditions(placementFixture('server'),'server');
+  const client=placementConditions(placementFixture('client'),'client');
+  const rows=arms();
+  for (const row of rows) {
+    row.label='UBUNTU-RELATIVE';
+    Object.assign(row.conditions,{target:'local',label:row.label,hosts:[host,host,host],
+      placement:{app:server,db:server,caddy:server,generators:Array(11).fill(client),restore:{space:server,copy:server}}});
+  }
+  const report=judgeOverhead(rows);
+  assert.deepEqual([report.status,report.acceptance,report.label],['PASS',false,'UBUNTU-RELATIVE']);
+  for (const mutate of [
+    (row:OverheadArm)=>row.label='MAC-RELATIVE',
+    (row:OverheadArm)=>delete row.label,
+    (row:OverheadArm)=>row.conditions.label='MAC-RELATIVE',
+    (row:OverheadArm)=>row.conditions.target='ssh',
+    (row:OverheadArm)=>row.conditions.hosts=[host,host,{...host,machine:'b'.repeat(64)}],
+    (row:OverheadArm)=>row.conditions.hosts=[host,host,{...host,kernel:'darwin test arm64'}],
+  ]) {
+    const mixed=structuredClone(rows);
+    mutate(mixed[1]!);
+    const rejected=judgeOverhead(mixed);
+    assert.deepEqual([rejected.status,rejected.acceptance],['NOT EVALUATED',false]);
+  }
+  assert.equal(judgeOverhead([],true).label,'UBUNTU-RELATIVE');
+  const valid=rows[0]!.conditions.placement as object;
+  for(const placement of [undefined, {...valid,caddy:undefined}, {...valid,restore:undefined},
+    {...valid,generators:Array(10).fill(client)}, {...valid,generators:[...Array(10).fill(client),server]}]) {
+    for(const mixed of [rows.map(row=>({...row,conditions:{...row.conditions,placement}})),
+      rows.map((row,i)=>i===1?{...row,conditions:{...row.conditions,placement}}:row)]) {
+      const rejected=judgeOverhead(mixed,true);
+      assert.equal(rejected.status,'NOT EVALUATED');
+      assert.match(rejected.reasons.join(),/Ubuntu CPU placement/);
+    }
+  }
 });

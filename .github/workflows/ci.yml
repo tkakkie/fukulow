@@ -32,7 +32,7 @@ jobs:
         run: node web/scripts/check-doc-budgets.ts
       - run: rustup toolchain install --profile minimal
       # Prebuilt, checksum-verified binary: `cargo install` compiled it for 60-90 s in every job.
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with: { tool: wasm-bindgen@0.2.130 }
       - run: npm --prefix web ci
       - run: npm --prefix web run check
@@ -146,23 +146,36 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - uses: actions/checkout@v7
+        # The diagnostic serializes V0 from the pinned Search commit's parent.
+        with:
+          fetch-depth: ${{ matrix.shard == 1 && '0' || '1' }}
       - uses: actions/setup-node@v7
         with: { node-version-file: .node-version, cache: npm, cache-dependency-path: web/package-lock.json }
-      - name: Verify the Search writer scalar map
+      - name: Verify the Search writer scalar map, driving candidates and diagnostic SQL
         if: matrix.shard == 1
         env:
           SEARCH_ORACLE_POSTGRES: ${{ job.services.postgres.id }}
-        run: node scripts/generate-search-oracle.ts scalar --check "$SEARCH_ORACLE_POSTGRES"
+        run: |
+          node scripts/generate-search-oracle.ts scalar --check "$SEARCH_ORACLE_POSTGRES"
+          node --test load/search-engines/d3r-query-path.test.integration.ts \
+            load/search-engines/d3r-diag/variants.test.ts load/search-engines/d3r-diag/variants.test.integration.ts \
+            load/search-engines/d3r-diag/joint-plan.test.ts load/search-engines/d3r-diag/joint-leak.test.ts \
+            load/search-engines/d3r-diag/joint-pages.test.integration.ts
+      - name: Verify Edit/Delete harness timestamps in PostgreSQL
+        if: matrix.shard == 1
+        env:
+          EDIT_DELETE_287_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: node --test load/edit-delete-287/correctness.test.integration.ts
       - run: rustup toolchain install --profile minimal  # version and components come from rust-toolchain.toml
       # Prebuilt, checksum-verified binary: `cargo install` compiled it for 60-90 s in every job.
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with: { tool: wasm-bindgen@0.2.130 }
       - run: npm --prefix web ci # also for the invariants check, which imports typescript
       - run: npm --prefix web run build
       - uses: Swatinem/rust-cache@v2
         # Shards build the same target; one main save is enough (PR-ref saves would evict main's, 10 GB limit).
         with: { save-if: "${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}" }
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with: { tool: cargo-nextest@0.9.151 }
       # nextest schedules tests of all binaries in one pool (cargo test runs lib, main and tests/*.rs one after another).
       # Keep the build flags in sync with both nextest listings used by server-test-shard.ts and cargo-list.ts.
@@ -198,7 +211,7 @@ jobs:
         with: { node-version-file: .node-version, cache: npm, cache-dependency-path: web/package-lock.json }
       - run: rustup toolchain install --profile minimal  # version and components come from rust-toolchain.toml
       # Prebuilt, checksum-verified binary: `cargo install` compiled it for 60-90 s in every job.
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with: { tool: wasm-bindgen@0.2.130 }
       - run: npm --prefix web ci
       - run: npm --prefix web run build
@@ -378,3 +391,61 @@ jobs:
           PROXY: ${{ needs.docker-proxy.result }}
           OPS: ${{ needs.docker-ops.result }}
         run: test "$PROXY" = success && test "$OPS" = success
+  compose-smoke:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build image with GitHub Actions layer cache
+        id: build-image
+        # Only docker-cache.yml writes scope=docker (#926).
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            if (!process.env.ACTIONS_RESULTS_URL || !process.env.ACTIONS_RUNTIME_TOKEN) {
+              throw new Error("Actions cache credentials are not available");
+            }
+            await exec.exec("docker", ["buildx", "bake", "--load", "--file", "compose.dev.yml",
+              "--set", "app.cache-from=type=gha,scope=docker"]);
+      - uses: actions/setup-node@v7
+        with: { node-version-file: .node-version, cache: npm, cache-dependency-path: web/package-lock.json }
+      - run: npm --prefix web ci
+      - run: npm exec -- playwright install --with-deps chromium
+        working-directory: web
+      - name: Start the Caddy Compose stack
+        env:
+          COMPOSE_PROJECT_NAME: fukulow-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          FUKULOW_VERSION: 0.0.0-dev
+          FUKULOW_DOMAIN: localhost
+          POSTGRES_PASSWORD: ci-compose-only
+          POSTGRES_APP_PASSWORD: ci-compose-app-only
+          FUKULOW_SETUP_TOKEN: ci-compose-setup-only
+        run: docker compose --env-file /dev/null -f compose.yml -f compose.dev.yml --profile caddy up -d --no-build --wait --wait-timeout 60
+      - name: Wait for Caddy HTTPS readiness
+        # The Compose healthcheck probes port 80; the smoke test starts on HTTPS.
+        run: test "$(curl --insecure --retry 10 --retry-connrefused --retry-delay 1 -fsS https://localhost/api/v1/health)" = ok
+      - name: Run the Compose smoke test
+        env:
+          E2E_SETUP_TOKEN: ci-compose-setup-only
+        run: npm --prefix web run e2e:compose -- smoke.spec.ts
+      - name: Upload restricted Compose smoke failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: compose-smoke-failure-diagnostics
+          path: web/test-results/ci-diagnostics/report.json
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Remove stack and all disposable volumes
+        if: always()
+        env:
+          COMPOSE_PROJECT_NAME: fukulow-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          FUKULOW_VERSION: 0.0.0-dev
+          FUKULOW_DOMAIN: localhost
+          POSTGRES_PASSWORD: ci-compose-only
+          POSTGRES_APP_PASSWORD: ci-compose-app-only
+          FUKULOW_SETUP_TOKEN: ci-compose-setup-only
+        run: docker compose --env-file /dev/null -f compose.yml -f compose.dev.yml --profile caddy down -v --remove-orphans

@@ -45,11 +45,19 @@ describe('History navigation table', () => {
     const hit = { channelId: 'channel', topicId: 'topic', messageId: 'old', createdSeq: 25 }
     h.nav.openSearchResult('org', hit)
     const entry = h.state
+    const originalVisit = h.nav.get().searchVisit
+    expect(originalVisit).toBeDefined()
     expect(h.nav.get().searchResult).toEqual(hit)
     h.nav.navigate({ type: 'channel', organizationId: 'org', channelId: 'other' })
     expect(h.nav.get().searchResult).toBeUndefined()
     h.pop('/o/org/c/channel/t/topic', entry)
     expect(h.nav.get().searchResult).toEqual(hit)
+    expect(h.nav.get().searchVisit).not.toBe(originalVisit)
+    expect(h.nav.leaveSearchResult(originalVisit)).toBe(false)
+    const restoredVisit = h.nav.get().searchVisit
+    h.nav.openSearchResult('org', hit)
+    expect(h.nav.get().searchVisit).not.toBe(restoredVisit)
+    expect(h.nav.leaveSearchResult(restoredVisit)).toBe(false)
     h.nav.leaveSearchResult()
     expect(h.nav.get().searchResult).toBeUndefined()
     expect(h.state).toEqual({ navigationPreviousTab: null })

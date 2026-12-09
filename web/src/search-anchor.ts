@@ -167,21 +167,62 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
       after = messages.at(-1)?.created_seq ?? bounds.after
       refreshWatermark = forwardWatermark = watermark
       topicRecovery = undefined
+      void sync.settleHistory(channel, [...held, ...(page?.data.messages ?? [])])
+      if (!request.isCurrent()) return
       publish({ ...w, status: 'ready', paging: false, pageError: undefined, asOfSeq: watermark, messages,
         detached: bounds.detached, hasOlder: (mode === 'older' ? page?.data.has_more ?? false : bounds.hasOlder) || (trimmed && !keepStart),
         hasNewer: (mode === 'newer' ? page?.data.has_more ?? false : bounds.hasNewer || range.data.has_more) || (trimmed && keepStart) })
-      void sync.settleHistory(channel, [...held, ...(page?.data.messages ?? [])])
       return
     }
     if (target.replyRootId) {
       const result = await request.run(signal => reads.reply(target, { ...query, after_seq: target.createdSeq - 1, limit: 1 }, signal))
       if (!request.isCurrent()) return
       if (!result.ok) return fail(result)
-      const message = result.data.messages.find(m => contains(target, m))
-      const reply = message && knownMessageState(channelFor(target), view?.reply, message)
-      if (result.data.root_id === target.replyRootId && reply && contains(target, reply)) {
+      if (overtaken(result.data.as_of_seq)) return fail(expired)
+      if (result.data.root_id !== target.replyRootId) {
+        missing(w)
+        return
+      }
+      const isDeletedReplyTarget = (m: Message | undefined): m is Message =>
+        Boolean(
+          m &&
+          m.id === target.messageId &&
+          m.deleted &&
+          m.channel_id === target.channelId &&
+          (m.reply_root_id ?? m.id) === target.replyRootId,
+        )
+      const rawHit = result.data.messages.find(m => m.id === target.messageId)
+      const reply = rawHit && knownMessageState(channelFor(target), view?.reply, rawHit)
+      if (reply && (contains(target, reply) || isDeletedReplyTarget(reply))) {
         publish({ ...w, reply, asOfSeq: result.data.as_of_seq, status: 'ready', paging: false })
-      } else missing(w)
+        return
+      }
+      if (!rawHit) {
+        const knownTombstone =
+          (isDeletedReplyTarget(view?.reply) ? view?.reply : undefined) ??
+          channelFor(target)?.messages.find(m => isDeletedReplyTarget(m)) ??
+          (sync.messageKnownDeleted?.(channel, target.messageId)
+            ? {
+                id: target.messageId,
+                client_message_id: '',
+                channel_id: target.channelId,
+                sender: '',
+                created_seq: target.createdSeq,
+                version: result.data.as_of_seq,
+                created_at: '',
+                deleted: true,
+                topic_id: target.topicId ?? null,
+                reply_to: target.messageId === target.replyRootId ? null : target.replyRootId,
+                reply_root_id: target.messageId === target.replyRootId ? null : target.replyRootId,
+                history_generation: result.data.history_generation,
+              }
+            : undefined)
+        if (knownTombstone) {
+          publish({ ...w, reply: knownTombstone, asOfSeq: result.data.as_of_seq, status: 'ready', paging: false })
+          return
+        }
+      }
+      missing(w)
       return
     }
     const refreshing = mode === 'refresh'
@@ -256,8 +297,8 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
       if (combined.length > SEARCH_WINDOW_LIMIT) next.detached = true
       else next.messages = combined
     }
-    publish(next)
     void sync.settleHistory(channel, pageMessages)
+    if (request.isCurrent()) publish(next)
   }
 
   const stop = sync.subscribe((changed, records, moves) => {
@@ -301,7 +342,19 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
     const heldHit = w.reply ?? w.messages.find(m => m.id === w.target.messageId)
     const hitUpdate = incoming.find(m => m.id === w.target.messageId)
     const canonicalHit = hitUpdate && knownMessageState(channel, heldHit, hitUpdate)
-    if (canonicalHit && !contains(w.target, canonicalHit)) { missing(w); return }
+    if (canonicalHit && !contains(w.target, canonicalHit)) {
+      if (
+        w.target.replyRootId &&
+        canonicalHit.deleted &&
+        canonicalHit.channel_id === w.target.channelId &&
+        (canonicalHit.reply_root_id ?? canonicalHit.id) === w.target.replyRootId
+      ) {
+        if (canonicalHit !== w.reply) publish({ ...w, reply: canonicalHit })
+        return
+      }
+      missing(w)
+      return
+    }
     const watermark = w.asOfSeq
     // A continuation's new W only covers that page, so it cannot supersede a Move elsewhere in the window.
     const topicMove = w.target.topicId && !w.target.replyRootId && moves?.some(move =>
@@ -337,7 +390,8 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
     }
     let detached = w.detached || (channel.streamBase ?? 0) > forwardWatermark
     if (!w.hasNewer && !detached) {
-      const suffix = incoming.filter(m => !heldIds.has(m.id) && m.created_seq > forwardWatermark)
+      const suffix = incoming.filter(m => !heldIds.has(m.id) && m.created_seq > forwardWatermark &&
+        (m.version === m.created_seq || channel.messages.some(row => row.id === m.id)))
       if (suffix.length) {
         const combined = merge(w, suffix, messages)
         if (combined.length > SEARCH_WINDOW_LIMIT) detached = true
@@ -370,11 +424,11 @@ export function createSearchAnchor(sync: ReturnType<typeof createSync>, reads: R
   return {
     get: () => view,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
-    open(target: SearchResultTarget | undefined) {
-      if (view?.target === target) return
+    open(target: SearchResultTarget | undefined, visit?: symbol) {
+      if (view?.target === target && (visit === undefined || view?.visit === visit)) return
       requests.cancel()
       clearWindow()
-      publish(target ? initial(target) : undefined)
+      publish(target ? initial(target, visit) : undefined)
       const channel = target && channelFor(target)
       if (view && (channel?.state === 'unavailable' || (target && channelAccess.isRevoked(target.channelId)))) missing(view)
       else if (target && channel?.watched) void read()

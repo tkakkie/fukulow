@@ -54,7 +54,7 @@ function stack(over: Partial<AuthDeps>, sessionOptions?: Partial<SessionOptions>
 }
 
 const initialPage = (as_of_seq: number, ...items: TimelinePage['items']) =>
-  ok<TimelinePage>({ history_generation: generation, as_of_seq, items, has_more: false })
+  ok<TimelinePage>({ authors: { identities: [] }, history_generation: generation, as_of_seq, observed_seq: as_of_seq, items, has_more: false })
 
 function testNavigation(id: string, org = 'o') {
   const prefix = 'https://fukulow.invalid/o/' + org + '/c/'
@@ -143,7 +143,7 @@ it('switches a pending early Timeline to Message history as soon as DM discovery
     const [session] = s.sessions
     expect(net.history).toEqual([])
     const message = record(1, 'D')
-    net.pages.D = ok({ history_generation: generation, as_of_seq: 1, messages: [message], has_more: true })
+    net.pages.D = ok({ history_generation: generation, as_of_seq: 1, observed_seq: 1, messages: [message], has_more: true })
     net.event({ type: 'activity_ready' })
     await vi.advanceTimersByTimeAsync(1_000)
     expect(net.history).toEqual([{ channel: 'D', query: { history_generation: generation } }])

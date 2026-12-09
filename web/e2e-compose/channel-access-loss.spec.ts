@@ -4,6 +4,7 @@ import {
   createChannelApi,
   ensureOwnerAndSignIn,
   inviteAndSignInPeerViaUi,
+  panelOpener,
   secretSafe,
   sendFixtureMessage,
 } from './helpers.ts'
@@ -126,7 +127,7 @@ test('Channel access loss: removing a Guest explicit grant on a public Channel (
     // Owner grants Guest access to both targetPublic and controlPublic through the UI.
     await ownerPage.reload()
     await ownerPage.getByRole('button', { name: `# ${targetPublic.name}`, exact: true }).click()
-    await ownerPage.getByRole('button', { name: 'パネルを開く(⌘.)', exact: true }).click()
+    await panelOpener(ownerPage).click()
     await ownerPage.getByRole('tab', { name: 'メンバー', exact: true }).click()
     const memberPanel = ownerPage.getByRole('region', { name: 'チャンネルのメンバー', exact: true })
     await memberPanel.getByRole('button', { name: `${guest.name}を追加`, exact: true }).click()
@@ -295,7 +296,7 @@ test('Channel access loss: removing a private-Channel grant', async ({ browser, 
     await ownerPage.getByRole('button', { name: `🔒 ${targetPrivate.name}`, exact: true }).click()
     await expect(ownerPage.getByRole('heading', { level: 1, name: targetPrivate.name, exact: true })).toBeVisible()
     await expect(ownerPage.getByTestId('live-status')).toHaveAttribute('data-live', 'true')
-    await ownerPage.getByRole('button', { name: 'パネルを開く(⌘.)', exact: true }).click()
+    await panelOpener(ownerPage).click()
     await ownerPage.getByRole('tab', { name: 'メンバー', exact: true }).click()
     const memberPanel = ownerPage.getByRole('region', { name: 'チャンネルのメンバー', exact: true })
     await memberPanel.getByRole('button', { name: `${member.name}を追加`, exact: true }).click()
@@ -471,7 +472,7 @@ test('Channel access loss: demoting a Member to Guest on a public Channel withou
     // verify the Member keeps access and remains live.
     await ownerPage.reload()
     await ownerPage.getByRole('button', { name: `# ${ungrantedPublic.name}`, exact: true }).click()
-    await ownerPage.getByRole('button', { name: 'パネルを開く(⌘.)', exact: true }).click()
+    await panelOpener(ownerPage).click()
     await ownerPage.getByRole('tab', { name: 'メンバー', exact: true }).click()
     const memberPanel = ownerPage.getByRole('region', { name: 'チャンネルのメンバー', exact: true })
     await memberPanel.getByRole('button', { name: `${peer.name}を追加`, exact: true }).click()

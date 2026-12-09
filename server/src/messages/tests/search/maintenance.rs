@@ -140,6 +140,31 @@ async fn search_terms_follow_send_and_move_and_never_return_deleted_messages(poo
 }
 
 #[fukulow_test::test]
+async fn search_selective_driving_term_preserves_move_without_reindexing(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let message = id(&f.post(f.public, "開発 ticket42").await);
+    f.post(f.public, "開発 ticket4").await;
+    let initial = terms(&f, message).await;
+    let before = page(&f, &f.token, "開発 ticket42", None, None).await;
+    assert_eq!(ids(&before), [message]);
+    assert!(before["hits"][0]["message"]["topic_id"].is_null());
+
+    let response = request(
+        &f.app,
+        "POST",
+        &format!("/api/v1/channels/{}/messages/{message}/move", f.public),
+        &f.token,
+        json!({"operation_id":Uuid::new_v4(),"topic_name":"Planning","expected_version":1}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let after = page(&f, &f.token, "開発 ticket42", None, None).await;
+    assert_eq!(ids(&after), [message]);
+    assert!(after["hits"][0]["message"]["topic_id"].is_string());
+    assert_eq!(terms(&f, message).await, initial);
+}
+
+#[fukulow_test::test]
 async fn search_terms_reject_a_message_from_another_channel(pool: PgPool) {
     let f = Fixture::new(pool).await;
     let other = f.channel(false).await;
@@ -265,6 +290,12 @@ async fn search_migration_backfills_live_messages_in_each_organization_and_force
         orgs.push((org, token, text, live));
     }
     sqlx::migrate!().run(&pool).await.unwrap();
+    let maintenance_index_absent: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.message_search_terms_maintenance') IS NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(maintenance_index_absent);
     let rls: (bool, bool) = sqlx::query_as(
         "SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid='message_search_terms'::regclass",
     ).fetch_one(&pool).await.unwrap();

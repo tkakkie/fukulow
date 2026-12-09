@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::messages::tests;
 use crate::messages::{
     MessageError, admission,
-    guards::{check_visibility, reject_dm_topics, reject_dm_topics_scoped, require_visible_scoped},
+    guards::{check_visibility, reject_dm_topics, reject_dm_topics_scoped},
     history, watermark,
 };
 
@@ -52,14 +52,17 @@ async fn mark_inner(
 ) -> Result<ReadPosition, MessageError> {
     let organization = auth.identity.organization.organization_id;
     let member = (auth.identity.member.id, auth.membership_revision);
-    require_visible_scoped(&state.pool, organization, member, channel).await?;
+    let observed_snapshot =
+        positions::visible_snapshot(&state.pool, organization, channel, member).await?;
     if topic.is_some() {
         reject_dm_topics_scoped(state, auth, channel).await?;
     }
+    #[cfg(test)]
+    tests::unread::snapshot_pause(member.0, "before_watermark").await;
     let w = watermark::read(state, organization, channel).await?;
     let state = state.clone();
     let (read_seq, history_generation) = tokio::spawn(async move {
-        let (read_seq, changed, history_generation) =
+        let (read_seq, publication, history_generation) =
             database::organization(&state.pool, organization, async |tx: &mut PgConnection| {
                 set_lock_timeout(tx).await?;
                 check_visibility(
@@ -73,13 +76,42 @@ async fn mark_inner(
                 if topic.is_some() {
                     reject_dm_topics(tx, organization, channel).await?;
                 }
-                let (read_seq, changed) =
-                    advance_position(tx, organization, channel, member, topic, requested_seq, w)
-                        .await?;
-                Ok::<_, MessageError>((read_seq, changed, history_generation))
+                let (initial, snapshot) =
+                    positions::lock_channel_position(tx, organization, channel, member).await?;
+                let previous = positions::previous_position(
+                    tx,
+                    organization,
+                    channel,
+                    member.0,
+                    topic,
+                    initial,
+                )
+                .await?;
+                if let Some(topic) = topic {
+                    positions::require_topic(tx, organization, channel, topic).await?;
+                }
+                let requested = requested_seq.min(w).max(initial);
+                if snapshot != observed_snapshot || (snapshot.is_some() && requested <= previous) {
+                    return Ok((previous, None, history_generation));
+                }
+                let read_seq =
+                    advance_position(tx, organization, channel, member.0, topic, requested).await?;
+                let publication = (read_seq > previous).then(|| match snapshot {
+                    Some(_) => state
+                        .message_delivery
+                        .channel_access
+                        .activity
+                        .target_fence(organization, member.0),
+                    None => channels::activity::PublicationFence::default(),
+                });
+                #[cfg(test)]
+                tests::unread::snapshot_pause(member.0, "before_commit").await;
+                Ok::<_, MessageError>((read_seq, publication, history_generation))
             })
             .await?;
-        if changed {
+        if let Some(publication) = publication {
+            #[cfg(test)]
+            tests::unread::snapshot_pause(member.0, "before_publication").await;
             state.message_delivery.channel_access.activity.spawn(
                 state.pool.clone(),
                 organization,
@@ -89,7 +121,7 @@ async fn mark_inner(
                     read_seq,
                 },
                 Some(member.0),
-                channels::activity::PublicationFence::default(),
+                publication,
             );
         }
         Ok::<_, MessageError>((read_seq, history_generation))
@@ -110,22 +142,16 @@ async fn advance_position(
     tx: &mut PgConnection,
     organization: Uuid,
     channel: Uuid,
-    member: (Uuid, i64),
+    member: Uuid,
     topic: Option<Uuid>,
     requested: i64,
-    w: i64,
-) -> Result<(i64, bool), MessageError> {
-    // Serialize positions with revocation's cascading delete/reset. If access
-    // is lost while waiting, the deleted position itself makes this return 404.
-    let initial = positions::lock_channel_position(tx, organization, channel, member).await?;
-    let requested = requested.min(w).max(initial);
-    let previous =
-        positions::previous_position(tx, organization, channel, member.0, topic, initial).await?;
-    let read_seq = if let Some(topic) = topic {
-        positions::update_topic_position(tx, organization, channel, member.0, topic, requested)
-            .await?
+) -> Result<i64, MessageError> {
+    if let Some(topic) = topic {
+        positions::update_topic_position(tx, organization, channel, member, topic, requested).await
     } else {
-        positions::update_channel_position(tx, organization, channel, member.0, requested).await?
-    };
-    Ok((read_seq, read_seq > previous))
+        Ok(
+            positions::update_channel_position(tx, organization, channel, member, requested)
+                .await?,
+        )
+    }
 }

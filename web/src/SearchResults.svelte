@@ -108,6 +108,9 @@
                   <time class="search-result__time" datetime={hit.message.created_at}>
                     {formatTimestamp(hit.message.created_at)}
                   </time>
+                  {#if hit.message.edited_at && !hit.message.deleted}
+                    <span class="search-result__edited">(編集済み)</span>
+                  {/if}
                 </span>
                 <span class="search-result__excerpt">{hit.message.body ?? ''}</span>
               </button>
@@ -244,7 +247,8 @@
     color: var(--text);
   }
 
-  .search-result__time {
+  .search-result__time,
+  .search-result__edited {
     font-size: var(--font-size-12);
     color: var(--muted);
   }

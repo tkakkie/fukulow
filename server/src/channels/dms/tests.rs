@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 pub(crate) mod concurrency;
+mod cursor_failure;
 mod filtered_paging;
 mod integrity;
 mod paging;
@@ -286,7 +287,7 @@ async fn default_open_resolves_before_peer_eligibility_and_renewal_preserves_cur
     assert_eq!(
         f.get(&f.at, &format!("/api/v1/channels/{c}/messages"))
             .await["messages"][0],
-        canonical
+        crate::test_support::with_empty_reactions(canonical)
     );
     assert_eq!(f.snapshot().await, before);
     let mark = request(

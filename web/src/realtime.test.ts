@@ -124,6 +124,25 @@ it('forwards a body-free Move and rejects Move frames carrying Message state', (
   expect(onEvent).toHaveBeenCalledExactlyOnceWith(move)
 })
 
+it('forwards Reaction frames with current aggregates or a tombstone', () => {
+  const socket: SocketLike = { send() {}, close() {}, onopen: null, onmessage: null, onclose: null }
+  const onEvent = vi.fn()
+  const connection = connectRealtime({ onReady() {}, onClose() {}, onEvent }, () => socket)
+  const delta = { type: 'message', kind: 'reaction', history_generation: 'generation', channel_id: 'A',
+    seq: 101, message_id: 'id1', actor_member_id: 'member', emoji: '👍', present: true, operation_id: 'operation',
+    reactions_version: 103 }
+  const live = { ...delta, deleted: false, reactions: [{ emoji: '👍', count: 2 }] }
+  const tombstone = { ...delta, deleted: true }
+  const receive = (event: unknown) => socket.onmessage?.({ data: JSON.stringify(event) })
+  for (const invalid of [{ ...live, reactions_version: 100 }, { ...live, deleted: true },
+    { ...live, my_reactions: ['👍'] }, { ...live, reactions: undefined }]) receive(invalid)
+  expect(onEvent).not.toHaveBeenCalled()
+  receive(live)
+  receive(tombstone)
+  expect(onEvent.mock.calls).toEqual([[live], [tombstone]])
+  connection.close()
+})
+
 it('forwards canonical section generations losslessly and refuses malformed or extended notices', () => {
   const socket: SocketLike = { send() {}, close() {}, onopen: null, onmessage: null, onclose: null }
   const onEvent = vi.fn()
@@ -152,4 +171,22 @@ it('forwards dm_list_changed with only the type key and rejects extra fields', (
   socket.onmessage?.({ data: JSON.stringify(event) })
   expect(onEvent).toHaveBeenCalledExactlyOnceWith(event)
   connection.close()
+})
+
+it('forwards Edit and Delete state for protocol position validation', () => {
+  const socket: SocketLike = { send: vi.fn(), close: vi.fn(), onopen: null, onmessage: null, onclose: null }
+  const onEvent = vi.fn()
+  connectRealtime({ onReady: vi.fn(), onEvent, onClose: vi.fn() }, () => socket)
+  const message = record(1)
+  const { body: _body, mentions: _mentions, ...identity } = message
+  const edited = { ...message, version: 2, body: 'new', edited_at: '2026-01-02T00:00:00Z' }
+  const deleted = { ...identity, version: 3, deleted: true }
+  const events = [
+    { type: 'message', kind: 'edit', seq: 2, message: edited },
+    { type: 'message', kind: 'edit', seq: 3, message: edited },
+    { type: 'message', kind: 'delete', seq: 3, message: deleted },
+    { type: 'message', kind: 'delete', seq: 2, message: edited },
+  ]
+  for (const event of events) socket.onmessage?.({ data: JSON.stringify(event) })
+  expect(onEvent.mock.calls).toEqual(events.map(event => [event]))
 })

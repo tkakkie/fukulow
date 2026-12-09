@@ -31,7 +31,8 @@ impl<'a> Step<'a> {
     }
     pub fn channel(&mut self, id: Uuid) -> &mut ChannelView {
         if !self.touched.iter().any(|(key, _)| *key == id) {
-            self.touched.push((id, self.core.channel(id).cloned()));
+            self.touched
+                .push((id, self.core.channel(id).map(ChannelView::snapshot)));
         }
         if !self.core.channels.contains_key(&id) {
             self.core.channel_order.push(id);
@@ -229,6 +230,15 @@ impl<'a> Step<'a> {
         });
     }
     pub fn history(&mut self, id: Uuid, page: Page, seq: Option<i64>) {
+        self.request_history(id, page, seq, false);
+    }
+    pub(super) fn request_history(
+        &mut self,
+        id: Uuid,
+        page: Page,
+        seq: Option<i64>,
+        baseline_retry: bool,
+    ) {
         let c = self.channel(id);
         let existing = match page {
             Page::Latest => c.latest,
@@ -253,6 +263,7 @@ impl<'a> Step<'a> {
                 channel: id,
                 page,
                 seq,
+                baseline_retry,
                 stale: false,
             },
         );
@@ -349,6 +360,7 @@ impl<'a> Step<'a> {
         self.out.state_changed = self.force_changed
             || self.metadata_changed
             || !self.out.changed_channels.is_empty()
+            || !self.out.reaction_updates.is_empty()
             || self.before != self.core.session;
         self.out
     }

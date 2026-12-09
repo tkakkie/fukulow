@@ -1,5 +1,6 @@
 use super::admission::CHANNEL_QUEUE_CAP;
 use super::*;
+pub(super) use crate::test_support::http::body;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -9,29 +10,43 @@ use axum::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use support::{assert_admission_unavailable, create_dm};
 use tower::ServiceExt;
 
 mod admission;
 pub(super) mod authors;
 mod channel_log;
 mod create_cutover;
+mod delete_writes;
 mod dms_pool;
+mod edit_delete_reads;
+mod edit_delete_replay;
+mod edit_delete_schema;
+mod edit_writes;
 pub(super) mod history;
 mod mentions;
 mod move_topic;
+mod mutation_handlers;
 mod page_mentions;
+mod reaction_writes;
+mod reactions;
+mod reactors;
 mod receipts;
 mod replay_plans;
 mod retention;
 pub(super) mod search;
+mod send_pools;
+pub(super) mod send_preflight;
 mod support;
 mod text_input;
+mod timeline_authors;
 pub(super) mod unread;
+pub(crate) use unread::{enable_snapshot_fixture, pause_snapshot_mark, set_snapshot_visibility};
 
 pub(super) use support::{
-    apply_migrations_after, assert_error, body, channel, concurrent_sends, fixture, input, list,
-    member, migrate_after, organization, request, router, scoped_path, seed_legacy_creates, send,
-    sent,
+    apply_migrations_after, assert_error, channel, concurrent_sends, fixture, input, list, member,
+    message_id, migrate_after, organization, request, router, scoped_path, seed_legacy_creates,
+    send, sent,
 };
 
 #[tokio::test]

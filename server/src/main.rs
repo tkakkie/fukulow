@@ -3,7 +3,7 @@ use fukulow_server::{
     AllowedHost, AppState, ServeOptions,
     auth::SignInThrottle,
     database::{MigrationFailure, PoolConfig},
-    messages::{SendLimit, search::SearchEngine},
+    messages::{ReactionLimit, SendLimit, search::SearchEngine},
     realtime::AllowedOrigins,
 };
 use sqlx::postgres::PgPoolOptions;
@@ -11,13 +11,20 @@ use sqlx::postgres::PgPoolOptions;
 mod init;
 mod measurement_listener;
 mod probe;
+mod search_terms_cli;
 
-const USAGE: &str = "Usage: fukulow-server [init --version TAG@sha256:DIGEST [--domain HOST] [--proxy caddy|nginx|none] | probe | migrate [roles] | rotate-history-generation <organization UUID | --all>]";
+const USAGE: &str = "Usage: fukulow-server [init --version TAG@sha256:DIGEST [--domain HOST] [--proxy caddy|nginx|none] | probe | migrate [roles] | rotate-history-generation <organization UUID | --all> | search-terms verify|repair <organization UUID>]";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fukulow_server::observability::init()?;
-    let command = std::env::args_os()
-        .skip(1)
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [command, args @ ..] = args.as_slice()
+        && command == "search-terms"
+    {
+        std::process::exit(search_terms_cli::execute(args));
+    }
+    let command = args
+        .into_iter()
         .map(|arg| arg.into_string().map_err(|_| USAGE))
         .collect::<Result<Vec<_>, _>>()?;
     if let [command, args @ ..] = command.as_slice()
@@ -87,24 +94,39 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         _ => return Err(USAGE.into()),
     }
     let config = ServerConfig::from_env()?;
-    let pool = config
+    let pools = config
         .pool_config
-        .connect(&config.database_url)
+        .connect_app_pools(&config.database_url)
         .await
         .map_err(database_connection_error)?;
-    fukulow_server::messages::search::validate_writer_metadata(&pool).await?;
-    PoolConfig::validate_app_role(&pool).await?;
-    let pool_metrics = tokio::spawn(fukulow_server::database::report_pool_periodically(
-        pool.clone(),
+    let pool = &pools.general;
+    let receipt_purge_pool =
+        match optional_env("FUKULOW_RECEIPT_PURGE_DATABASE_URL")?.filter(|url| !url.is_empty()) {
+            Some(url) => {
+                let purge_pool = config
+                    .pool_config
+                    .connect_receipt_purger(&url)
+                    .await
+                    .map_err(database_connection_error)?;
+                PoolConfig::validate_app_role(&purge_pool).await?;
+                PoolConfig::validate_session(&purge_pool).await?;
+                purge_pool
+            }
+            None => pool.clone(),
+        };
+    fukulow_server::messages::search::validate_writer_metadata(pool).await?;
+    pools.validate_app_roles().await?;
+    let pool_metrics = tokio::spawn(fukulow_server::database::report_app_pools_periodically(
+        pools.clone(),
         fukulow_server::observability::watermark_timing_snapshot,
     ));
-    fukulow_server::database::validate_migrations(&pool).await?;
-    fukulow_server::messages::search::validate_writer_parity(&pool).await?;
+    fukulow_server::database::validate_migrations(pool).await?;
+    fukulow_server::messages::search::validate_writer_parity(pool).await?;
     let listener = tokio::net::TcpListener::bind(&config.addr)
         .await
         .map_err(|_| "Listener bind failed; set FUKULOW_ADDR to a local host and available port")?;
     // Before serving; kept after the bind so the #151 baseline patch context is unchanged.
-    PoolConfig::validate_session(&pool).await?;
+    pools.validate_sessions().await?;
     tracing::info!(target: "fukulow", event = "server_listening");
     let signal = fukulow_server::signal()?;
     let shutdown = fukulow_server::shutdown::Shutdown::default();
@@ -121,36 +143,41 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         cancelled(),
     ));
     let receipt_expiry = tokio::spawn(fukulow_server::messages::receipts::purge_periodically(
-        pool.clone(),
+        receipt_purge_pool,
         shutdown.clone(),
     ));
-    let metrics = tokio::spawn(fukulow_server::observability::report_periodically());
+    let unread_snapshot_gc = tokio::spawn(fukulow_server::messages::run_unread_snapshot_gc(
+        pool.clone(),
+        cancelled(),
+    ));
     let revocation_holds_sampler = fukulow_server::spawn_revocation_holds_sampler();
+    let mut state = AppState::new(pools, config.setup_token, config.send_limit);
+    state.shutdown = shutdown;
+    state.cookie_secure = config.cookie_secure;
+    state.sign_in_throttle = config.sign_in_throttle;
+    state.ws_allowed_origins = config.ws_allowed_origins;
+    state
+        .message_delivery
+        .set_reaction_limit(config.reaction_limit);
+    let list_admission = state.channel_list_admission.clone();
+    let metrics = tokio::spawn(async move {
+        tokio::join!(
+            fukulow_server::observability::report_periodically(),
+            list_admission.report_periodically(),
+        );
+    });
     let background_tasks = [
         (revocation_holds_sampler, false),
         (Some(invite_cleanup), true),
         (Some(receipt_expiry), true),
+        (Some(unread_snapshot_gc), true),
         (Some(reclamation), true),
         (Some(metrics), false),
         (Some(pool_metrics), false),
     ];
     let completed = fukulow_server::serve(
         listener.tap_io(move |stream| measurement_listener::apply(stream, config.send_buffer)),
-        AppState {
-            pool,
-            shutdown,
-            cookie_secure: config.cookie_secure,
-            setup_token: config.setup_token,
-            sign_in_throttle: config.sign_in_throttle,
-            account_security_throttle: Default::default(),
-            message_delivery: fukulow_server::messages::Delivery::with_send_limit(
-                config.send_limit,
-            ),
-            session_changes: Default::default(),
-            session_cleanup: Default::default(),
-            ws_allowed_origins: config.ws_allowed_origins,
-            socket_gate: Default::default(),
-        },
+        state,
         config.serve_options,
         signal,
         fukulow_server::DRAIN_TIMEOUT,
@@ -181,6 +208,7 @@ struct ServerConfig {
     cookie_secure: bool,
     serve_options: ServeOptions,
     send_limit: SendLimit,
+    reaction_limit: ReactionLimit,
     addr: String,
     pool_config: PoolConfig,
 }
@@ -221,6 +249,10 @@ impl ServerConfig {
             optional_env("FUKULOW_SEND_BURST")?.as_deref(),
             optional_env("FUKULOW_SEND_REFILL_PER_SECOND")?.as_deref(),
         )?;
+        let reaction_limit = ReactionLimit::configured(
+            optional_env("FUKULOW_REACTION_BURST")?.as_deref(),
+            optional_env("FUKULOW_REACTION_REFILL_PER_SECOND")?.as_deref(),
+        )?;
         let addr = listen_address()?;
         let pool_config = PoolConfig::from_env()?;
         Ok(Self {
@@ -235,6 +267,7 @@ impl ServerConfig {
                 allowed_host,
             },
             send_limit,
+            reaction_limit,
             addr,
             pool_config,
         })

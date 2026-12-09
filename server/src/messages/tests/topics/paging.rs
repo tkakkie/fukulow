@@ -10,7 +10,7 @@ fn position(item: &Value) -> i64 {
 
 #[fukulow_test::test]
 async fn projections_page_newer_at_fixed_w(pool: PgPool) {
-    let (app, org, _, channel, token) = fixture(&pool).await;
+    let (app, org, author, channel, token) = fixture(&pool).await;
     for name in [
         Some("A"),
         None,
@@ -84,7 +84,10 @@ async fn projections_page_newer_at_fixed_w(pool: PgPool) {
     .await;
     assert_eq!(
         exact,
-        json!({"as_of_seq":8,"items":newer[3..],"has_more":false})
+        json!({
+            "as_of_seq":8,"items":newer[3..],"has_more":false,
+            "authors":{"identities":[{"id":author,"name":"Member","deactivated":false}]}
+        })
     );
 
     let topics = newer

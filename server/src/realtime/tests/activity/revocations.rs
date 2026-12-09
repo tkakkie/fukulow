@@ -822,3 +822,63 @@ async fn late_regrant_retirement_preserves_a_newer_revocation(pool: PgPool) {
         "late re-grant retirement dropped the later removal's revocation"
     );
 }
+
+#[fukulow_test::test]
+async fn late_removal_preserves_shared_regrant_baseline(pool: PgPool) {
+    use super::read_positions::{send_shared_topic, topic_read_position};
+    use crate::messages::{enable_snapshot_fixture, set_snapshot_visibility};
+
+    let case = Case::new(&pool, false, Later::Regrant).await;
+    let f = &case.f;
+    let channel = case.revoked;
+    case.remove_grant().await;
+    case.delivery().drained().await;
+    enable_snapshot_fixture(&pool, f.organization).await;
+
+    let initial = send_shared_topic(f, channel).await;
+    let topic = initial["topic_id"].as_str().unwrap();
+    set_snapshot_visibility(&f.state.pool, f.organization, channel, true).await;
+    case.grant(channel).await;
+    set_snapshot_visibility(&f.state.pool, f.organization, channel, false).await;
+    let retirement = case.hold_retirement(Some(channel));
+    case.remove_grant().await;
+    retirement.entered().await;
+    let path = format!("/api/v1/channels/{channel}/topics/{topic}");
+    assert_eq!(
+        request(&f.app, "GET", &path, &case.token, Value::Null)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    set_snapshot_visibility(&f.state.pool, f.organization, channel, true).await;
+    assert_eq!(topic_read_position(f, channel, topic, &case.token).await, 1);
+    send_shared_topic(f, channel).await;
+    send_shared_topic(f, channel).await;
+    assert_eq!(
+        request(
+            &f.app,
+            "PUT",
+            &format!("{path}/read"),
+            &case.token,
+            json!({"read_seq":2})
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+
+    let snapshot = || async {
+        let response = request(&f.app, "GET", &path, &case.token, Value::Null).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_slice::<Value>(&to_bytes(response.into_body(), 32768).await.unwrap())
+            .unwrap()
+    };
+    let before = snapshot().await;
+    assert_eq!(before["topic"]["unread_count"], 1);
+    assert_eq!(before["topic"]["read_seq"], 2);
+    retirement.release();
+    retirement.entered().await;
+    case.delivery().drained().await;
+    assert_eq!(snapshot().await, before);
+    assert_eq!(case.received_revocations(None).await, 0);
+}

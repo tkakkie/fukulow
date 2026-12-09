@@ -26,14 +26,14 @@ it('coalesces overflow recovery through in-flight reads and backoff until the co
     expect(summaryRead.mock.calls.map(([, id]) => id).sort()).toEqual(['T', 'U'])
     // Sufficient completions need no follow-up; insufficient ones retain backoff across more overflows.
     list.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [row({ as_of_seq: baseline, main_unread_count: baseline, unread_count: baseline })] }))
-    for (const [id, topic] of topics) topic.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: baseline, topic: summary(id, baseline, 0, 0) }))
+    for (const [id, topic] of topics) topic.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: baseline, observed_seq: baseline, topic: summary(id, baseline, 0, 0) }))
     await flush()
     for (let seq = 5001; seq <= 9000; seq++) c.feed([msg(seq)])
     await flush()
     expect(listRead).toHaveBeenCalledTimes(1)
     expect(summaryRead).toHaveBeenCalledTimes(2)
     listRead.mockImplementation(async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [row({ as_of_seq: 9000, main_unread_count: 9000, unread_count: 9000 })] }))
-    summaryRead.mockImplementation(async (_channel, id) => ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 9000, topic: summary(id, 9000, 0, 0) }))
+    summaryRead.mockImplementation(async (_channel, id) => ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 9000, observed_seq: 9000, topic: summary(id, 9000, 0, 0) }))
     await vi.advanceTimersByTimeAsync(500)
     const attempts = baseline === 1 ? 2 : 1
     expect(listRead).toHaveBeenCalledTimes(attempts)
@@ -170,7 +170,7 @@ it.each([
       main_unread_count: requests === 1 ? 4 : 1, unread_count: requests === 1 ? 4 : 1 })] }))
     await c.unread.refresh()
   } else {
-    c.api.getTopicSummary = async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 4,
+    c.api.getTopicSummary = async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 4, observed_seq: 4,
       topic: summary(topicId, 4, ++requests === 1 ? 0 : 3, requests === 1 ? 4 : 1) })
     c.topic(topicId, 4, 0, 4)
     await flush()
@@ -199,7 +199,7 @@ it('leaves a backward winning Topic baseline unresolved until a post-position su
   expect(c.unread.get('A').topics.T).toMatchObject({ position: 3, unreadCount: null })
   await flush(); expect(requests).toBe(1)
   c.feed([]); c.feed([]); await flush(); expect(requests).toBe(1)
-  fresh.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 4, topic: summary('T', 4, 3, 0) }))
+  fresh.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 4, observed_seq: 4, topic: summary('T', 4, 3, 0) }))
   await flush()
   expect(c.unread.get('A').topics.T.unreadCount).toBe(0)
   c.feed([]); await flush(); expect(requests).toBe(1)
@@ -216,7 +216,7 @@ it('filters available sync rows after merging a replacement Topic baseline', asy
   expect([...c.records.keys()]).toEqual([2, 3])
   // Even available rows cannot make a baseline below the persisted position authoritative.
   expect(c.unread.get('A').topics.T.unreadCount).toBeNull()
-  fresh.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 4, topic: summary('T', 4, 3, 0) })); await flush()
+  fresh.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 4, observed_seq: 4, topic: summary('T', 4, 3, 0) })); await flush()
   expect(c.unread.get('A').topics.T.unreadCount).toBe(0)
   expect(c.records.size).toBe(0)
   c.close()
@@ -231,7 +231,7 @@ it('backs off a stale Topic recovery response after rejecting old sync rows', as
   let requests = 0
   c.api.getTopicSummary = async () => {
     requests++
-    return ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 4, topic: summary('T', 4, requests === 1 ? 0 : 3, requests === 1 ? 2 : 0) })
+    return ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 4, observed_seq: 4, topic: summary('T', 4, requests === 1 ? 0 : 3, requests === 1 ? 2 : 0) })
   }
   c.topic('T', 4, 0, 2); await flush()
   expect(c.unread.get('A').topics.T.unreadCount).toBeNull()
@@ -253,12 +253,12 @@ it.each(['failure', 'unresolved success'] as const)('coalesces pending recovery 
   const pending = held<TopicSummaryResponse>()
   let requests = 0
   c.api.getTopicSummary = () => ++requests === 1 ? pending.promise : Promise.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515',
-    as_of_seq: 4, topic: summary('T', 4, 3, 0) }))
+    as_of_seq: 4, observed_seq: 4, topic: summary('T', 4, 3, 0) }))
   c.topic('T', 4, 0, 2); await flush()
   for (let i = 0; i < 3; i++) c.topic('T', 4, 0, 2)
   await flush(); expect(requests).toBe(1)
   pending.resolve(result === 'failure' ? { ok: false, kind: 'network', retryAfterMs: 3000 }
-    : ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 4, topic: summary('T', 4, 0, 2) }))
+    : ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 4, observed_seq: 4, topic: summary('T', 4, 0, 2) }))
   await flush()
   expect(requests).toBe(1)
   expect(c.unread.get('A').topics.T).toMatchObject({ position: 3, unreadCount: null, error: true })
@@ -281,9 +281,9 @@ it('keeps recovery active when leaving a visit fences an in-flight summary', asy
   c.api.getTopicSummary = () => (++requests === 1 ? old.promise : fresh.promise)
   c.topic('T', 4, 0, 2); await flush()
   c.unread.leave(id); await flush(); expect(requests).toBe(2)
-  old.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 4, topic: summary('T', 4, 0, 2) })); await flush()
+  old.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 4, observed_seq: 4, topic: summary('T', 4, 0, 2) })); await flush()
   expect(c.unread.get('A').topics.T.unreadCount).toBeNull()
-  fresh.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 4, topic: summary('T', 4, 3, 0) })); await flush()
+  fresh.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 4, observed_seq: 4, topic: summary('T', 4, 3, 0) })); await flush()
   expect(c.unread.get('A').topics.T.unreadCount).toBe(0)
   expect(requests).toBe(2)
   c.close()
@@ -353,7 +353,7 @@ it.each([1, 73, 272])('matches an unpruned controller after every seeded event (
         // Recovery depends on persisted positions, so both retention modes stay unresolved.
         clients.forEach(c => expect(c.unread.get('A').topics.T.unreadCount).toBeNull())
         await run(async (_c, i) => {
-          recoveries[i].resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: seq, topic: summary('T', seq, seq, 0) })); await flush()
+          recoveries[i].resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: seq, observed_seq: seq, topic: summary('T', seq, seq, 0) })); await flush()
         })
         await run(c => c.topic('T', seq - 1, 0, beforeRead))
         await run(c => c.topic('T', seq, seq, 0))

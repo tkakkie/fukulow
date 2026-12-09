@@ -1,0 +1,1772 @@
+diff --git a/server/src/auth.rs b/server/src/auth.rs
+index c2717b7e39f60c92946e47bf71d63ad8de91c27e..072c2134341b10301f54db8212225022d300d615 100644
+--- a/server/src/auth.rs
++++ b/server/src/auth.rs
+@@ -777,32 +777,35 @@ impl FromRequestParts<AppState> for Auth {
+             .ok_or_else(ApiError::bad_request)?
+             .parse()
+             .map_err(|_| ApiError::bad_request())?;
+-        let row = crate::database::organization_read_only(
+-            &state.pool,
+-            organization,
+-            async |tx: &mut sqlx::PgConnection| {
+-                sqlx::query_as::<
+-                    _,
+-                    (
+-                        Uuid,
+-                        Option<Uuid>,
+-                        Option<String>,
+-                        Option<Role>,
+-                        Option<String>,
+-                        Option<i64>,
+-                    ),
+-                >(
+-                    "SELECT s.account_id, u.id, u.name, u.role, o.name, u.membership_revision \
++        let row = crate::move_diagnostic::channel_checkout(
++            "channel_list_auth_hold",
++            crate::database::organization_read_only(
++                &state.pool,
++                organization,
++                async |tx: &mut sqlx::PgConnection| {
++                    sqlx::query_as::<
++                        _,
++                        (
++                            Uuid,
++                            Option<Uuid>,
++                            Option<String>,
++                            Option<Role>,
++                            Option<String>,
++                            Option<i64>,
++                        ),
++                    >(
++                        "SELECT s.account_id, u.id, u.name, u.role, o.name, u.membership_revision \
+              FROM account_sessions s LEFT JOIN users u ON u.account_id = s.account_id \
+              AND u.organization_id = $2 AND u.deactivated_at IS NULL \
+              LEFT JOIN organizations o ON o.organization_id = u.organization_id \
+              WHERE s.token_hash = $1 AND s.expires_at > now()",
+-                )
+-                .bind(&token_hash)
+-                .bind(organization)
+-                .fetch_optional(tx)
+-                .await
+-            },
++                    )
++                    .bind(&token_hash)
++                    .bind(organization)
++                    .fetch_optional(tx)
++                    .await
++                },
++            ),
+         )
+         .await?
+         .ok_or_else(ApiError::unauthorized)?;
+diff --git a/server/src/channels/dms/discovery.rs b/server/src/channels/dms/discovery.rs
+index e957e2c9b09a9e5707741299d13b158a93d7e449..45695d4a308df1758e14c8b8ada525fb88717714 100644
+--- a/server/src/channels/dms/discovery.rs
++++ b/server/src/channels/dms/discovery.rs
+@@ -17,12 +17,12 @@ pub(crate) async fn bump(
+     let lifetimes = grants.iter().map(|g| g.2).collect::<Vec<_>>();
+     // ORDER BY preserves the Member counter lock order in one batched statement.
+     // Acquire every counter before any discovery row, as on the single-row path.
+-    let mut positions: Vec<(i64, Uuid)> = sqlx::query_as("INSERT INTO dm_discovery_counters(organization_id,member_id,membership_revision,position) SELECT $1,m,r,1 FROM unnest($2::uuid[],$3::bigint[]) v(m,r) ORDER BY m ON CONFLICT(organization_id,member_id,membership_revision) DO UPDATE SET position=dm_discovery_counters.position+1 RETURNING position,member_id")
+-        .bind(org).bind(&members).bind(&revisions).fetch_all(&mut *connection).await?;
++    let mut positions: Vec<(i64, Uuid)> = crate::move_diagnostic::send_timed("send_dm_discovery_counters_sql", sqlx::query_as("INSERT INTO dm_discovery_counters(organization_id,member_id,membership_revision,position) SELECT $1,m,r,1 FROM unnest($2::uuid[],$3::bigint[]) v(m,r) ORDER BY m ON CONFLICT(organization_id,member_id,membership_revision) DO UPDATE SET position=dm_discovery_counters.position+1 RETURNING position,member_id")
++        .bind(org).bind(&members).bind(&revisions).fetch_all(&mut *connection)).await?;
+     positions.sort_by_key(|p| p.1);
+     let positions = positions.into_iter().map(|p| p.0).collect::<Vec<_>>();
+-    sqlx::query("INSERT INTO dm_discovery(organization_id,member_id,membership_revision,channel_id,grant_id,birth_position,latest_position) SELECT $1,m,r,$2,g,p,p FROM unnest($3::uuid[],$4::bigint[],$5::uuid[],$6::bigint[]) v(m,r,g,p) ORDER BY m ON CONFLICT(organization_id,member_id,membership_revision,channel_id) DO UPDATE SET latest_position=EXCLUDED.latest_position,grant_id=EXCLUDED.grant_id")
+-        .bind(org).bind(channel).bind(&members).bind(&revisions).bind(&lifetimes).bind(&positions).execute(&mut *connection).await?;
++    crate::move_diagnostic::send_timed("send_dm_discovery_sql", sqlx::query("INSERT INTO dm_discovery(organization_id,member_id,membership_revision,channel_id,grant_id,birth_position,latest_position) SELECT $1,m,r,$2,g,p,p FROM unnest($3::uuid[],$4::bigint[],$5::uuid[],$6::bigint[]) v(m,r,g,p) ORDER BY m ON CONFLICT(organization_id,member_id,membership_revision,channel_id) DO UPDATE SET latest_position=EXCLUDED.latest_position,grant_id=EXCLUDED.grant_id")
++        .bind(org).bind(channel).bind(&members).bind(&revisions).bind(&lifetimes).bind(&positions).execute(&mut *connection)).await?;
+     Ok(())
+ }
+ 
+diff --git a/server/src/channels/dms/send_access.rs b/server/src/channels/dms/send_access.rs
+index 1fda98c0ff8254713ccad63c66fc6a7396edc0d5..6c4cb50b9acec35788c6bf347097b020fdb5edf3 100644
+--- a/server/src/channels/dms/send_access.rs
++++ b/server/src/channels/dms/send_access.rs
+@@ -36,7 +36,10 @@ pub(crate) async fn send_locks(
+     channel: Uuid,
+     targets: &[Uuid],
+ ) -> Result<Option<(Vec<(Uuid, i64, Uuid)>, Vec<Uuid>)>, SendError> {
+-    let Some((a, b)) = pair(connection, org, channel).await? else {
++    let Some((a, b)) =
++        crate::move_diagnostic::send_timed("send_dm_pair_sql", pair(connection, org, channel))
++            .await?
++    else {
+         return Ok(None);
+     };
+     if ![a, b].contains(&sender.0) {
+@@ -46,31 +49,37 @@ pub(crate) async fn send_locks(
+     ids.extend([a, b]);
+     ids.sort_unstable();
+     ids.dedup();
+-    let members = auth::members::participants(connection, org, &ids, true).await?;
++    let members = crate::move_diagnostic::send_timed(
++        "send_dm_members_sql",
++        auth::members::participants(connection, org, &ids, true),
++    )
++    .await?;
+     let actor = members
+         .iter()
+         .find(|m| m.id == sender.0 && m.active && m.membership_revision == sender.1)
+         .ok_or_else(ApiError::organization_unavailable)?;
+-    let grants:Vec<(Uuid,i64,Uuid)>=sqlx::query_as("SELECT member_id,membership_revision,grant_id FROM channel_members WHERE organization_id=$1 AND channel_id=$2 ORDER BY member_id FOR SHARE")
+-        .bind(org).bind(channel).fetch_all(&mut *connection).await?;
++    let grants:Vec<(Uuid,i64,Uuid)>=crate::move_diagnostic::send_timed("send_dm_grants_sql", sqlx::query_as("SELECT member_id,membership_revision,grant_id FROM channel_members WHERE organization_id=$1 AND channel_id=$2 ORDER BY member_id FOR SHARE")
++        .bind(org).bind(channel).fetch_all(&mut *connection)).await?;
+     if !grants
+         .iter()
+         .any(|g| g.0 == actor.id && g.1 == actor.membership_revision)
+     {
+         return Err(ApiError::channel_not_found().into());
+     }
+-    let accepted = members
+-        .into_iter()
+-        .filter(|m| {
+-            m.active
+-                && [a, b].contains(&m.id)
+-                && targets.contains(&m.id)
+-                && grants
+-                    .iter()
+-                    .any(|g| g.0 == m.id && g.1 == m.membership_revision)
+-        })
+-        .map(|m| m.id)
+-        .collect();
++    let accepted = crate::move_diagnostic::send_sync("send_dm_accept_mentions", || {
++        members
++            .into_iter()
++            .filter(|m| {
++                m.active
++                    && [a, b].contains(&m.id)
++                    && targets.contains(&m.id)
++                    && grants
++                        .iter()
++                        .any(|g| g.0 == m.id && g.1 == m.membership_revision)
++            })
++            .map(|m| m.id)
++            .collect()
++    });
+     Ok(Some((grants, accepted)))
+ }
+ 
+@@ -86,7 +95,11 @@ pub(crate) async fn eligible_peer(
+         .map(|g| g.0)
+         .filter(|id| *id != sender)
+         .collect::<Vec<_>>();
+-    let peers = auth::members::participants(connection, org, &ids, false).await?;
++    let peers = crate::move_diagnostic::send_timed(
++        "send_dm_peer_sql",
++        auth::members::participants(connection, org, &ids, false),
++    )
++    .await?;
+     let peer = peers
+         .first()
+         .filter(|p| p.active)
+diff --git a/server/src/channels/write_access.rs b/server/src/channels/write_access.rs
+index 959d093d217db24b3fc74f0d855b8ef0dcff190a..1367d0b922d3ba919e368033c5b27af15e4628d2 100644
+--- a/server/src/channels/write_access.rs
++++ b/server/src/channels/write_access.rs
+@@ -174,18 +174,22 @@ pub(crate) async fn authorize_send_targets(
+     channel: Uuid,
+     targets: &[Uuid],
+ ) -> Result<SendTargetAccess, sqlx::Error> {
+-    let channel_state: Option<(bool, bool)> = sqlx::query_as(
++    let channel_state: Option<(bool, bool)> = crate::move_diagnostic::send_timed("send_access_channel_sql", sqlx::query_as(
+         "SELECT visibility='public', archived_at IS NOT NULL FROM channels WHERE organization_id=$1 AND id=$2 AND kind='channel' FOR SHARE",
+     )
+     .bind(organization)
+     .bind(channel)
+-    .fetch_optional(&mut *connection)
++    .fetch_optional(&mut *connection))
+     .await?;
+     let mut ids = targets.to_vec();
+     ids.push(sender.0);
+     ids.sort_unstable();
+     ids.dedup();
+-    let members = auth::members::lock_send_members(connection, organization, &ids).await?;
++    let members = crate::move_diagnostic::send_timed(
++        "send_access_members_sql",
++        auth::members::lock_send_members(connection, organization, &ids),
++    )
++    .await?;
+     if !members
+         .iter()
+         .any(|&(id, revision, _)| (id, revision) == sender)
+@@ -203,9 +207,9 @@ pub(crate) async fn authorize_send_targets(
+             accepted_targets: Vec::new(),
+         });
+     };
+-    let grants: Vec<(Uuid, i64)> = sqlx::query_as(
++    let grants: Vec<(Uuid, i64)> = crate::move_diagnostic::send_timed("send_access_grants_sql", sqlx::query_as(
+         "SELECT member_id,membership_revision FROM channel_members WHERE organization_id=$1 AND channel_id=$2 AND member_id=ANY($3) ORDER BY member_id FOR SHARE",
+-    ).bind(organization).bind(channel).bind(&ids).fetch_all(connection).await?;
++    ).bind(organization).bind(channel).bind(&ids).fetch_all(connection)).await?;
+     let mut accepted_targets = Vec::new();
+     let mut sender_visible = false;
+     for (id, revision, role) in members {
+diff --git a/server/src/database/context.rs b/server/src/database/context.rs
+index 096dbae9c3ecfa1d5f1f0d7c3f0b8378718fe196..f88c793cc4562d9eeb4bbf7df161858f94608389 100644
+--- a/server/src/database/context.rs
++++ b/server/src/database/context.rs
+@@ -191,7 +191,13 @@ where
+         confirm_rollback,
+         async |connection: &mut PgConnection| {
+             match context {
+-                Context::Organization(id) => set_organization(connection, id).await?,
++                Context::Organization(id) => {
++                    crate::move_diagnostic::send_timed(
++                        "send_receipt_set_organization_sql",
++                        set_organization(connection, id),
++                    )
++                    .await?
++                }
+                 Context::Account(id) => {
+                     sqlx::query("SELECT set_config('fukulow.account_id', $1, true)")
+                         .bind(id.to_string())
+diff --git a/server/src/database/stats.rs b/server/src/database/stats.rs
+index e2754a75392283777ed77e465a7833d9e6093531..d92397441ddd5856716bc8603f278023c19eba82 100644
+--- a/server/src/database/stats.rs
++++ b/server/src/database/stats.rs
+@@ -45,13 +45,17 @@ pub(crate) async fn acquire(pool: &PgPool) -> Result<Checkout, sqlx::Error> {
+ async fn acquire_with(stats: StatsHandle, pool: &PgPool) -> Result<Checkout, sqlx::Error> {
+     let mut in_flight = stats.enter();
+     let mut wait = stats.wait();
+-    let result = pool.acquire().await;
++    let result = crate::move_diagnostic::timed("pool_acquire", async {
++        let connection = pool.acquire().await?;
++        Ok((connection, crate::move_diagnostic::checkout_timer()))
++    })
++    .await;
+     wait.complete(result.as_ref().err());
+-    let connection = result?;
++    let (connection, hold) = result?;
+     drop(wait);
+     let armed = in_flight.convert();
+     drop(in_flight);
+-    Ok(Checkout::new(stats, armed, connection))
++    Ok(Checkout::new(stats, armed, connection, hold))
+ }
+ 
+ struct Histogram(Box<[AtomicU64]>);
+diff --git a/server/src/database/stats/checkout.rs b/server/src/database/stats/checkout.rs
+index c8097d70c74577ed969c7c6d78ae608e91a27084..de6ad143f413699a05b1c9588240199f21b5bbb7 100644
+--- a/server/src/database/stats/checkout.rs
++++ b/server/src/database/stats/checkout.rs
+@@ -27,6 +27,8 @@ pub(crate) struct Checkout {
+     // End application ownership before SQLx can start returning the slot.
+     lease: Lease,
+     connection: PoolConnection<Postgres>,
++    // Record after the owner has handed the connection back to SQLx.
++    hold: Option<crate::move_diagnostic::Timer>,
+ }
+ 
+ impl Checkout {
+@@ -34,16 +36,20 @@ impl Checkout {
+         stats: StatsHandle,
+         armed: bool,
+         connection: PoolConnection<Postgres>,
++        hold: Option<crate::move_diagnostic::Timer>,
+     ) -> Self {
+         Self {
+             lease: Lease { stats, armed },
+             connection,
++            hold,
+         }
+     }
+ 
+     pub(crate) fn detach(self) -> PgConnection {
+         drop(self.lease);
+-        self.connection.detach()
++        let connection = self.connection.detach();
++        drop(self.hold);
++        connection
+     }
+ 
+     pub(crate) fn close_on_drop(&mut self) {
+@@ -53,7 +59,9 @@ impl Checkout {
+     pub(in crate::database) fn return_to_pool(self) -> impl Future<Output = ()> + Send + 'static {
+         drop(self.lease);
+         let mut connection = self.connection;
+-        connection.return_to_pool()
++        let returning = connection.return_to_pool();
++        drop(self.hold);
++        returning
+     }
+ }
+ 
+diff --git a/server/src/database/transaction.rs b/server/src/database/transaction.rs
+index b11e791757b614c0161d8765514b04013d312d45..1817fbe8ebea6b3bf61776f068173b6a344235cf 100644
+--- a/server/src/database/transaction.rs
++++ b/server/src/database/transaction.rs
+@@ -62,12 +62,20 @@ where
+     E: From<sqlx::Error>,
+ {
+     let mut guard = TransactionConnection::new(discard);
+-    let connection = guard
+-        .connection
+-        .insert(crate::database::acquire(pool).await?);
++    let connection = guard.connection.insert(
++        crate::move_diagnostic::send_timed(
++            "send_receipt_pool_acquire",
++            crate::database::acquire(pool),
++        )
++        .await?,
++    );
+     // SQLx 0.8.6 records transaction depth only after BEGIN's response, so its
+     // rollback-on-drop cannot recover a BEGIN cancelled before that response.
+-    sqlx::Executor::execute(&mut **connection, access.begin_statement()).await?;
++    crate::move_diagnostic::send_timed(
++        "send_receipt_begin_sql",
++        sqlx::Executor::execute(&mut **connection, access.begin_statement()),
++    )
++    .await?;
+     let result = body(connection).await;
+     // Read-only modes always roll back; writes commit only a successful body.
+     let end = if matches!(access, Access::ReadWrite) && result.is_ok() {
+@@ -75,7 +83,11 @@ where
+     } else {
+         "ROLLBACK"
+     };
+-    let finished = sqlx::Executor::execute(&mut **connection, end).await;
++    let finished = crate::move_diagnostic::send_timed(
++        "send_receipt_end_sql",
++        sqlx::Executor::execute(&mut **connection, end),
++    )
++    .await;
+     guard.finished = finished.is_ok();
+     // Preserve body errors unless the caller requires a confirmed rollback for
+     // that error. The armed guard discards the connection on cleanup failure.
+diff --git a/server/src/lib.rs b/server/src/lib.rs
+index aee5651af259ca86fabda4b5fbcae26bbfa24802..83b6db884001c9dd75181daad4ce2f44b6199eff 100644
+--- a/server/src/lib.rs
++++ b/server/src/lib.rs
+@@ -4,6 +4,7 @@ pub mod channels;
+ pub mod database;
+ mod health;
+ pub mod messages;
++mod move_diagnostic;
+ pub mod observability;
+ pub mod openapi;
+ pub mod realtime;
+@@ -317,6 +318,7 @@ pub(crate) async fn reject_new_requests(
+     next: Next,
+ ) -> axum::response::Response {
+     if shutdown.is_stopped() {
++        crate::move_diagnostic::rejection("shutdown");
+         #[cfg(test)]
+         messages::admission_probe::refused("shutting_down");
+         return (
+diff --git a/server/src/messages/admission.rs b/server/src/messages/admission.rs
+index 543d1803f495b31ef33203942ca71adf423398dd..1ddedf33191922ee6aefbb9a1df48981390fca18 100644
+--- a/server/src/messages/admission.rs
++++ b/server/src/messages/admission.rs
+@@ -196,6 +196,10 @@ impl Admission {
+             None
+         };
+         if let Some(scope) = scope {
++            crate::move_diagnostic::rejection(match scope {
++                Rejection::SendGlobalQueue => "global_queue_full",
++                _ => "channel_queue_full",
++            });
+             admission(scope);
+             return Err(super::MessageError::AdmissionRejected);
+         }
+@@ -283,12 +287,15 @@ impl Permit {
+         } else {
+             Rejection::WatermarkChannel
+         };
+-        let acquired = acquire(
+-            self.channel_slots(send)?,
+-            deadline,
+-            rejection,
+-            caller,
+-            Scope::Channel,
++        let acquired = crate::move_diagnostic::timed(
++            "channel_admission_wait",
++            acquire(
++                self.channel_slots(send)?,
++                deadline,
++                rejection,
++                caller,
++                Scope::Channel,
++            ),
+         )
+         .await;
+         #[cfg(test)]
+@@ -317,7 +324,11 @@ impl Permit {
+         } else {
+             Rejection::WatermarkGlobal
+         };
+-        let acquired = acquire(global, deadline, rejection, caller, Scope::Global).await;
++        let acquired = crate::move_diagnostic::timed(
++            "global_admission_wait",
++            acquire(global, deadline, rejection, caller, Scope::Global),
++        )
++        .await;
+         #[cfg(test)]
+         if !send && acquired.is_err() {
+             probe::refused("global_rejection");
+@@ -347,7 +358,21 @@ async fn acquire(
+     }
+     match result {
+         Ok(Ok(permit)) => Ok(permit),
+-        _ => {
++        failure => {
++            let reason = match (rejection, failure.is_err()) {
++                (Rejection::SendChannel, true) => Some("channel_admission_timeout"),
++                (Rejection::SendGlobal, true) => Some("global_admission_timeout"),
++                (Rejection::SendChannel, false) => Some("channel_admission_closed"),
++                (Rejection::SendGlobal, false) => Some("global_admission_closed"),
++                (Rejection::WatermarkChannel, true) => Some("watermark_channel_timeout"),
++                (Rejection::WatermarkGlobal, true) => Some("watermark_global_timeout"),
++                (Rejection::WatermarkChannel, false) => Some("watermark_channel_closed"),
++                (Rejection::WatermarkGlobal, false) => Some("watermark_global_closed"),
++                _ => None,
++            };
++            if let Some(reason) = reason {
++                crate::move_diagnostic::rejection(reason);
++            }
+             admission(rejection);
+             Err(InternalError::Saturated)
+         }
+diff --git a/server/src/messages/commit.rs b/server/src/messages/commit.rs
+index 0587434842636b44de07750519f178308fa7f37a..9fd6f5f533a26a7aa8e99752546e85426a13f8b7 100644
+--- a/server/src/messages/commit.rs
++++ b/server/src/messages/commit.rs
+@@ -30,7 +30,9 @@ impl Transaction {
+         sql: &str,
+         organization: Option<Uuid>,
+     ) -> Result<Self, InternalError> {
+-        let connection = crate::database::acquire(pool).await?;
++        let connection =
++            crate::move_diagnostic::timed("write_pool_acquire", crate::database::acquire(pool))
++                .await?;
+         Self::begin_on(connection, permit, sql, organization).await
+     }
+ 
+@@ -44,22 +46,36 @@ impl Transaction {
+             connection: Some(connection),
+             _permit: permit,
+         };
+-        tx.connection_mut()?.execute(sql).await?;
++        crate::move_diagnostic::send_timed("send_begin_sql", tx.connection_mut()?.execute(sql))
++            .await?;
+         if let Some(organization) = organization {
+-            crate::database::set_organization(tx.connection_mut()?, organization).await?;
++            crate::move_diagnostic::send_timed(
++                "send_set_organization_sql",
++                crate::database::set_organization(tx.connection_mut()?, organization),
++            )
++            .await?;
+         }
+         Ok(tx)
+     }
+ 
+     pub(crate) async fn commit(mut self) -> Result<(), InternalError> {
+-        self.connection_mut()?.execute("COMMIT").await?;
+-        drop(self.connection.take());
++        crate::move_diagnostic::timed("commit_sql", self.connection_mut()?.execute("COMMIT"))
++            .await?;
++        crate::move_diagnostic::send_sync("send_commit_connection_return", || {
++            drop(self.connection.take())
++        });
+         Ok(())
+     }
+ 
+     pub(crate) async fn rollback(mut self) -> Result<(), InternalError> {
+-        self.connection_mut()?.execute("ROLLBACK").await?;
+-        drop(self.connection.take());
++        crate::move_diagnostic::send_timed(
++            "send_rollback_sql",
++            self.connection_mut()?.execute("ROLLBACK"),
++        )
++        .await?;
++        crate::move_diagnostic::send_sync("send_rollback_connection_return", || {
++            drop(self.connection.take())
++        });
+         Ok(())
+     }
+ }
+@@ -100,11 +116,14 @@ pub(super) async fn lock(
+     } else {
+         sql.to_owned()
+     };
+-    sqlx::query(&sql)
+-        .bind(organization)
+-        .bind(channel)
+-        .execute(&mut *tx)
+-        .await?;
++    crate::move_diagnostic::timed(
++        "channel_advisory_sql",
++        sqlx::query(&sql)
++            .bind(organization)
++            .bind(channel)
++            .execute(&mut *tx),
++    )
++    .await?;
+     Ok(())
+ }
+ 
+diff --git a/server/src/messages/delivery/notification.rs b/server/src/messages/delivery/notification.rs
+index 1c8b6aaa2f6a0f6e49ce088fbdbf0319410a2f4a..84edf3a1c88026b7e37b83c3e5c9f10a18012066 100644
+--- a/server/src/messages/delivery/notification.rs
++++ b/server/src/messages/delivery/notification.rs
+@@ -161,7 +161,9 @@ impl Delivery {
+         seq: i64,
+     ) -> Result<Notification, MessageError> {
+         // Arm before COMMIT so an uncertain outcome or cancellation signals replay.
+-        let mut notification = self.notification(organization, channel, seq);
++        let mut notification = crate::move_diagnostic::send_sync("send_notification_arm", || {
++            self.notification(organization, channel, seq)
++        });
+         if let Err(error) = commit::finish(tx, key).await {
+             if commit::definitely_rolled_back(&error) {
+                 notification.complete();
+diff --git a/server/src/messages/history.rs b/server/src/messages/history.rs
+index e8fc26350cb7340949a51b6d5a259403faada4e3..aad7db8a750d1a84724f3de82d141fce2ad4fd29 100644
+--- a/server/src/messages/history.rs
++++ b/server/src/messages/history.rs
+@@ -22,19 +22,31 @@ pub(super) async fn prepare_snapshot<T>(
+ ) -> Result<impl Future<Output = Result<T, MessageError>>, MessageError> {
+     let organization = auth.identity.organization.organization_id;
+     let member = (auth.identity.member.id, auth.membership_revision);
+-    require_visible_scoped(&state.pool, organization, member, channel).await?;
++    crate::move_diagnostic::timed(
++        "topic_visible_scoped",
++        require_visible_scoped(&state.pool, organization, member, channel),
++    )
++    .await?;
+ 
+     Ok(async move {
+-        watermark::read(state, organization, channel).await?;
+-        crate::database::organization_read_only(
+-            &state.pool,
+-            organization,
+-            async |tx: &mut PgConnection| {
+-                require_visible(&mut *tx, organization, member, channel).await?;
+-                before_page(tx).await?;
+-                let (generation, w) = page(tx, organization, channel, requested, fixed_w).await?;
+-                body(tx, generation, w).await
+-            },
++        crate::move_diagnostic::timed(
++            "topic_barrier",
++            watermark::read(state, organization, channel),
++        )
++        .await?;
++        crate::move_diagnostic::timed(
++            "topic_page_tx",
++            crate::database::organization_read_only(
++                &state.pool,
++                organization,
++                async |tx: &mut PgConnection| {
++                    require_visible(&mut *tx, organization, member, channel).await?;
++                    before_page(tx).await?;
++                    let (generation, w) =
++                        page(tx, organization, channel, requested, fixed_w).await?;
++                    body(tx, generation, w).await
++                },
++            ),
+         )
+         .await
+     })
+diff --git a/server/src/messages/limiter.rs b/server/src/messages/limiter.rs
+index 5821bebf909fe123baaab1aa649be34725df17b6..34f75fff4efa150ae791b32117a1318c1da68dc9 100644
+--- a/server/src/messages/limiter.rs
++++ b/server/src/messages/limiter.rs
+@@ -217,6 +217,7 @@ impl SendLimiter {
+         let marker = match inner.pending.get(&key) {
+             Some(Pending::InFlight(sender, leader)) => {
+                 if sender.receiver_count() >= MAX_WAITERS {
++                    crate::move_diagnostic::rejection("limiter_duplicate_waiters_cap");
+                     return Err(Refusal::Saturated);
+                 }
+                 return Ok(Begin::Wait(sender.subscribe(), *leader == intent));
+@@ -231,6 +232,7 @@ impl SendLimiter {
+                 |_, pending| !matches!(pending, Pending::Unknown(until, _) if *until <= now),
+             );
+             if inner.pending.len() >= MAX_PENDING {
++                crate::move_diagnostic::rejection("limiter_pending_cap");
+                 return Err(Refusal::Saturated);
+             }
+         }
+@@ -261,6 +263,7 @@ impl SendLimiter {
+             // Only a full bucket equals a fresh one, so only those are reclaimed.
+             inner.buckets.retain(|_, bucket| !bucket.full(now, limit));
+             if inner.buckets.len() >= MAX_BUCKETS {
++                crate::move_diagnostic::rejection("limiter_member_buckets_cap");
+                 return Err(Refusal::Saturated);
+             }
+         }
+diff --git a/server/src/messages/log.rs b/server/src/messages/log.rs
+index f67fce79e13666c03f48b7994372a63cd77aa8f8..4395241e3bb9a6937b5d8fa643ef7b5eba7bd4c0 100644
+--- a/server/src/messages/log.rs
++++ b/server/src/messages/log.rs
+@@ -76,11 +76,13 @@ pub(super) async fn allocate(
+     organization: Uuid,
+     channel: Uuid,
+ ) -> Result<i64, sqlx::Error> {
++    crate::move_diagnostic::send_timed("send_sequence_sql", async {
+     sqlx::query_scalar(
+         "INSERT INTO channel_message_sequences (organization_id, channel_id, seq) VALUES ($1, $2, 1) \
+          ON CONFLICT (organization_id, channel_id) DO UPDATE SET seq = channel_message_sequences.seq + 1 \
+          RETURNING seq",
+     ).bind(organization).bind(channel).fetch_one(tx).await
++    }).await
+ }
+ 
+ // The exclusive Channel barrier makes this candidate stable until the Move
+diff --git a/server/src/messages/mentions.rs b/server/src/messages/mentions.rs
+index e47c486feee7274b264e497e79677adb336dceb6..b5406a80f278a7f6649a2940fc61b4d3ae16cf23 100644
+--- a/server/src/messages/mentions.rs
++++ b/server/src/messages/mentions.rs
+@@ -58,19 +58,26 @@ pub(super) async fn store(
+     message: &mut Message,
+     targets: &[Uuid],
+ ) -> Result<(), sqlx::Error> {
+-    sqlx::query("INSERT INTO message_mentions (organization_id,channel_id,message_id,member_id) SELECT $1,$2,$3,unnest($4::uuid[])")
++    crate::move_diagnostic::send_timed("send_mention_insert_sql", sqlx::query("INSERT INTO message_mentions (organization_id,channel_id,message_id,member_id) SELECT $1,$2,$3,unnest($4::uuid[])")
+         .bind(organization).bind(message.channel_id).bind(message.id).bind(targets)
+-        .execute(&mut *tx).await?;
+-    let identities = crate::auth::members::display_identities(tx, organization, targets).await?;
+-    message.mentions = Some(
+-        identities
+-            .into_iter()
+-            .map(|identity| Mention {
+-                member_id: identity.id,
+-                name: identity.name,
+-            })
+-            .collect(),
+-    );
++        .execute(&mut *tx)).await?;
++    let identities = crate::move_diagnostic::send_timed(
++        "send_mention_identities_sql",
++        crate::auth::members::display_identities(tx, organization, targets),
++    )
++    .await?;
++    message.mentions = Some(crate::move_diagnostic::send_sync(
++        "send_mention_hydrate",
++        || {
++            identities
++                .into_iter()
++                .map(|identity| Mention {
++                    member_id: identity.id,
++                    name: identity.name,
++                })
++                .collect()
++        },
++    ));
+     Ok(())
+ }
+ 
+diff --git a/server/src/messages/move_topic.rs b/server/src/messages/move_topic.rs
+index e4aa40f249b578f72b25962345dc73325196bd00..5187b5192825120d9344c4a309128618d2a86cc9 100644
+--- a/server/src/messages/move_topic.rs
++++ b/server/src/messages/move_topic.rs
+@@ -283,12 +283,15 @@ async fn persist(
+ async fn prepare(tx: &mut PgConnection, request: &Move) -> Result<Prepared, MessageError> {
+     let org = request.organization;
+     let channel = request.channel;
+-    let (actor, resource, archived) = match channels::lock_channel_access(
+-        tx,
+-        org,
+-        request.member,
+-        channel,
+-        channels::ChannelLock::Share,
++    let (actor, resource, archived) = match crate::move_diagnostic::timed(
++        "move_access_sql",
++        channels::lock_channel_access(
++            tx,
++            org,
++            request.member,
++            channel,
++            channels::ChannelLock::Share,
++        ),
+     )
+     .await?
+     {
+@@ -305,7 +308,9 @@ async fn prepare(tx: &mut PgConnection, request: &Move) -> Result<Prepared, Mess
+     commit::lock(tx, org, channel, false).await?;
+     let generation =
+         history::validate(tx, org, channel, request.input.history_generation, None).await?;
+-    let chain = chain(tx, request, actor, resource).await?;
++    let chain =
++        crate::move_diagnostic::timed("move_chain_lookup", chain(tx, request, actor, resource))
++            .await?;
+     let operation = request.operation();
+     match receipts::resolve(tx, org, &operation).await? {
+         receipts::Resolution::Committed(outcome) => {
+@@ -389,7 +394,11 @@ async fn prepare_new(
+         operation_id: operation.operation_id,
+     });
+     if let Some(event) = &event {
+-        apply_move(tx, org, operation.actor, &chain, event).await?;
++        crate::move_diagnostic::timed(
++            "move_apply",
++            apply_move(tx, org, operation.actor, &chain, event),
++        )
++        .await?;
+     }
+     Ok(Prepared::Write(
+         MoveChainResponse {
+diff --git a/server/src/messages/move_topic/handlers.rs b/server/src/messages/move_topic/handlers.rs
+index c0ed576e5620879d7b35028cc703ec32aee2c030..71f1c3c3fcd9427d4fc2a180121dee55b3257f61 100644
+--- a/server/src/messages/move_topic/handlers.rs
++++ b/server/src/messages/move_topic/handlers.rs
+@@ -51,16 +51,21 @@ pub async fn move_chain(
+         input,
+     };
+     require_visible_scoped(&state.pool, request.organization, request.member, channel).await?;
++    crate::move_diagnostic::before_admission();
+     let waiter = state
+         .message_delivery
+         .admission(&state.pool)
+         .reserve_send(request.organization, channel)?;
+     let work = state.message_delivery.work.enter();
+-    let outcome = tokio::spawn(async move {
++    let outcome = tokio::spawn(crate::move_diagnostic::inherit(async move {
+         let _work = work;
+         let permit = waiter.acquire().await?;
+-        admission::within_work_deadline(persist(&state, &request, permit)).await
+-    })
++        admission::within_work_deadline(crate::move_diagnostic::timed(
++            "admitted_work",
++            persist(&state, &request, permit),
++        ))
++        .await
++    }))
+     .await??;
+     Ok(no_store_json(outcome))
+ }
+diff --git a/server/src/messages/search/d3r.rs b/server/src/messages/search/d3r.rs
+index 126170bc0603cd68f798fc2faaa95b24c676316a..85c61c69eb4a3a351b11ba6d34cb43ba589ba02b 100644
+--- a/server/src/messages/search/d3r.rs
++++ b/server/src/messages/search/d3r.rs
+@@ -151,7 +151,7 @@ impl D3rEngine {
+         if terms.len() == 0 {
+             return Ok(());
+         }
+-        sqlx::query(
++        crate::move_diagnostic::send_timed("send_search_terms_sql", sqlx::query(
+             "INSERT INTO message_search_terms (organization_id, channel_id, term, created_at, message_id)
+              SELECT $1, $2, term, $3::text::timestamptz, $4
+              FROM unnest($5::text[]) AS terms(term)",
+@@ -161,7 +161,7 @@ impl D3rEngine {
+         .bind(&message.created_at)
+         .bind(message.id)
+         .bind(terms.collect::<Vec<_>>())
+-        .execute(tx.connection()?)
++        .execute(tx.connection()?))
+         .await?;
+         Ok(())
+     }
+@@ -198,7 +198,7 @@ impl D3rEngine {
+         organization: Uuid,
+         messages: &[Uuid],
+     ) -> Result<(), sqlx::Error> {
+-        sqlx::query(
++        crate::move_diagnostic::send_timed("send_search_terms_sql", sqlx::query(
+             "INSERT INTO message_search_terms (organization_id, channel_id, term, created_at, message_id)
+              SELECT m.organization_id, m.channel_id, term, m.created_at, m.id
+              FROM messages m CROSS JOIN LATERAL public.fukulow_search_terms(m.body) AS terms(term)
+@@ -206,7 +206,7 @@ impl D3rEngine {
+         )
+         .bind(organization)
+         .bind(messages)
+-        .execute(tx)
++        .execute(tx))
+         .await?;
+         Ok(())
+     }
+diff --git a/server/src/messages/send.rs b/server/src/messages/send.rs
+index 8e6bae435a0193cc692ccfe8422417b7a52f4a19..4b0048c93aa8c59f918affeb53d2dbfe972d0aa4 100644
+--- a/server/src/messages/send.rs
++++ b/server/src/messages/send.rs
+@@ -112,6 +112,7 @@ pub async fn send_message(
+     #[cfg(test)]
+     limiter::charged(input.client_message_id).await;
+     let admission = state.message_delivery.admission(&state.pool);
++    crate::move_diagnostic::before_admission();
+     let waiter = match admission.reserve_send(organization_id, channel_id) {
+         Ok(waiter) => waiter,
+         Err(refusal) => {
+@@ -122,7 +123,7 @@ pub async fn send_message(
+     };
+     // Finish persistence even if the HTTP caller disconnects; notification is detached.
+     let work = state.message_delivery.work.enter();
+-    let message = tokio::spawn(async move {
++    let message = tokio::spawn(crate::move_diagnostic::inherit(async move {
+         let _work = work;
+         lead.executing();
+         let result = persist(
+@@ -139,7 +140,7 @@ pub async fn send_message(
+         let unknown = failure.is_some_and(MessageError::send_outcome_unknown);
+         lead.settle(unknown, failure.map(MessageError::replay));
+         result
+-    })
++    }))
+     .await??;
+     Ok(created(message))
+ }
+diff --git a/server/src/messages/send/admitted.rs b/server/src/messages/send/admitted.rs
+index 50c6c3ce5843d2e9405382b986b76d9bdeee98bb..2489887b980182b174701d0e359d56217c34f1b8 100644
+--- a/server/src/messages/send/admitted.rs
++++ b/server/src/messages/send/admitted.rs
+@@ -55,7 +55,7 @@ pub(in crate::messages) async fn persist(
+         .await?;
+     tokio::time::timeout(
+         admission::WORK_TIMEOUT,
+-        persist_admitted(
++        crate::move_diagnostic::send_admitted(persist_admitted(
+             pool,
+             delivery,
+             organization_id,
+@@ -63,7 +63,7 @@ pub(in crate::messages) async fn persist(
+             channel_id,
+             prepared,
+             permit,
+-        ),
++        )),
+     )
+     .await
+     .map_err(|_| {
+@@ -87,22 +87,32 @@ async fn persist_admitted(
+         terms,
+         targets,
+     } = prepared;
+-    require_visible(tx.connection_mut()?, organization_id, sender, channel_id).await?;
+-    let history_generation = history::validate(
+-        tx.connection_mut()?,
+-        organization_id,
+-        channel_id,
+-        input.history_generation,
+-        None,
++    crate::move_diagnostic::send_timed(
++        "send_visibility_sql",
++        require_visible(tx.connection_mut()?, organization_id, sender, channel_id),
++    )
++    .await?;
++    let history_generation = crate::move_diagnostic::send_timed(
++        "send_history_sql",
++        history::validate(
++            tx.connection_mut()?,
++            organization_id,
++            channel_id,
++            input.history_generation,
++            None,
++        ),
+     )
+     .await?;
+     let member = sender;
+     let sender = sender.0;
+-    if existing(
+-        tx.connection_mut()?,
+-        organization_id,
+-        sender,
+-        input.client_message_id,
++    if crate::move_diagnostic::send_timed(
++        "send_existing_sql",
++        existing(
++            tx.connection_mut()?,
++            organization_id,
++            sender,
++            input.client_message_id,
++        ),
+     )
+     .await?
+     .is_some()
+@@ -132,24 +142,30 @@ async fn persist_admitted(
+             .await?;
+         accepted
+     } else {
+-        let access = channels::authorize_send_targets(
+-            tx.connection_mut()?,
+-            organization_id,
+-            member,
+-            channel_id,
+-            &targets,
++        let access = crate::move_diagnostic::send_timed(
++            "send_access_sql",
++            channels::authorize_send_targets(
++                tx.connection_mut()?,
++                organization_id,
++                member,
++                channel_id,
++                &targets,
++            ),
+         )
+         .await?;
+         check_visibility(access.sender_visible)?;
+         if access.archived {
+             // Another send can commit before our Channel lock is granted.
+             // Resolve its receipt in the locked state before refusing new work.
+-            let canonical = receipt(
+-                tx.connection_mut()?,
+-                organization_id,
+-                sender,
+-                channel_id,
+-                &input,
++            let canonical = crate::move_diagnostic::send_timed(
++                "send_archived_receipt_sql",
++                receipt(
++                    tx.connection_mut()?,
++                    organization_id,
++                    sender,
++                    channel_id,
++                    &input,
++                ),
+             )
+             .await?;
+             drop(terms);
+@@ -166,11 +182,14 @@ async fn persist_admitted(
+     crate::messages::tests::removal::pause(input.client_message_id).await;
+     // Read before waiting for the Channel barrier: an uncommitted parent is absent,
+     // never a foreign-key wait or an implicitly accepted optimistic client id.
+-    replies::parent_location(
+-        tx.connection_mut()?,
+-        organization_id,
+-        channel_id,
+-        input.reply_to,
++    crate::move_diagnostic::send_timed(
++        "send_reply_parent_before",
++        replies::parent_location(
++            tx.connection_mut()?,
++            organization_id,
++            channel_id,
++            input.reply_to,
++        ),
+     )
+     .await?;
+     #[cfg(test)]
+@@ -178,11 +197,14 @@ async fn persist_admitted(
+     // Bound every subsequent lock wait, including the counter and idempotency key.
+     commit::lock(tx.connection_mut()?, organization_id, channel_id, false).await?;
+     // A committed parent may have moved while this Reply waited for the writer.
+-    let parent = replies::parent_location(
+-        tx.connection_mut()?,
+-        organization_id,
+-        channel_id,
+-        input.reply_to,
++    let parent = crate::move_diagnostic::send_timed(
++        "send_reply_parent_after",
++        replies::parent_location(
++            tx.connection_mut()?,
++            organization_id,
++            channel_id,
++            input.reply_to,
++        ),
+     )
+     .await?;
+     let seq = log::allocate(tx.connection_mut()?, organization_id, channel_id).await?;
+@@ -208,21 +230,26 @@ async fn persist_admitted(
+             MESSAGE_COLUMNS.as_str(),
+         )
+     });
+-    let message = sqlx::query(INSERT_SQL.as_str())
+-        .bind(organization_id)
+-        .bind(Uuid::new_v4())
+-        .bind(channel_id)
+-        .bind(seq)
+-        .bind(sender)
+-        .bind(input.client_message_id)
+-        .bind(&input.body)
+-        .bind(topic_id)
+-        .bind(input.reply_to)
+-        .bind(reply_root_id)
+-        .bind(history_generation)
+-        .try_map(|row| message_from_row(&row))
+-        .fetch_optional(tx.connection_mut()?)
+-        .await?;
++    let message = crate::move_diagnostic::send_timed("send_message_insert_sql", async {
++        Ok::<_, MessageError>(
++            sqlx::query(INSERT_SQL.as_str())
++                .bind(organization_id)
++                .bind(Uuid::new_v4())
++                .bind(channel_id)
++                .bind(seq)
++                .bind(sender)
++                .bind(input.client_message_id)
++                .bind(&input.body)
++                .bind(topic_id)
++                .bind(input.reply_to)
++                .bind(reply_root_id)
++                .bind(history_generation)
++                .try_map(|row| message_from_row(&row))
++                .fetch_optional(tx.connection_mut()?)
++                .await?,
++        )
++    })
++    .await?;
+     if let Some(mut message) = message {
+         search::SearchEngine::index_send(&mut tx, organization_id, &message, &terms).await?;
+         drop(terms);
+@@ -233,7 +260,11 @@ async fn persist_admitted(
+             &accepted,
+         )
+         .await?;
+-        topics::record(tx.connection_mut()?, organization_id, topic_id, seq).await?;
++        crate::move_diagnostic::send_timed(
++            "send_topic_record",
++            topics::record(tx.connection_mut()?, organization_id, topic_id, seq),
++        )
++        .await?;
+         let notification = delivery
+             .commit_for_publication(
+                 tx,
+@@ -243,14 +274,18 @@ async fn persist_admitted(
+                 message.created_seq,
+             )
+             .await?;
+-        delivery.channel_access.activity.message(
+-            pool.clone(),
+-            organization_id,
+-            channel_id,
+-            sender,
+-            message.created_seq,
+-        );
+-        notification.spawn(pool.clone(), message.clone());
++        crate::move_diagnostic::send_sync("send_activity_schedule", || {
++            delivery.channel_access.activity.message(
++                pool.clone(),
++                organization_id,
++                channel_id,
++                sender,
++                message.created_seq,
++            )
++        });
++        crate::move_diagnostic::send_sync("send_notification_schedule", || {
++            notification.spawn(pool.clone(), message.clone())
++        });
+         return Ok(message);
+     }
+     drop(terms);
+diff --git a/server/src/messages/send/preparation.rs b/server/src/messages/send/preparation.rs
+index 1271ebc1b596a9b02a45cdff30f5fc0c41433504..88255dd678bd4765a006192c0949e6038aef2fd4 100644
+--- a/server/src/messages/send/preparation.rs
++++ b/server/src/messages/send/preparation.rs
+@@ -130,6 +130,7 @@ impl Preparation {
+                 _work: work.enter(),
+             },
+         );
++        let mention_timer = crate::move_diagnostic::send_preparation_timer();
+         let job = tokio::task::spawn_blocking(move || {
+             let (worker, retained) = scheduled;
+             let _worker = worker;
+@@ -138,7 +139,7 @@ impl Preparation {
+             tests::before_extract(input.client_message_id);
+             let normalized = normalize(&input.body, stopped)?;
+             let terms = Terms::new(normalized, stopped)?;
+-            let targets = mentions::extract(&input.body);
++            let targets = mention_timer.time(|| mentions::extract(&input.body));
+             #[cfg(test)]
+             {
+                 super::super::tests::search::terms_extracted(input.client_message_id);
+diff --git a/server/src/messages/send/receipt.rs b/server/src/messages/send/receipt.rs
+index 18a7b6f2ca17a7d05777cf2f8d48d27ff60bf07c..e432a1532997e875f2d3910ec7b2e91792991b08 100644
+--- a/server/src/messages/send/receipt.rs
++++ b/server/src/messages/send/receipt.rs
+@@ -25,30 +25,40 @@ pub(in crate::messages) async fn committed(
+         pool,
+         organization_id,
+         async |tx: &mut sqlx::PgConnection| {
+-            let archived =
+-                match channels::visible_archive_state(tx, organization_id, sender, channel_id)
+-                    .await?
+-                {
+-                    channels::ArchiveAccess::OrganizationUnavailable => {
+-                        return Err(MessageError::OrganizationUnavailable);
+-                    }
+-                    channels::ArchiveAccess::ChannelUnavailable => {
+-                        return Err(MessageError::NotFound);
+-                    }
+-                    channels::ArchiveAccess::Visible { archived } => archived,
+-                };
++            let archived = match crate::move_diagnostic::send_timed(
++                "send_receipt_access_sql",
++                channels::visible_archive_state(tx, organization_id, sender, channel_id),
++            )
++            .await?
++            {
++                channels::ArchiveAccess::OrganizationUnavailable => {
++                    return Err(MessageError::OrganizationUnavailable);
++                }
++                channels::ArchiveAccess::ChannelUnavailable => {
++                    return Err(MessageError::NotFound);
++                }
++                channels::ArchiveAccess::Visible { archived } => archived,
++            };
+             if input.history_generation.is_some() {
+-                history::validate(
+-                    tx,
+-                    organization_id,
+-                    channel_id,
+-                    input.history_generation,
+-                    None,
++                crate::move_diagnostic::send_timed(
++                    "send_receipt_history_sql",
++                    history::validate(
++                        tx,
++                        organization_id,
++                        channel_id,
++                        input.history_generation,
++                        None,
++                    ),
+                 )
+                 .await?;
+             }
+             // The receipt query supplies the generation for a canonical retry.
+-            match receipt(&mut *tx, organization_id, sender.0, channel_id, input).await? {
++            match crate::move_diagnostic::send_timed(
++                "send_receipt_lookup_sql",
++                receipt(&mut *tx, organization_id, sender.0, channel_id, input),
++            )
++            .await?
++            {
+                 Some((message, true)) => Ok(Some(message)),
+                 Some((_, false)) => Err(MessageError::Conflict),
+                 None if archived => Err(MessageError::ChannelArchived),
+diff --git a/server/src/messages/topics.rs b/server/src/messages/topics.rs
+index ec86ef86fea52250536eb41e85eda857c7fe5b3c..93a8c1603e103c5ede700d35544b47d468baafb9 100644
+--- a/server/src/messages/topics.rs
++++ b/server/src/messages/topics.rs
+@@ -176,13 +176,16 @@ pub(super) async fn join(
+     name: Option<&str>,
+ ) -> Result<Option<Uuid>, sqlx::Error> {
+     let Some(name) = name else { return Ok(None) };
++    crate::move_diagnostic::send_timed("send_topic_insert_sql", async {
+     sqlx::query(
+         "INSERT INTO topics (organization_id, channel_id, id, name, first_seq, last_seq, message_count) \
+          VALUES ($1, $2, $3, $4, $5, $5, CASE WHEN $5::bigint IS NULL THEN 0 ELSE 1 END) ON CONFLICT (organization_id, channel_id, name_key) DO NOTHING",
+     ).bind(organization).bind(channel).bind(Uuid::new_v4()).bind(name).bind(seq)
+         .execute(&mut *connection).await?;
+-    sqlx::query_scalar("SELECT id FROM topics WHERE organization_id = $1 AND channel_id = $2 AND name_key = lower($3 COLLATE \"C\")")
+-        .bind(organization).bind(channel).bind(name).fetch_one(connection).await.map(Some)
++        Ok::<(), sqlx::Error>(())
++    }).await?;
++    crate::move_diagnostic::send_timed("send_topic_lookup_sql", sqlx::query_scalar("SELECT id FROM topics WHERE organization_id = $1 AND channel_id = $2 AND name_key = lower($3 COLLATE \"C\")")
++        .bind(organization).bind(channel).bind(name).fetch_one(connection)).await.map(Some)
+ }
+ 
+ pub(super) async fn record(
+diff --git a/server/src/messages/topics/projection.rs b/server/src/messages/topics/projection.rs
+index 9b1e9c5ceb536aa6708eab2c1d54d85a66ee5c2a..f06e9bd56e579c2db06ecc27300ca42e630623b4 100644
+--- a/server/src/messages/topics/projection.rs
++++ b/server/src/messages/topics/projection.rs
+@@ -200,27 +200,34 @@ async fn read<T>(
+             } else {
+                 page_sql()
+             };
+-            let rows = sqlx::query(&sql)
+-                // Repeated reads otherwise select a much slower generic plan (#326).
+-                .persistent(false)
+-                .bind(organization)
+-                .bind(auth.identity.member.id)
+-                .bind(auth.membership_revision)
+-                .bind(channel)
+-                .bind(w)
+-                .bind(query.after_position.or(query.before_position))
+-                .bind(i64::from(limit) + 1)
+-                .bind(topics_only)
+-                .bind(topic)
+-                .fetch_all(&mut *tx)
+-                .await?;
++            let rows = crate::move_diagnostic::timed(
++                "topic_page_sql",
++                sqlx::query(&sql)
++                    // Repeated reads otherwise select a much slower generic plan (#326).
++                    .persistent(false)
++                    .bind(organization)
++                    .bind(auth.identity.member.id)
++                    .bind(auth.membership_revision)
++                    .bind(channel)
++                    .bind(w)
++                    .bind(query.after_position.or(query.before_position))
++                    .bind(i64::from(limit) + 1)
++                    .bind(topics_only)
++                    .bind(topic)
++                    .fetch_all(&mut *tx),
++            )
++            .await?;
+             let projection = decode_page(history_generation, &rows, limit, newer)?;
+             finish(tx, projection).await
+         },
+     )
+     .await?;
+     if topics_only || topic.is_some() {
+-        reject_dm_topics_scoped(state, auth, channel).await?;
++        crate::move_diagnostic::timed(
++            "topic_dm_check",
++            reject_dm_topics_scoped(state, auth, channel),
++        )
++        .await?;
+     }
+     admission::within_work_deadline(snapshot).await
+ }
+diff --git a/server/src/messages/unread/counts.rs b/server/src/messages/unread/counts.rs
+index 7858b6036f8e54cb345f2cf90d57c0562e9a0795..6780e179ed46f3dc0a758418b960b8c82474d3e6 100644
+--- a/server/src/messages/unread/counts.rs
++++ b/server/src/messages/unread/counts.rs
+@@ -107,13 +107,16 @@ pub(in crate::messages) async fn list_counts(
+     ids: &[Uuid],
+     missing_position_log: MissingPositionLog,
+ ) -> Result<HashMap<Uuid, ListCounts>, sqlx::Error> {
+-    let rows = sqlx::query(LIST_COUNTS_SQL)
+-        .bind(auth.identity.organization.organization_id)
+-        .bind(auth.identity.member.id)
+-        .bind(auth.membership_revision)
+-        .bind(ids)
+-        .fetch_all(tx)
+-        .await?;
++    let rows = crate::move_diagnostic::timed(
++        "channel_counts_sql",
++        sqlx::query(LIST_COUNTS_SQL)
++            .bind(auth.identity.organization.organization_id)
++            .bind(auth.identity.member.id)
++            .bind(auth.membership_revision)
++            .bind(ids)
++            .fetch_all(tx),
++    )
++    .await?;
+     let mut counts = HashMap::new();
+     for row in rows {
+         if matches!(missing_position_log, MissingPositionLog::Emit)
+diff --git a/server/src/messages/unread/handlers.rs b/server/src/messages/unread/handlers.rs
+index 223cbfbce59c2697dd352ddcff2368429bf2b35f..82e963cd1853a578e19241524ca14ca0f12f93dc 100644
+--- a/server/src/messages/unread/handlers.rs
++++ b/server/src/messages/unread/handlers.rs
+@@ -57,14 +57,17 @@ pub async fn list_channels(
+ ) -> Result<Response, ApiError> {
+     let Query(query) =
+         query.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid input", None))?;
+-    let list = list::visible_channels(
+-        &state,
+-        &auth,
+-        query.archived.unwrap_or(false),
+-        query.history_generation,
+-    )
+-    .await?;
+-    Ok(no_store_json(list))
++    crate::move_diagnostic::timed("channel_list_total", async {
++        let list = list::visible_channels(
++            &state,
++            &auth,
++            query.archived.unwrap_or(false),
++            query.history_generation,
++        )
++        .await?;
++        Ok(no_store_json(list))
++    })
++    .await
+ }
+ 
+ #[utoipa::path(put, path = "/api/v1/orgs/{org}/channels/{id}/read", request_body = MarkReadRequest,
+diff --git a/server/src/messages/unread/list.rs b/server/src/messages/unread/list.rs
+index 50c9c3dace7d08d4ec1ca06d46d20106965ab34d..3a6c760ce51b05b6f490305b1744bcab604a6ae1 100644
+--- a/server/src/messages/unread/list.rs
++++ b/server/src/messages/unread/list.rs
+@@ -43,17 +43,24 @@ pub(in crate::messages) async fn visible_channels(
+     archived: bool,
+     requested_generation: Option<Uuid>,
+ ) -> Result<ChannelList, ApiError> {
+-    crate::database::organization_read_only(
++    let list = crate::database::organization_read_only(
+         &state.pool,
+         auth.identity.organization.organization_id,
+         async |tx: &mut PgConnection| {
+-            let channels = channels::visible_list(&mut *tx, auth, Some(archived)).await?;
++            let channels = crate::move_diagnostic::timed(
++                "channel_visible_sql",
++                channels::visible_list(&mut *tx, auth, Some(archived)),
++            )
++            .await?;
+             #[cfg(test)]
+             tests::unread::baseline::pause_list(auth.identity.member.id).await;
+-            let history_generation = crate::auth::history::validate(
+-                tx,
+-                auth.identity.organization.organization_id,
+-                requested_generation,
++            let history_generation = crate::move_diagnostic::timed(
++                "channel_history_sql",
++                crate::auth::history::validate(
++                    tx,
++                    auth.identity.organization.organization_id,
++                    requested_generation,
++                ),
+             )
+             .await?;
+             let ids = channels.iter().map(|c| c.id).collect::<Vec<_>>();
+@@ -88,6 +95,6 @@ pub(in crate::messages) async fn visible_channels(
+                 channels: result,
+             })
+         },
+-    )
+-    .await
++    );
++    crate::move_diagnostic::channel_checkout("channel_list_data_hold", list).await
+ }
+diff --git a/server/src/move_diagnostic.rs b/server/src/move_diagnostic.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..25717392afb7f51a35ffde095d0a27eaca86a62c
+--- /dev/null
++++ b/server/src/move_diagnostic.rs
+@@ -0,0 +1,409 @@
++use axum::{extract::Request, response::Response};
++use std::{
++    cell::RefCell,
++    future::Future,
++    sync::{
++        Arc, OnceLock,
++        atomic::{AtomicU64, Ordering::Relaxed},
++    },
++    time::{Duration, Instant},
++};
++use uuid::Uuid;
++
++tokio::task_local! {
++    static WRITE: Write;
++    static CHANNEL_CHECKOUT: &'static str;
++    static SEND_TIMINGS: RefCell<SendTimings>;
++}
++
++static SEND_SEQUENCE: AtomicU64 = AtomicU64::new(0);
++static CHANNELS_SEQUENCE: AtomicU64 = AtomicU64::new(0);
++static TOPICS_SEQUENCE: AtomicU64 = AtomicU64::new(0);
++
++static READ_EVERY: OnceLock<Option<u64>> = OnceLock::new();
++
++// The harness sets the Part D read interval; without a valid one no read is sampled,
++// which the harness reports as missing read timings.
++fn read_every() -> Option<u64> {
++    *READ_EVERY.get_or_init(|| {
++        let every = std::env::var("FUKULOW_MOVE_DIAG_READ_EVERY")
++            .ok()
++            .and_then(|value| value.parse::<u64>().ok())
++            .filter(|every| (1..=1024).contains(every));
++        if every.is_none() {
++            tracing::warn!(target: "fukulow", event = "move_diag_read_every_invalid");
++        }
++        every
++    })
++}
++
++// Move always, sends 1 in 32, Part D reads 1 in FUKULOW_MOVE_DIAG_READ_EVERY.
++fn sample(lane: &'static str) -> (bool, Option<u64>) {
++    let (sequence, every) = match lane {
++        "move" => return (true, None),
++        "send" => {
++            let sequence = SEND_SEQUENCE.fetch_add(1, Relaxed);
++            return (sequence % 32 == 0, Some(sequence));
++        }
++        "channels" => (&CHANNELS_SEQUENCE, read_every()),
++        _ => (&TOPICS_SEQUENCE, read_every()),
++    };
++    (
++        every.is_some_and(|every| sequence.fetch_add(1, Relaxed) % every == 0),
++        None,
++    )
++}
++
++#[derive(Clone)]
++struct Write {
++    lane: &'static str,
++    // Set for the Channel-list route only: two workloads share it in separate Organizations.
++    organization: Option<Uuid>,
++    started: Instant,
++    sampled: bool,
++    request_id: Option<u64>,
++    diagnostic_id: Option<Arc<str>>,
++    reason: Arc<OnceLock<&'static str>>,
++}
++
++pub(crate) async fn request(
++    lane: &'static str,
++    organization: Option<Uuid>,
++    diagnostic_id: Option<Arc<str>>,
++    future: impl Future<Output = Response>,
++) -> Response {
++    let started = Instant::now();
++    let (sampled, request_id) = sample(lane);
++    let mut trace = diagnostic_id
++        .as_deref()
++        .map(|id| RequestTrace::start(id, organization));
++    let write = Write {
++        lane,
++        organization,
++        started,
++        sampled,
++        request_id,
++        diagnostic_id,
++        reason: Arc::default(),
++    };
++    let reason = write.reason.clone();
++    let response = WRITE.scope(write, future).await;
++    if let Some(trace) = &mut trace {
++        let fallback = if response.status() == axum::http::StatusCode::SERVICE_UNAVAILABLE {
++            "unclassified"
++        } else {
++            "response"
++        };
++        trace.complete(reason.get().copied().unwrap_or(fallback));
++    }
++    response
++}
++
++pub(crate) fn diagnostic_id(request: &Request) -> Option<Arc<str>> {
++    let id = request
++        .headers()
++        .get("x-move-diagnostic-id")?
++        .to_str()
++        .ok()?;
++    // Keep arbitrary inbound header text out of the captured logs.
++    let mut parts = id.split('-');
++    let size_valid = |value: &str| matches!(value, "2" | "100" | "1000");
++    let iteration_valid = |value: &str| {
++        !value.is_empty() && value.len() <= 16 && value.bytes().all(|b| b.is_ascii_digit())
++    };
++    (parts.next() == Some("D")
++        && parts.next().is_some_and(size_valid)
++        && matches!(parts.next(), Some("r1" | "r2" | "r3"))
++        && matches!(parts.next(), Some("baseline" | "move"))
++        && matches!(
++            parts.next(),
++            Some(
++                "send" | "move" | "reader" | "channels" | "topic0" | "topic1" | "topic2" | "topic3"
++            )
++        )
++        && parts.next().is_some_and(iteration_valid)
++        && parts.next().is_none())
++    .then(|| Arc::from(id))
++}
++
++struct RequestTrace {
++    span: tracing::Span,
++    complete: bool,
++}
++
++impl RequestTrace {
++    fn start(id: &str, organization: Option<Uuid>) -> Self {
++        let span = tracing::Span::current();
++        span.record("diagnostic_id", id);
++        if let Some(organization) = organization {
++            span.record(
++                "diagnostic_organization",
++                tracing::field::display(organization),
++            );
++        }
++        Self {
++            span,
++            complete: false,
++        }
++    }
++
++    fn complete(&mut self, reason: &'static str) {
++        self.complete = true;
++        self.span.record("diagnostic_reason", reason);
++    }
++}
++
++impl Drop for RequestTrace {
++    fn drop(&mut self) {
++        if !self.complete {
++            tracing::info!(target: "fukulow", parent: &self.span, event = "move_diag_cancelled",
++                reason = "handler_dropped");
++        }
++    }
++}
++
++pub(crate) fn inherit<F: Future>(future: F) -> impl Future<Output = F::Output> {
++    let write = WRITE.try_with(Clone::clone).ok();
++    async move {
++        match write {
++            Some(write) => WRITE.scope(write, future).await,
++            None => future.await,
++        }
++    }
++}
++
++pub(crate) fn rejection(reason: &'static str) {
++    let _ = WRITE.try_with(|write| write.reason.set(reason));
++}
++
++pub(crate) fn before_admission() {
++    let _ = WRITE.try_with(|write| {
++        if write.sampled {
++            record(
++                write.lane,
++                write.organization,
++                PhaseTiming {
++                    phase: "before_admission",
++                    elapsed: write.started.elapsed(),
++                    interrupted: false,
++                },
++                write.diagnostic_id.as_deref(),
++                None,
++                None,
++            );
++        }
++    });
++}
++
++pub(crate) async fn timed<T>(phase: &'static str, future: impl Future<Output = T>) -> T {
++    let mut timer = Timer::start(phase);
++    let result = future.await;
++    if let Some(timer) = &mut timer {
++        timer.interrupted = false;
++    }
++    result
++}
++
++// Scope the send-only hooks to the sampled admitted future. In particular, the
++// canonical receipt snapshot can also run before admission.
++pub(crate) async fn send_admitted<T>(future: impl Future<Output = T>) -> T {
++    let request_id = WRITE
++        .try_with(|write| {
++            write
++                .request_id
++                .filter(|_| write.sampled)
++                .map(|id| (id, write.diagnostic_id.clone()))
++        })
++        .ok()
++        .flatten();
++    if let Some((request_id, diagnostic_id)) = request_id {
++        // The task-local value drops after the scoped future, including on timeout.
++        // That lets the timers capture elapsed time and the work release its permit
++        // and transaction before any of these records are formatted or written.
++        SEND_TIMINGS
++            .scope(
++                RefCell::new(SendTimings {
++                    request_id,
++                    diagnostic_id,
++                    phases: Vec::with_capacity(48),
++                }),
++                timed("admitted_work", future),
++            )
++            .await
++    } else {
++        timed("admitted_work", future).await
++    }
++}
++
++pub(crate) async fn send_timed<T>(phase: &'static str, future: impl Future<Output = T>) -> T {
++    if SEND_TIMINGS.try_with(|_| ()).is_ok() {
++        timed(phase, future).await
++    } else {
++        future.await
++    }
++}
++
++pub(crate) fn send_sync<T>(phase: &'static str, work: impl FnOnce() -> T) -> T {
++    let mut timer = SEND_TIMINGS
++        .try_with(|_| Timer::start(phase))
++        .ok()
++        .flatten();
++    let result = work();
++    if let Some(timer) = &mut timer {
++        timer.interrupted = false;
++    }
++    result
++}
++
++/// Attach the hold phase only to the sampled Channel-list checkout at this call site.
++pub(crate) async fn channel_checkout<T>(phase: &'static str, future: impl Future<Output = T>) -> T {
++    if WRITE
++        .try_with(|write| write.lane == "channels" && write.sampled)
++        .unwrap_or(false)
++    {
++        CHANNEL_CHECKOUT.scope(phase, future).await
++    } else {
++        future.await
++    }
++}
++
++pub(crate) fn checkout_timer() -> Option<Timer> {
++    let phase = CHANNEL_CHECKOUT.try_with(|phase| *phase).ok()?;
++    let mut timer = Timer::start(phase)?;
++    // Dropping the checkout ends the hold even on request cancellation.
++    timer.interrupted = false;
++    Some(timer)
++}
++
++pub(crate) struct SendPreparationTimer(Option<Write>);
++
++pub(crate) fn send_preparation_timer() -> SendPreparationTimer {
++    SendPreparationTimer(
++        WRITE
++            .try_with(|write| write.sampled.then(|| write.clone()))
++            .ok()
++            .flatten(),
++    )
++}
++
++impl SendPreparationTimer {
++    pub(crate) fn time<T>(self, extract: impl FnOnce() -> T) -> T {
++        if let Some(write) = self.0 {
++            let started = Instant::now();
++            let result = extract();
++            record(
++                write.lane,
++                write.organization,
++                PhaseTiming {
++                    phase: "send_preparation_mention_extract",
++                    elapsed: started.elapsed(),
++                    interrupted: false,
++                },
++                write.diagnostic_id.as_deref(),
++                None,
++                None,
++            );
++            result
++        } else {
++            extract()
++        }
++    }
++}
++
++pub(crate) struct Timer {
++    lane: &'static str,
++    diagnostic_id: Option<Arc<str>>,
++    organization: Option<Uuid>,
++    phase: &'static str,
++    started: Instant,
++    interrupted: bool,
++}
++
++impl Timer {
++    fn start(phase: &'static str) -> Option<Self> {
++        WRITE
++            .try_with(|write| {
++                write.sampled.then(|| Self {
++                    lane: write.lane,
++                    diagnostic_id: write.diagnostic_id.clone(),
++                    organization: write.organization,
++                    phase,
++                    started: Instant::now(),
++                    interrupted: true,
++                })
++            })
++            .ok()
++            .flatten()
++    }
++}
++
++impl Drop for Timer {
++    fn drop(&mut self) {
++        let timing = PhaseTiming {
++            phase: self.phase,
++            elapsed: self.started.elapsed(),
++            interrupted: self.interrupted,
++        };
++        if SEND_TIMINGS
++            .try_with(|timings| timings.borrow_mut().phases.push(timing))
++            .is_err()
++        {
++            record(
++                self.lane,
++                self.organization,
++                timing,
++                self.diagnostic_id.as_deref(),
++                None,
++                None,
++            );
++        }
++    }
++}
++
++#[derive(Clone, Copy)]
++struct PhaseTiming {
++    phase: &'static str,
++    elapsed: Duration,
++    interrupted: bool,
++}
++
++struct SendTimings {
++    request_id: u64,
++    diagnostic_id: Option<Arc<str>>,
++    phases: Vec<PhaseTiming>,
++}
++
++impl Drop for SendTimings {
++    fn drop(&mut self) {
++        // The parent counts nested access details too. The shared pool timing
++        // overlaps the write and receipt acquisition phases.
++        let children = self
++            .phases
++            .iter()
++            .filter(|timing| !matches!(timing.phase, "admitted_work" | "pool_acquire"))
++            .count();
++        for &timing in &self.phases {
++            record(
++                "send",
++                None,
++                timing,
++                self.diagnostic_id.as_deref(),
++                Some(self.request_id),
++                (timing.phase == "admitted_work").then_some(children),
++            );
++        }
++    }
++}
++
++fn record(
++    lane: &'static str,
++    organization: Option<Uuid>,
++    timing: PhaseTiming,
++    diagnostic_id: Option<&str>,
++    request_id: Option<u64>,
++    send_children: Option<usize>,
++) {
++    let organization = organization.map(|id| id.to_string()).unwrap_or_default();
++    tracing::info!(target: "fukulow", event = "move_diag_timing", lane, organization, phase = timing.phase,
++        us = timing.elapsed.as_secs_f64() * 1_000_000.0, interrupted = timing.interrupted, diagnostic_id, request_id, send_children);
++}
+diff --git a/server/src/observability.rs b/server/src/observability.rs
+index dd5aa535414da680fa0e229c6287bf6612da9b9e..2b7c9ca196b40a453eb1f17f99de55c6c9225108 100644
+--- a/server/src/observability.rs
++++ b/server/src/observability.rs
+@@ -135,10 +135,44 @@ pub(crate) async fn request(request: Request, next: Next) -> Response {
+     let span = tracing::info_span!(target: TARGET, "http_request", request_id = %uuid::Uuid::new_v4(),
+         method = method(request.method()),
+         route = request.extensions().get::<MatchedPath>().map_or("<unmatched>", MatchedPath::as_str),
+-        status = tracing::field::Empty, duration_ms = tracing::field::Empty);
++        status = tracing::field::Empty, duration_ms = tracing::field::Empty,
++        diagnostic_id = tracing::field::Empty, diagnostic_organization = tracing::field::Empty,
++        diagnostic_reason = tracing::field::Empty);
+     async move {
+         let started = Instant::now();
+-        let response = next.run(request).await;
++        let lane = match (
++            request.method().as_str(),
++            request
++                .extensions()
++                .get::<MatchedPath>()
++                .map(MatchedPath::as_str),
++        ) {
++            ("POST", Some("/api/v1/orgs/{org}/channels/{id}/messages")) => Some("send"),
++            ("POST", Some("/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/move")) => {
++                Some("move")
++            }
++            ("GET", Some("/api/v1/orgs/{org}/channels")) => Some("channels"),
++            ("GET", Some("/api/v1/orgs/{org}/channels/{id}/topics")) => Some("topics"),
++            _ => None,
++        };
++        // The Organization separates the Part D Channel list from the second-Organization reader.
++        let organization = (lane == Some("channels"))
++            .then(|| request.uri().path().split('/').nth(4))
++            .flatten()
++            .and_then(|id| uuid::Uuid::parse_str(id).ok());
++        let diagnostic_id = crate::move_diagnostic::diagnostic_id(&request);
++        let response = match lane {
++            Some(lane) => {
++                crate::move_diagnostic::request(
++                    lane,
++                    organization,
++                    diagnostic_id,
++                    next.run(request),
++                )
++                .await
++            }
++            None => next.run(request).await,
++        };
+         let span = tracing::Span::current();
+         span.record("status", response.status().as_u16());
+         span.record("duration_ms", started.elapsed().as_secs_f64() * 1000.0);

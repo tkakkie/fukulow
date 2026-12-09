@@ -116,7 +116,7 @@
         {"input":{"type":"open_topic","channel":"A","topic":"T"},"effects":{"required":[{"type":"fetch_history","channel":"A","topic":"T","as":"projection"}]}},
         {"input":{"type":"message","channel":"A","seq":101,"kind":"create","message":{"created_seq":101,"topic":"T","version":140,"body":"current"}}},
         {"input":{"type":"message","channel":"A","seq":101,"kind":"create","message":{"created_seq":101,"topic":"T","version":150,"deleted":true}}},
-        {"input":{"type":"history_result","respond_to":"projection","messages":[{"created_seq":101,"topic":"T"}],"has_more":true},"observe":{"channels":{"A":{"cursor":101,"topics":{"T":{"visible":[101],"records":[{"created_seq":101,"version":150,"deleted":true,"absent":["body","mentions"]}]}}}}}}
+        {"input":{"type":"history_result","respond_to":"projection","messages":[{"created_seq":101,"topic":"T"}],"has_more":true},"observe":{"channels":{"A":{"cursor":101,"topics":{"T":{"visible":[],"records":[]}}}}}}
       ]
     },
     {
@@ -133,7 +133,7 @@
         {"input":{"type":"open_reply_chain","channel":"A","message":{"created_seq":100}},"effects":{"required":[{"type":"fetch_reply_chain","channel":"A","as":"projection"}]}},
         {"input":{"type":"message","channel":"A","seq":101,"kind":"create","message":{"created_seq":101,"reply_to":"id100","reply_root_id":"id100","version":140,"body":"current"}}},
         {"input":{"type":"message","channel":"A","seq":101,"kind":"create","message":{"created_seq":101,"reply_to":"id100","reply_root_id":"id100","version":150,"deleted":true}}},
-        {"input":{"type":"reply_chain_result","respond_to":"projection","root_id":"id100","messages":[{"created_seq":100},{"created_seq":101,"reply_to":"id100","reply_root_id":"id100"}],"has_more":true},"observe":{"channels":{"A":{"cursor":101,"reply_chain":{"visible":[100,101],"records":[{"created_seq":101,"version":150,"deleted":true,"absent":["body","mentions"]}]}}}}}
+        {"input":{"type":"reply_chain_result","respond_to":"projection","root_id":"id100","messages":[{"created_seq":100},{"created_seq":101,"reply_to":"id100","reply_root_id":"id100"}],"has_more":true},"observe":{"channels":{"A":{"cursor":101,"reply_chain":{"visible":[100],"records":[]}}}}}
       ]
     }
   ]

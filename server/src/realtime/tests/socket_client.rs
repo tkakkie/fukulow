@@ -133,7 +133,9 @@ pub(super) async fn read_event(client: &mut Client) -> Value {
     }
 }
 pub(super) async fn ready(client: &mut Client, channel: Uuid, seq: i64) {
-    let mut subscribed = event(client).await;
+    assert_ready(event(client).await, channel, seq);
+}
+pub(super) fn assert_ready(mut subscribed: Value, channel: Uuid, seq: i64) {
     assert!(Uuid::parse_str(subscribed["history_generation"].as_str().unwrap()).is_ok());
     subscribed
         .as_object_mut()

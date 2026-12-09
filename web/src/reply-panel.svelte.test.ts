@@ -26,7 +26,7 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
     const composer = c.sync.getTimeline('A').reply('id1')
     composer.setDraft('親が消えても残る返信'); await composer.submit('id2')
     await c.replies.open('A', root())
-    c.listReplyChain.mockResolvedValue(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0,  root_id: 'id1', messages: [], has_more: false })))
+    c.listReplyChain.mockResolvedValue(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, observed_seq: 0,  root_id: 'id1', messages: [], has_more: false })))
     await c.replies.loadMore('A')
     const host = dom.doc.createElement('div'); dom.doc.body.appendChild(host)
     const instance = mount(ReplyPanel, { target: host as unknown as Element, props: {
@@ -70,8 +70,9 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
     const r1 = { ...record(4, 'c1'), reply_to: m1.id, reply_root_id: m1.id, body: '既存の返信1' }
     const tr1 = { ...record(5, 'c1'), topic_id: 't-1', reply_to: tm1.id, reply_root_id: tm1.id, body: 'トピック内への返信1' }
 
-    net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 3,
+      observed_seq: 3,
       has_more: false,
       items: [
         { kind: 'message', message: m1 },
@@ -94,6 +95,7 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
     })
     net.topicSummaries['c1:t-1'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 3,
+      observed_seq: 3,
       topic: {
         mention_unread_count: 0,
         id: 't-1',
@@ -106,18 +108,18 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
         unread_count: 0,
       },
     })
-    net.topicMessages['c1:t-1'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([tm1]).at(-1)?.created_seq ?? 0,  messages: [tm1], has_more: false })
-    net.replyChains[`c1:${m1.id}`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([m1, r1]).at(-1)?.created_seq ?? 0,
+    net.topicMessages['c1:t-1'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([tm1]).at(-1)?.created_seq ?? 0, observed_seq: ([tm1]).at(-1)?.created_seq ?? 0,  messages: [tm1], has_more: false })
+    net.replyChains[`c1:${m1.id}`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([m1, r1]).at(-1)?.created_seq ?? 0, observed_seq: ([m1, r1]).at(-1)?.created_seq ?? 0,
       root_id: m1.id,
       messages: [m1, r1],
       has_more: false,
     }))
-    net.replyChains[`c1:${m2.id}`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([m2]).at(-1)?.created_seq ?? 0,
+    net.replyChains[`c1:${m2.id}`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([m2]).at(-1)?.created_seq ?? 0, observed_seq: ([m2]).at(-1)?.created_seq ?? 0,
       root_id: m2.id,
       messages: [m2],
       has_more: false,
     }))
-    net.replyChains[`c1:${tm1.id}`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([tm1, tr1]).at(-1)?.created_seq ?? 0,
+    net.replyChains[`c1:${tm1.id}`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([tm1, tr1]).at(-1)?.created_seq ?? 0, observed_seq: ([tm1, tr1]).at(-1)?.created_seq ?? 0,
       root_id: tm1.id,
       messages: [tm1, tr1],
       has_more: false,
@@ -341,12 +343,13 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
     const r1 = { ...record(2, 'c1'), reply_to: m1.id, reply_root_id: m1.id, body: '返信ページ1' }
     const r2 = { ...record(3, 'c1'), reply_to: m1.id, reply_root_id: m1.id, body: '返信ページ2' }
 
-    net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 1,
+      observed_seq: 1,
       has_more: false,
       items: [{ kind: 'message', message: m1 }],
     })
-    net.replyChains[`c1:${m1.id}`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([m1, r1]).at(-1)?.created_seq ?? 0,
+    net.replyChains[`c1:${m1.id}`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([m1, r1]).at(-1)?.created_seq ?? 0, observed_seq: ([m1, r1]).at(-1)?.created_seq ?? 0,
       root_id: m1.id,
       messages: [m1, r1],
       has_more: true,
@@ -423,7 +426,7 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
     expect(buttonsByText(panel, 'さらに返信を読み込む')).toHaveLength(1)
 
     // 1. Paging trigger: clicking さらに返信を読み込む fetches after_seq: 2 and appends r2
-    net.replyChains[`c1:${m1.id}`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([r2]).at(-1)?.created_seq ?? 0,
+    net.replyChains[`c1:${m1.id}`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([r2]).at(-1)?.created_seq ?? 0, observed_seq: ([r2]).at(-1)?.created_seq ?? 0,
       root_id: m1.id,
       messages: [r2],
       has_more: false,
@@ -540,8 +543,9 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
     const m1 = { ...record(1, 'c1'), body: 'C9確認用ルート' }
     const r1 = { ...record(2, 'c1'), reply_to: m1.id, reply_root_id: m1.id, body: 'C9確認用返信' }
 
-    net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 1,
+      observed_seq: 1,
       has_more: false,
       items: [{ kind: 'message', message: m1 }],
     })
@@ -647,7 +651,7 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
     expect(buttonsByText(panel, '再試行')).toHaveLength(1)
 
     // Retry succeeds
-    net.replyChains[`c1:${m1.id}`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([m1, r1]).at(-1)?.created_seq ?? 0,
+    net.replyChains[`c1:${m1.id}`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([m1, r1]).at(-1)?.created_seq ?? 0, observed_seq: ([m1, r1]).at(-1)?.created_seq ?? 0,
       root_id: m1.id,
       messages: [m1, r1],
       has_more: false,
@@ -758,24 +762,25 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
     const rDesc2 = { ...record(3, 'c1'), id: 'cold-desc-2', reply_to: rDesc1.id, reply_root_id: mRoot.id, body: '未ロードの子孫返信2' }
     const mRecent = { ...record(10, 'c1'), id: 'recent-10', body: '最新タイムラインメッセージ' }
 
-    net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 10,
+      observed_seq: 10,
       has_more: true,
       items: [{ kind: 'message', message: mRecent }],
     })
     // Cold URL lookup for rDesc2 with limit: 1 returns the root message (mRoot)
-    net.replyChains[`c1:${rDesc2.id}`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([mRoot]).at(-1)?.created_seq ?? 0,
+    net.replyChains[`c1:${rDesc2.id}`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([mRoot]).at(-1)?.created_seq ?? 0, observed_seq: ([mRoot]).at(-1)?.created_seq ?? 0,
       root_id: mRoot.id,
       messages: [mRoot],
       has_more: true,
     }))
     // Opening the chain from mRoot returns page 1 ([mRoot, rDesc1], has_more: true), then page 2 ([rDesc2], has_more: false)
-    net.replyChains[`c1:${mRoot.id}:0`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([mRoot, rDesc1]).at(-1)?.created_seq ?? 0,
+    net.replyChains[`c1:${mRoot.id}:0`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([mRoot, rDesc1]).at(-1)?.created_seq ?? 0, observed_seq: ([mRoot, rDesc1]).at(-1)?.created_seq ?? 0,
       root_id: mRoot.id,
       messages: [mRoot, rDesc1],
       has_more: true,
     }))
-    net.replyChains[`c1:${mRoot.id}:2`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([rDesc2]).at(-1)?.created_seq ?? 0,
+    net.replyChains[`c1:${mRoot.id}:2`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([rDesc2]).at(-1)?.created_seq ?? 0, observed_seq: ([rDesc2]).at(-1)?.created_seq ?? 0,
       root_id: mRoot.id,
       messages: [rDesc2],
       has_more: false,
@@ -933,12 +938,13 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
     const r1 = { ...record(2, 'c1'), id: 'r-1', reply_to: mRoot.id, reply_root_id: mRoot.id, body: '子返信1' }
     const r2 = { ...record(3, 'c1'), id: 'r-2', reply_to: r1.id, reply_root_id: mRoot.id, body: '孫返信2' }
 
-    net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 1,
+      observed_seq: 1,
       has_more: false,
       items: [{ kind: 'message', message: mRoot }],
     })
-    const chainPayload = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([mRoot, r1, r2]).at(-1)?.created_seq ?? 0,
+    const chainPayload = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([mRoot, r1, r2]).at(-1)?.created_seq ?? 0, observed_seq: ([mRoot, r1, r2]).at(-1)?.created_seq ?? 0,
       root_id: mRoot.id,
       messages: [mRoot, r1, r2],
       has_more: false,
@@ -1131,15 +1137,16 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
     const m1 = { ...record(1, 'c1'), body: 'スクロール検証ルート' }
     const r1 = { ...record(2, 'c1'), reply_to: m1.id, reply_root_id: m1.id, body: '初期返信' }
 
-    net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 2,
+      observed_seq: 2,
       has_more: false,
       items: [
         { kind: 'message', message: m1 },
         { kind: 'message', message: r1 },
       ],
     })
-    net.replyChains[`c1:${m1.id}`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([m1, r1]).at(-1)?.created_seq ?? 0,
+    net.replyChains[`c1:${m1.id}`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([m1, r1]).at(-1)?.created_seq ?? 0, observed_seq: ([m1, r1]).at(-1)?.created_seq ?? 0,
       root_id: m1.id,
       messages: [m1, r1],
       has_more: false,
@@ -1221,7 +1228,7 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
     })
     await settle()
     flushSync()
-    expect(scrollEl.scrollTop).toBe(1300)
+    expect(scrollEl.scrollTop).toBe(1000)
     expect(buttonsByText(panel, '新着 1件 ↓')).toHaveLength(0)
 
     // 2. Scroll up (unpinned): live arrival from another user does not move scrollTop and shows 新着 1件 ↓
@@ -1241,8 +1248,8 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
 
     // Clicking 新着 1件 ↓ scrolls to bottom and hides the button
     buttonsByText(panel, '新着 1件 ↓')[0].click()
-    flushSync()
-    expect(scrollEl.scrollTop).toBe(1400)
+    await settle()
+    expect(scrollEl.scrollTop).toBe(1100)
     expect(buttonsByText(panel, '新着 1件 ↓')).toHaveLength(0)
 
     // 3. Scroll up again and send own reply -> scrolls to bottom
@@ -1258,7 +1265,12 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
     buttonsByText(panel, '送信')[0].click()
     flushSync()
     await settle()
-    expect(scrollEl.scrollTop).toBe(1500)
+    expect(scrollEl.scrollTop).toBe(50)
+    const request = net.sends.at(-1)!
+    request.resolve(ok({ ...record(5, 'c1'), sender: 'me', client_message_id: request.body.client_message_id,
+      reply_to: m1.id, reply_root_id: m1.id, body: request.body.body }))
+    await settle()
+    expect(scrollEl.scrollTop).toBe(1200)
 
     navigation.destroy()
     await unmount(instance)
@@ -1297,12 +1309,13 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
     net.socket.onReady()
 
     const topicRoot = { ...record(1, 'c1'), id: 'topic-root-1', topic_id: 't-1', body: 'トピック内ルート' }
-    net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 1,
+      observed_seq: 1,
       has_more: false,
       items: [],
     })
-    net.replyChains[`c1:${topicRoot.id}`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([topicRoot]).at(-1)?.created_seq ?? 0,
+    net.replyChains[`c1:${topicRoot.id}`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([topicRoot]).at(-1)?.created_seq ?? 0, observed_seq: ([topicRoot]).at(-1)?.created_seq ?? 0,
       root_id: topicRoot.id,
       messages: [topicRoot],
       has_more: false,
@@ -1374,7 +1387,7 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
 
     // Now the lookup resolves with topic_id: 't-1'
     resolveChainLookup(
-      ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([topicRoot]).at(-1)?.created_seq ?? 0,
+      ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([topicRoot]).at(-1)?.created_seq ?? 0, observed_seq: ([topicRoot]).at(-1)?.created_seq ?? 0,
         root_id: topicRoot.id,
         messages: [topicRoot],
         has_more: false,

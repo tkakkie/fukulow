@@ -405,6 +405,7 @@ async fn operation_receipts_answer_same_intent_conflict_otherwise_and_expire_aft
         version: 4,
         deleted: false,
         event_seq: None,
+        present: None,
     };
     assert_eq!(resolve(&app_pool, org, op).await, Resolution::New);
     assert!(record(&app_pool, org, op, outcome).await);
@@ -422,6 +423,7 @@ async fn operation_receipts_answer_same_intent_conflict_otherwise_and_expire_aft
                 version: 9,
                 deleted: true,
                 event_seq: None,
+                present: None,
             }
         )
         .await
@@ -476,6 +478,7 @@ async fn operation_receipts_answer_same_intent_conflict_otherwise_and_expire_aft
         version: 11,
         deleted: true,
         event_seq: None,
+        present: None,
     };
     assert!(
         record(
@@ -518,6 +521,7 @@ async fn operation_receipts_are_invisible_and_unwritable_across_organizations(po
         version: 2,
         deleted: false,
         event_seq: None,
+        present: None,
     };
     assert!(record(&app_pool, org, op, outcome).await);
     // Another Organization's context sees nothing under the same key.
@@ -601,6 +605,7 @@ async fn operation_receipt_purge_is_scoped_and_retains_unexpired_outcomes(pool: 
         version: 1,
         deleted: false,
         event_seq: Some(1),
+        present: None,
     };
     let expired = operation(actor, channel, Uuid::new_v4());
     let current = operation(actor, channel, Uuid::new_v4());

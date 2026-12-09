@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { installFirstPaintProbe } from './first-paint.ts'
+import { installFirstPaintProbe } from './first-paint-probe.ts'
 import { classifyStartupPath, type StartupFetch } from './first-paint-startup-path.ts'
 import { withScenarioProbeGlobals } from './first-paint-scenarios-test-helpers.ts'
 

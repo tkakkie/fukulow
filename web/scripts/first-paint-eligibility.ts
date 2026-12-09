@@ -2,7 +2,9 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 const loadPaths = ['/', '/o/:org/c/:channel']
-// Kept local so the gate stays one self-contained file that runners can pin by hash (#1249).
+// Keep the gate self-contained so runners can pin this file by hash (#1249).
+const STARTUP_FAULT_REVISION = 4
+const STAGED_STARTUP_FAULT_REVISION = 6
 const accessSwitchBackScenarios = ['switch-back-confirmed', 'switch-back-unconfirmed', 'switch-back-revoked'] as const
 type AccessSwitchBackScenario = typeof accessSwitchBackScenarios[number]
 function isAccessSwitchBackScenario(value: string): value is AccessSwitchBackScenario {
@@ -169,7 +171,7 @@ function startupFetchShape(fetch: unknown) {
       typeof fetch.signalAbortedOnRejection === 'boolean')
 }
 
-function startupTransportShape(run: Record<string, unknown>) {
+function startupTransportShape(run: Record<string, unknown>, staged: boolean) {
   if (!arrayOf(run.proxyRequests, (item) => isRecord(item) && isString(item.path) && item.path.startsWith('/') &&
       isString(item.method) && typeof item.upgrade === 'boolean' && finite(item.startAt) &&
       nullable(item.headersAt, (value) => finite(value) && value >= Number(item.startAt)) &&
@@ -185,7 +187,7 @@ function startupTransportShape(run: Record<string, unknown>) {
   if (!arrayOf(run.injections, (item) => isRecord(item) && index(item.requestIndex) &&
       startupCondition(item.fault) !== undefined && oneOf(item.outcome, ['pending', 'applied', 'released', 'failed']) &&
       nullable(item.delayEndAt, finite) && nullable(item.heldMs, nonnegative))) return false
-  if (!arrayOf(run.requests, (item) => isRecord(item) && oneOf(item.read, startupReadNames) &&
+  if (!arrayOf(run.requests, (item) => isRecord(item) && (oneOf(item.read, startupReadNames) || (staged && item.read === 'initial-timeline')) &&
       isString(item.url) && oneOf(item.method, ['GET', 'POST']) && nullable(item.proxyRequestIndex, index) &&
       finite(item.startMs) && nullable(item.endMs, finite) && nullable(item.receivedMs, finite) &&
       nullable(item.upstreamMs, nonnegative) && nullable(item.status, httpStatus) && nullable(item.failure, isString) &&
@@ -247,14 +249,15 @@ function startupValidEvidence(run: Record<string, unknown>, network: unknown, co
       finite(injection.delayEndAt) && injection.heldMs >= fault.ms - 1)
 }
 
-export function checkStartupFaultReport(value: unknown, requireComplete = true): string[] {
-  if (!isRecord(value) || value.scenario !== 'startup-fault' || value.startupFaultRevision !== 3 ||
-      !oneOf(value.arm, ['A', 'B']) || !isString(value.sourceSha) || !sha.test(value.sourceSha) ||
+export function checkStartupFaultReport(value: unknown, requireComplete = true, staged = false): string[] {
+  const revision = staged ? STAGED_STARTUP_FAULT_REVISION : STARTUP_FAULT_REVISION
+  if (!isRecord(value) || value.scenario !== 'startup-fault' || value.startupFaultRevision !== revision ||
+      !oneOf(value.arm, staged ? ['A', 'A′', 'A″', 'B'] : ['A', 'B']) || !isString(value.sourceSha) || !sha.test(value.sourceSha) ||
       !isString(value.imageDigest) || !digest.test(value.imageDigest) || !isString(value.image) ||
       !isString(value.baseUrl) || !/^https:\/\/localhost:[1-9]\d{0,4}$/.test(value.baseUrl) ||
       value.runsPerCell !== 5 || value.warmupRuns !== 12 || !isRecord(value.rawCells) ||
       !Array.isArray(value.summaries) || value.summaries.length !== 1) {
-    return ['Expected a rev 3 startup-fault cell report with image, warm-up and capture metadata']
+    return [`Expected a rev ${revision} startup-fault cell report with image, warm-up and capture metadata`]
   }
   const condition = startupCondition(value.startupFault)
   if (condition === undefined || (value.arm === 'B' && (condition !== 'F0' || value.sourceSha !== startupB))) {
@@ -276,15 +279,16 @@ export function checkStartupFaultReport(value: unknown, requireComplete = true):
   for (const [index, run] of raw.entries()) {
     const error = `${key}: malformed startup-fault navigation ${index + 1}`
     if (!isRecord(run) || run.run !== index + 1 || valid === 5 || voids === 6 ||
-        !arrayOf(run.validityFailures, (failure) => oneOf(failure, startupFailures))) return [error]
+        !arrayOf(run.validityFailures, (failure) => oneOf(failure, startupFailures) ||
+          (staged && failure === 'startup_observation_unconfirmed'))) return [error]
     if (run.validityFailures.length) voids++
     if (run.validityFailures.includes('capture_failed')) {
       if (run.validityFailures.length !== 1 || !isString(run.captureError)) return [error]
       continue
     }
-    if (!startupCaptureShape(run) || !startupTransportShape(run)) return [error]
+    if (!startupCaptureShape(run) || !startupTransportShape(run, staged)) return [error]
     if (!run.validityFailures.length) {
-      if (!startupValidEvidence(run, summary.network, condition)) return [`${error}: treatment evidence disagrees`]
+      if (!staged && !startupValidEvidence(run, summary.network, condition)) return [`${error}: treatment evidence disagrees`]
       const outcomes = run.productOutcomes as string[]
       if (outcomes.includes('never-reached') !== !run.reachedTimeline ||
           outcomes.includes('startup-pending-at-cap') !== (run.startupPath === 'startup-pending-at-cap')) return [error]
@@ -303,10 +307,10 @@ export function checkStartupFaultReport(value: unknown, requireComplete = true):
 
 function checkStartupRehearsal(directory: string) {
   const manifest: unknown = JSON.parse(readFileSync(join(directory, 'matrix.json'), 'utf8'))
-  if (!isRecord(manifest) || manifest.mode !== '--rehearsal' || manifest.startupFaultRevision !== 3 ||
+  if (!isRecord(manifest) || manifest.mode !== '--rehearsal' || manifest.startupFaultRevision !== STARTUP_FAULT_REVISION ||
       !oneOf(manifest.outcome, ['CHECKING_REHEARSAL', 'COMPLETE']) || !isRecord(manifest.images) ||
       !isRecord(manifest.pins) || !count(manifest.seed) || manifest.seed > 0xffff_ffff) {
-    throw new Error('Expected a rev 3 rehearsal matrix')
+    throw new Error(`Expected a rev ${STARTUP_FAULT_REVISION} rehearsal matrix`)
   }
   const reports = new Set(readdirSync(directory).map((name) => join(directory, name, 'results.json')).filter(existsSync))
   for (const arm of ['B', 'A']) {
@@ -345,6 +349,11 @@ export function checkFirstPaintEligibility(results: readonly unknown[]): { ok: b
       continue
     }
     if (result.scenario === 'startup-fault' || Object.hasOwn(result, 'startupFaultRevision') || Object.hasOwn(result, 'startupFault')) {
+      if (result.startupFaultRevision === 5 || result.startupFaultRevision === STAGED_STARTUP_FAULT_REVISION) {
+        fail(`Rev ${result.startupFaultRevision} startup-fault results require the #1367 rehearsal gate. ` +
+          'Run node web/scripts/first-paint-startup-gate.ts --reh <rehearsal-dir>')
+        continue
+      }
       for (const failure of checkStartupFaultReport(result)) fail(failure)
       continue
     }

@@ -21,19 +21,36 @@ Terminate verified HTTPS at the proxy, redirect HTTP, enable HSTS and preserve H
 Host-side examples: [nginx](../../deploy/external-nginx.conf), [Traefik](../../deploy/external-traefik.yml), [Cloudflare Tunnel](../../deploy/external-cloudflared.yml). [CI](../../scripts/check-external-proxy.ts) tests HTTPS/WSS and forwarding on nginx/Traefik and validates tunnel ingress. Check live Tunnel HTTPS, redirect and authenticated WSS after setting up the zone.
 
 ## Database deployment and upgrade (#194 B)
-- The app needs UTF-8 PostgreSQL 18.6–18.x with Unicode 16.0 and Search writer parity. Compose runs PostgreSQL as `fukulow`. One-shot `migrate` uses the owner URL. App waits and uses `fukulow_app`. Standalone uses `DATABASE_URL`.
-- Startup checks the app role, migration history, `statement_timeout=10s` and `jit=off` before serving. Connection parameters override URL/role/database defaults. Use HTTP readiness. Migrations disable statement/transaction timeouts and bound lock waits at 5 s.
-- `fukulow_app` is LOGIN without superuser, CREATEDB, CREATEROLE, INHERIT, REPLICATION or BYPASSRLS. It owns nothing and has no memberships. It gets CONNECT, schema USAGE, table DML and sequence USAGE. Exceptions are SELECT/INSERT on the mutation log, SELECT/INSERT and mutable-column UPDATE on Messages, SELECT on migration history and no Organization epoch writes. No CREATE, TEMP, TRUNCATE or trigger changes. Other databases keep PUBLIC privileges. The app executes `fukulow_setup_required()` with PUBLIC denied. RLS scopes runtime to the current Organization or read-only Account Membership lookup. Owner access covers migrations, backup and generation rotation.
-- Bundled initdb runs `deploy/init-db-roles.sh` on new volumes only. Set distinct passwords with a URL-safe `POSTGRES_APP_PASSWORD`. With writers stopped, `docker compose run --rm migrate roles` needs a superuser and sets password and grants idempotently with diagnostic suppression. Pull the [release](#releases-808) and use `docker compose up -d` for ordinary upgrades. Recreate app on password rotation. Preserve the volume. A missing runtime role makes `migrate` fail before schema changes.
-- The [populated-volume check](../../scripts/check-db-upgrade.ts) uses an isolated base volume and candidate image. Restore with `--no-owner --no-acl`, then reapply current grants. See [recovery](#production-recovery-maintainer-operated).
+- Require UTF-8 PostgreSQL 18.6–18.x, Unicode 16.0 and Search writer parity. Compose migrates as owner `fukulow` before app starts as `fukulow_app`. Standalone uses `DATABASE_URL`.
+- Startup checks role, migration history, `statement_timeout=10s` and `jit=off`. Connection parameters take precedence. Use HTTP readiness. Migrations disable statement/transaction timeouts with 5 s lock waits.
+- `fukulow_app` is LOGIN without superuser, CREATEDB, CREATEROLE, INHERIT, REPLICATION or BYPASSRLS. It owns nothing and has no memberships. It gets CONNECT, schema USAGE, table DML and sequence USAGE. Exceptions are SELECT/INSERT on the mutation log, SELECT/INSERT and mutable-column UPDATE on Messages, SELECT on migration history and no Organization epoch writes. No CREATE, TEMP, TRUNCATE or trigger changes. Other databases keep PUBLIC privileges. Setup has app-only EXECUTE. RLS scopes runtime to its Organization or read-only Account Membership lookup. Owner handles migrations, backup and generation rotation.
+- Initdb runs `deploy/init-db-roles.sh` on new volumes. Set distinct passwords and URL-safe `POSTGRES_APP_PASSWORD`. With writers stopped, run `docker compose run --rm migrate roles` as superuser to apply password/grants idempotently. Missing role aborts migration before DDL. For upgrades pull the [release](#releases-808) and run `docker compose up -d`. Recreate app on password rotation and preserve the volume.
+- [Populated-volume upgrade check](../../scripts/check-db-upgrade.ts) · [Restore](#production-recovery-maintainer-operated)
+
+### Shared Unread positions (#1330)
+
+Keep production off. For tests, the owner inserts the Organization UUID into `public.unread_snapshot_enabled`. Deleting that row stops snapshot creation. GC still reclaims the Organization's unreferenced snapshots. Keep snapshot-aware readers.
+
+To convert forward, set local `fukulow.organization_id` in each owner READ COMMITTED transaction. Call `public.unread_snapshot_convert(org, channel, member)` until each pointer clears. Require an empty `message_counts_check(org)`. Older binaries need a pre-upgrade restore.
+
+### Search term maintenance
+
+Set `ORG` to the Organization UUID. Both use the app's `fukulow_app` `DATABASE_URL`. For standalone, omit the Compose prefix.
+
+```sh
+docker compose exec -T app fukulow-server search-terms verify "$ORG"
+docker compose exec -T app fukulow-server search-terms repair "$ORG"
+```
+
+Traffic may continue. Verify is read-only. Repair re-verifies. Rerun if interrupted. Exit 0 clean, 1 mismatch, 2 incomplete/error. Counts cover completed checks. Wrong timestamps count as extra. Each pass shows failure totals and ≤20 IDs with reasons. `log_min_duration_statement` can log terms.
 
 ### Create replay cutover (#620)
 
-Close ingress and stop all writers. Take and [drill](#disposable-restore-drill) a pre-upgrade backup. For standalone preflight, pipe `node scripts/replay-cutover.ts validate-sql` to owner `psql -X -v ON_ERROR_STOP=1` with shell pipefail. On Compose use `docker compose exec -T db psql -U fukulow -d fukulow -X -v ON_ERROR_STOP=1`. The read-only preflight can run before the outage.
+Optional read-only preflight before outage: pipe `node scripts/replay-cutover.ts validate-sql` with shell pipefail to owner `psql -X -v ON_ERROR_STOP=1`. On Compose use `docker compose exec -T db psql -U fukulow -d fukulow -X -v ON_ERROR_STOP=1`. Close ingress, stop all writers, then take and [drill](#disposable-restore-drill) a pre-upgrade backup.
 
-With writers still stopped, use the matching release’s `docker compose run --rm --no-deps migrate`. Validation and swap commit atomically. A mismatch aborts. The lock-wait cap does not bound the validation or copy. Pipe `verify-sql` from the same tool to owner psql, rotate all generations via recovery step 6, then start the matching app and verify before reopening. To roll back after commit, restore the pre-upgrade backup with the matching old release via [production recovery](#production-recovery-maintainer-operated), including C8 rotation.
+Keep writers stopped. With the matching release run `docker compose run --rm --no-deps migrate`. Validation and swap commit atomically or abort on mismatch. Lock-wait cap excludes validation and copy. Pipe the tool's `verify-sql` to owner psql, rotate all generations per recovery step 6, then start the matching app and verify before reopening. After commit, roll back with the backup and matching old release via [production recovery](#production-recovery-maintainer-operated), including C8 rotation.
 
-`node scripts/replay-cutover.ts rehearse [channels [messages-per-channel [members]]]` uses disposable PostgreSQL and reports phase timings. Full scale requires maintainer go.
+`node scripts/replay-cutover.ts rehearse [channels [messages-per-channel [members]]]` reports phase timings on disposable PostgreSQL. Full scale needs maintainer approval.
 
 ### External PostgreSQL (#810)
 
@@ -45,12 +62,7 @@ With writers still stopped, use the matching release’s `docker compose run --r
 To leave bundled: stop writers, back up, restore externally, stop the bundled DB as configured; keep its volume. Upgrade or rotation: back up and drill, pull the release, stop writers, rerun step 3 (rotation: new `POSTGRES_APP_PASSWORD`, matching URL), then step 4's `up`.
 
 ## Deployment (#194 C)
-- `FUKULOW_SEARCH_ENGINE` is the search switch (`disabled` in Compose; `d3r` via `services.app.environment` for dev/test pending #689). Stack the applicable Compose overlays.
-
-| Proxy | Bundled PostgreSQL | External PostgreSQL |
-|---|---|---|
-| `caddy`, `nginx`, `none` | `disabled` or `d3r` | `disabled` or `d3r` |
-
+- All Compose proxy/DB combinations support `FUKULOW_SEARCH_ENGINE=disabled` (default) or `d3r` (dev/test via `services.app.environment` pending #689). Stack applicable overlays.
 - UID/GID 10001 runs the root-owned binary. Pin base and deployment/load images by tag and registry-verified multi-platform SHA-256. Review and check weekly Dockerfile/Compose Dependabot updates.
 - App/migrate use read-only roots, no writable mounts/tmpfs, drop ALL capabilities and forbid new privileges in deployment/load, on fresh installs and upgrades. DB/proxy keep separate state. [Invariants](../invariants/deployment.md)
 - App and bundled proxies send COOP `same-origin` and the same empty `Permissions-Policy` allowlists on successes, 404s and upstream errors. Unlisted features keep browser defaults (no wildcard); editing/paste works. Proxies replace app copies via Caddy’s shared normal/error policy and nginx’s http-scope `add_header ... always` without child overrides.
@@ -154,18 +166,21 @@ Use a valid signed-in Member’s cookie jar (0600, outside checkout) and a base6
 [R2 backup, alert and restore gates](#operator-runbook-and-production-hold-316) still apply. Keep credentials, endpoints and account values private. The maintainer owns provisioning, contracts, DNS, certificates, credentials, deployment and lifting the restriction. #285 stays blocked. [Workflow §12](../workflow.md#12-needs-the-maintainer)
 
 ## Send limit (#306)
-- `FUKULOW_SEND_BURST` (tokens, default 10) and `FUKULOW_SEND_REFILL_PER_SECOND` (tokens/s, default 1) size each (Organization, Member) bucket. Each accepts integers 1..=1,000,000. Standalone uses the default if unset. Empty, zero or invalid values fail startup. [S6](realtime.md#real-time-sync-contract)
-- Compose substitutes defaults for unset/empty. Keep production at 10 and 1/s. CI raises limits only for light k6/browser tests using one Member.
-- Restart to apply changes. In-process buckets start full. Only size/refill change. Authorization order, idempotency, waiter/key/bucket caps and fail-closed 503 still apply.
+- Per (Organization, Member), `FUKULOW_SEND_BURST` and `FUKULOW_SEND_REFILL_PER_SECOND` default to 10 and 1. The separate `FUKULOW_REACTION_BURST` and `FUKULOW_REACTION_REFILL_PER_SECOND` default to 20 and 2. Each accepts 1..=1,000,000. Restart to apply. Buckets start full.
+- Compose treats empty send settings as unset. Standalone and Reaction settings reject empty values. Keep production send defaults. CI can raise them for tests.
+- Reaction writes are available only in server tests until client convergence ships (#629).
 
 ## HTTP availability
 - `/api/v1/health` is liveness only (plain `ok`, no DB/worker check), subject to shutdown below. Internal `GET /api/v1/ready` returns 200 plain `ok` after DB `SELECT 1` and bounded cleanup succeed, provided the fallback supervisor has not observed an abnormal exit. Unstarted is normal. The latch does not detect a hung worker or an exit the supervisor has yet to observe.
 - Readiness failure returns 503 `ErrorBody` `not_ready`, `Retry-After: 1`, without internal details. Health and readiness are no-store. Worker failures need process replacement (#163). DB recovery can restore readiness in-process.
-- Overlapping readiness callers share one check and its result. The next caller after completion runs a fresh check. Acquire, query and explicit return each get 200 ms (600 ms total). Errors or query cancellation detaches/drops the socket. Return cancellation/timeout drops its socket and permit. Admission lasts through return/discard, even if the HTTP caller disconnects. Readiness uses at most one FIFO app-pool slot and no send/watermark permits (#156/#158).
-- Compose app/load runs `fukulow-server probe` every 10 s (1 s internal / 2 s Compose timeout, 3 failures, 10 s startup allowance). The binary probes readiness on `FUKULOW_ADDR` (default `0.0.0.0:8080`), mapping wildcard IPs to loopback and trying resolved addresses within one deadline. A separate current-thread runtime exits without waiting for stalled blocking DNS. No extra ports or changes to server runtime/shutdown.
+- Overlapping readiness callers share one result. The first caller after completion starts a new check. Acquire, query and return each get 200 ms (600 ms total). Errors or query cancellation discard the socket. Return cancellation or timeout drops the socket and permit. Admission lasts through cleanup even on disconnect. Readiness uses at most one FIFO app-pool slot and no send/watermark permits (#156/#158).
+- Compose app/load runs `fukulow-server probe` every 10 s (1 s internal and 2 s Compose timeouts, 3 failures, 10 s startup allowance). It probes `FUKULOW_ADDR` (default `0.0.0.0:8080`), maps wildcard IPs to loopback and tries resolved addresses within one deadline. Its own current-thread runtime exits without waiting for stalled DNS.
 - Probes bypass both proxies, which 404 the exact `/api/v1/ready` path and still route `/api/v1/health`. Proxy depends on `service_started`. Unhealthy alone never restarts Compose, which retains #163 abnormal-exit recovery and `restart: unless-stopped`.
 - On graceful shutdown outer middleware rejects new API requests, including health and WebSocket handshakes, before auth, extraction or admission. It sends 503 JSON `ErrorBody` `shutting_down`, jittered `Retry-After` of 1–5 seconds and no-store.
-- Retry after `Retry-After`, keeping send `client_message_id` (C6). Capacity refusals affect one operation and have the same retry range/no-store: 503 `send admission unavailable` (full queue or 30 s wait expiry, before persistence) and 503 `projection admission unavailable`.
+- Honor `Retry-After`. Reuse the send `client_message_id` (C6) on retries, including after later receipt lookup failures. Capacity refusals are operation-scoped 503s with the shutdown retry range and no-store.
+  - `send admission unavailable` covers preflight acquire timeout before charge and a full queue or 30 s wait expiry before persistence.
+  - `projection admission unavailable` covers projection or watermark refusal.
+  - `channel list admission unavailable` covers queue saturation or expiry before the snapshot. Queued lists can run or expire during shutdown.
 
 ## Logs and aggregates (#198 B)
 
@@ -180,12 +195,14 @@ Read stderr JSON with `docker compose -f compose.yml logs --no-log-prefix --sinc
 
 ### Application pool statistics (#426)
 
-- Emit one JSON line with `fields.event=pool_stats`, `version=2` every 1 s (first after 1 s), skipping missed ticks. `sample_sequence` starts at 1. `sample_elapsed_ms` measures monotonic time since the prior sample (or reporter start). `interval_ms=1000` is the target. Check gaps before reading occupancy. Never fabricate missing samples.
-- All app acquisitions after SQLx connects use measured checkouts, including scoped transactions, one-statement queries, readiness, detached workers and sign-out revocation, sends, setup status and pre-transaction check, Account Session/Invite/security lookups and startup migration/session validation. The locked setup recheck reuses its transaction connection. Direct SQLx pool acquisition/executors are for owner commands and test fixtures only. `FUKULOW_DB_MAX_CONNECTIONS` defaults to 20 (3..=100). `FUKULOW_DB_ACQUIRE_TIMEOUT_MS` defaults to 5000 (1..=5000 ms). Invalid values stop startup. Neither changes work deadlines.
+- Emit one JSON line per pool (`general`, `send_preflight`, `send_admitted`) with `fields.event=pool_stats`, `version=3` every 1 s (first after 1 s), skipping missed ticks. `sample_sequence` starts at 1. `sample_elapsed_ms` measures monotonic time since the prior sample (or reporter start). `interval_ms=1000` is the target. Check gaps before reading occupancy. Never fabricate missing samples.
+- Measure all runtime checkouts, including startup validation. Locked setup reuses its checkout.
+- `FUKULOW_DB_MAX_CONNECTIONS` defaults to 20 (3..=100). `FUKULOW_DB_SEND_CONNECTIONS` and `FUKULOW_DB_SEND_PREFLIGHT_CONNECTIONS` default by total (4 and 2 at 20). Overrides (1..=8 each) must leave a general connection. `FUKULOW_DB_ACQUIRE_TIMEOUT_MS` defaults to 5000 ms (1..=5000). Work deadlines stay fixed.
+- `FUKULOW_CHANNEL_LIST_CONCURRENCY` defaults to general pool size minus 2, clamped to 1..=6. Override range is 1..=clamp(general − 2, 1, 32). Invalid settings stop startup.
 - `coverage="application_after_connect"`, `uncovered_paths="startup_connect,migration_commands"`. Initial SQLx connection checkout and one-shot owner commands are excluded. Pool maintenance is also unmeasured. Connection failure at serving startup has no sample. These exclusions do not create request-time gaps.
 - Wait buckets are inclusive and cumulative in microseconds, with `wait_count` as +∞. Round waits up so values just over 10/50 ms cannot enter those budget buckets. Each success, failure or cancellation counts once at completion. In-flight waits enter a later window. [Wait and occupancy fields](../../server/src/database/stats.rs)
 - Outcomes are cumulative success, SQLx `PoolTimedOut`, pool closed, I/O, database, other and cancelled. `waiting` gauges in-flight checkouts. Record the final result, including when SQLx retries a connection error and returns `PoolTimedOut`. Dropped acquires count as cancelled, without distinguishing caller disconnect from deadline. [Pool outcome fields](../../server/src/database/stats.rs)
-- `in_use` is SQLx size minus idle (clamp idle to size as reads can race returns/maintenance). `idle` is the idle count. Each line adds one sampled occupancy observation. `occupancy_count` is +∞. Derive p95 from bucket deltas or raw samples, sampled peak from max `in_use`. Each cut emits checkout/acquire peaks and seeds the next interval with live counts. Invalid peaks are flagged. Watermark timing uses sparse cumulative positional bins.
+- `in_use` is SQLx size minus idle (clamp idle to size as reads can race returns/maintenance). `idle` is the idle count. Each line adds one sampled occupancy observation. `occupancy_count` is +∞. Derive p95 from bucket deltas or raw samples, sampled peak from max `in_use`. Each cut emits checkout/acquire peaks and seeds the next interval with live counts. Invalid peaks are flagged. Only general carries watermark bins.
 - For a window subtract cumulative endpoint values. The first bucket reaching ceil(q × delta count) bounds percentile q. Exact edges 10,000/50,000 µs and 24/32 allow DM budget checks without interpolation. Require delta `acquire_timeout=0` for no timeout. Review cancellation and other error deltas separately. Expose missing baselines/samples/lines and process replacement to the runner. Process replacement resets counters and concurrent reads make snapshots approximate. No SQL, raw errors, tenant IDs, credentials or request context.
 
 ## Operations: backup and restore (#198 C)
@@ -217,7 +234,7 @@ Schedule daily (e.g. 02:15 UTC). Provision space and check free space/success da
 
 Use a dedicated R2 backup bucket separate from future images, with no lifecycle expiry. VPS token is restricted to backup objects. Keep image credentials out of backups. Checker reads/deletes backups and only lists images for capacity. Maintainer holds a separate read-only restore token. Keep user-owned 0600 token/config files outside checkout, Compose environment and app. Diagnostics/events reveal no private values.
 
-Tracked systemd units match `backupSchedule` in `scripts/backup-r2.ts`: daily 02:15 UTC with persistent catch-up. Hourly Worker cron invokes one named SQLite Durable Object (DO) independently of the VPS. Installation and production activation require approval. After preflight and immediately before PostgreSQL 18 custom dump, timestamp a conservative capture bound. After structural check, encrypt to an age X25519 public recipient and upload ciphertext only. Maintainer keeps the identity offline in at least two places.
+Tracked systemd units match `backupSchedule` in `scripts/backup-r2.ts`: daily 02:15 UTC with persistent catch-up. Hourly Worker cron invokes one named SQLite Durable Object (DO) independently of the VPS. After preflight and immediately before PostgreSQL 18 custom dump, timestamp a conservative capture bound. After structural check, encrypt to an age X25519 public recipient and upload ciphertext only. Maintainer keeps the identity offline in at least two places.
 
 Write `backups/<capture-UTC>-<attempt>/archive.dump.age`, then `manifest.json`, then `verified.json`. Strict v1 manifest records capture time, PG major, positive plaintext/ciphertext sizes, their SHA-256 and recipient SHA-256. Marker records manifest SHA-256 and verification time. PUT uses hex SigV4 SHA-256 and base64 checksum. HEAD enables checksum mode and verifies size/checksum. Fully GET-verify archive and manifest before marker, then verify marker too. curl retries all errors (three retries, bounded time). Reconcile uncertain PUT with HEAD. Mismatch abandons the generation and retries a fresh suffix (max three attempts), without overwriting uncertain objects.
 
@@ -235,7 +252,7 @@ VPS uses only the local backup lock. DO sets live busy before first await and ta
 
 ### Worker configuration and free-tier budget (#316)
 
-`workers/backup-checker/wrangler.toml` specifies hourly cron, one named DO, `new_sqlite_classes` and only bucket placeholders. No deployment, login or live probes before approval. After approval substitute buckets and privately set Worker secrets `DISCORD_WEBHOOK_URL`, `ANALYTICS_URL`, `ANALYTICS_TOKEN`, `ANALYTICS_ACCOUNT`. Images permit list only. Backups allow paginated list, HEAD with stored SHA-256, JSON GET ≤16 KiB and guarded deletion. Notifiers share fixed event text. Fetches time out after 30 s. Discord retries transport/429/5xx up to three attempts with `Retry-After` ≤30 s.
+`workers/backup-checker/wrangler.toml` specifies `new_sqlite_classes` and only bucket placeholders. After approval substitute buckets and privately set Worker secrets `DISCORD_WEBHOOK_URL`, `ANALYTICS_URL`, `ANALYTICS_TOKEN`, `ANALYTICS_ACCOUNT`. Images permit list only. Backups allow paginated list, HEAD with stored SHA-256, JSON GET ≤16 KiB and guarded deletion. Notifiers share fixed event text. Fetches time out after 30 s.
 
 Budget Workers Free limits of 50 external fetches, 1,000 internal-service subrequests (R2/DO) and six open connections per invocation. One counter checks before each analytics/Discord fetch. Allow 12 at most, nine normal and three reserved for `checker-failed` only. Expected worst case 4 analytics + 3 summary + 3 failure = 10. Exhausting normal allowance fails the run and invokes the reserved notifier even when analytics would otherwise return unknown. Reserve guarantees attempts within ownership/deadline fences. Receipt depends on provider/network.
 
@@ -253,7 +270,7 @@ After approval measure a representative encrypted dump before fixing the propose
 
 An abandoned partial freezes pruning when newest upload reaches six hours, even after a successful retry. Pause backup/copy writers and automatic pruning. Inspect the exact prefix and confirm no upload is still active. Verify a separate complete replacement with the shared predicate and full archive read-back/hash. Preserve ≥30 verified backups, a fresh newest capture and latest drilled copy/source. Record the prefix/reason privately. If still locked, resume scheduled backups with pruning frozen, then repeat all checks after expiry. Once every object is past its 35/40-day prefix lock, remove only that abandoned prefix, marker first if present, then manifest/archive. Never bypass locks or fabricate markers. Re-list and validate, resolve other malformed prefixes, resume writers/checker and confirm freeze alert clears. On any failed check keep pruning frozen and investigate.
 
-Platform/channel outages or missed messages can hide alerts. Use daily alive and weekly manual newest-capture checks during early dogfooding. Inspect growth at 70%. At 90% promptly reduce optimized image variants, consider stronger compression or regenerable data exclusions, then seek paid-usage approval or move provider. Keep image originals for download. Never delete originals, cut retention or refuse backups to save cost. R2 has no spending cap and alerts cannot enforce a billing ceiling. Standard only, with no billable setting enabled.
+Platform/channel outages or missed messages can hide alerts. Use daily alive and weekly manual newest-capture checks during early dogfooding. Inspect growth at 70%. At 90% promptly reduce optimized image variants, consider stronger compression or regenerable data exclusions, then seek paid-usage approval or move provider. Keep originals downloadable. Never delete them, cut retention or refuse backups to save cost. R2 has no spending cap. Alerts cannot cap bills.
 
 Credential-free VPS wiring pending activation
 - `node scripts/backup-r2-daily.ts <operator-config>` reads owned 0600 external JSON with absolute file paths using `directory` (0700), `recipientFile` (owned 0600 public age recipient), `curlConfigFile`, `baseUrl`, `notifierConfigFile`. On failure attempt `backup-failed` and exit 1 with fixed diagnostics. Success prints fixed text. The local lock covers all work including final newest read-back.
@@ -264,9 +281,7 @@ Credential-free VPS wiring pending activation
 
 ### Mock stage and production gates (#316)
 
-Adapter tests use local fakes. Before production verify provider checksum, pagination, retention, analytics query/schema/permissions (including actionType grouping), DO lifecycle and Free CPU/subrequest budgets in an approved real environment. [Activation gate](#operator-runbook-and-production-hold-316)
-
-Before production, follow the approved-bucket verification procedure above. Require SigV4, checksum and Bucket Lock denial checks, and confirm enforcement during the 35/40-day lock windows.
+Adapter tests use local fakes. Before production verify provider pagination, retention, analytics query/schema/permissions (including actionType grouping), DO lifecycle and Free CPU/subrequest budgets in an approved real environment. Require SigV4, checksum and Bucket Lock denial checks, and confirm enforcement during the 35/40-day lock windows. [Activation gate](#operator-runbook-and-production-hold-316)
 
 ### Disposable restore drill
 
@@ -300,7 +315,7 @@ Run each recovery command after its predecessor succeeds. Keep stderr private.
 
    Session revocation leaves permissions unchanged. Reconcile deactivation/reactivation, Organization Memberships, all Roles, private grants/removals and Membership revisions against incident records. Apply reviewed Organization-scoped corrections without blindly reactivating/copying grants. For unknown changes close affected access pending maintainer resolution.
 4. Before the database-name switch, compare the versions and checksums in `public._sqlx_migrations` against the matching release’s migrations and verify all rows have `success=true`. Compare Organization/Account/Member/Channel/Message counts with records. Verify public/private history and attribution, watermark coverage (matching release; #620 uses `verify-sql`), all constraints validated and indexes valid. Run the drill’s `pg_amcheck`, then `ANALYZE`. Resolve failures before switch. Checks cannot recover post-capture writes.
-5. Keep app stopped, confirm names and connect through `docker compose -f compose.yml exec -T db psql -X -U fukulow -d postgres -v ON_ERROR_STOP=1`. Block and terminate original connections, then rename. Run each statement successfully outside a transaction.
+5. Keep app stopped, confirm names and connect through `docker compose -f compose.yml exec -T db psql -X -U fukulow -d postgres -v ON_ERROR_STOP=1`. Block and terminate original connections, then rename. Run each statement outside a transaction.
 
    ```sql
    ALTER DATABASE fukulow WITH ALLOW_CONNECTIONS false;
@@ -310,11 +325,11 @@ Run each recovery command after its predecessor succeeds. Keep stderr private.
    ```
 
    Confirm the new DB is connectable and original closed. On failure inspect names/state and stay stopped without dropping/overwriting. To revert, stop writers, preserve both, rename deliberately, enable only the chosen DB and repeat Session/permission corrections for either copy. Keep the incident copy until maintainer acceptance.
-6. After switching names, reapply the app role/password and database grants, including default privileges omitted by `--no-acl`, with matching code (`docker compose -f compose.yml run --rm migrate roles`), using private `POSTGRES_APP_PASSWORD` and no role passwords from SQL. Before starting app or reopening traffic, run matching migrations if required and rotate every restored Organization with `docker compose -f compose.yml run --rm --no-deps --entrypoint fukulow-server migrate rotate-history-generation --all`. Use an Organization UUID instead for a scoped destructive/incompatible replacement. Even if restored counters exceed old cursors, never serve the restored UUID. Startup never rotates. Stay stopped if a step fails. With ingress closed, start matching app (`docker compose -f compose.yml up -d --no-deps app`). Check startup/migrations, liveness, fresh Sign in, old cookie/bearer rejection, Organization isolation and private denial. From a fresh browser check authorized history, send/retry and live delivery. Reopen after maintainer accepts permissions/checks, then take and drill a new backup.
+6. After switching names, reapply the app role/password and grants omitted by `--no-acl` with the matching release (`docker compose -f compose.yml run --rm migrate roles`), using private `POSTGRES_APP_PASSWORD` and no role passwords from SQL. Before starting app or reopening traffic, run matching migrations if required and rotate every restored Organization with `docker compose -f compose.yml run --rm --no-deps --entrypoint fukulow-server migrate rotate-history-generation --all`. Use an Organization UUID instead for a scoped destructive/incompatible replacement. Rotate even if restored counters exceed old cursors. Keep writers stopped on failure. With ingress closed, start matching app (`docker compose -f compose.yml up -d --no-deps app`). Check startup/migrations, liveness, fresh Sign in, old cookie/bearer rejection, Organization isolation and private denial. From a fresh browser check authorized history, send/retry and live delivery. Reopen after maintainer accepts permissions/checks, then take and drill a new backup.
 7. Rehearse C8 in isolation with writes paused. Hold a cursor N newer than the backup. Restore and reconnect below N, then verify `subscribed.caught_up_seq=K` below the sent `after_seq=N`, window/cursor discard, unsubscribe, latest bootstrap and live delivery without stale collisions. Unknown sends keep `client_message_id`. Clamp never auto-resends. Use fresh Sign in/history in production and never admit revived Sessions. Also rehearse rotation when restored counters exceed the old cursor. Old-generation subscribe returns `history_generation_changed`, all held Channels reset, pending-send keys survive and bootstrap uses the explicit event watermark even with no visible Messages. Run the server/web recovery suites and Compose generation E2E. [Server](../invariants/realtime.md) · [Client and shared fixtures](../invariants/sync.md)
 
 ### Recovery window
 
-RPO target 24 h (#296) is measured from capture of the newest verified off-VPS snapshot. Job start, copy and verification timestamps do not count. There is no RPO guarantee or RTO target. Assess loss from the newest verified accessible off-VPS snapshot. Later writes may be lost. Daily gaps include interval plus dump/copy lag and grow on failures or loss of VPS-only copies. Daily backup/copy/hash and alerts on failure or capture age ≥24 h remain mock only under #316. WAL archiving/PITR wait until after first dogfooding (#285). Measure representative recovery hardware before estimating downtime.
+RPO target 24 h (#296) and loss estimates use capture time of the newest accessible, verified off-VPS snapshot. Job start, copy and verification times do not count. Later writes may be lost. There is no RPO guarantee or RTO target. Daily gaps include interval plus dump/copy lag and grow on failures or loss of VPS-only copies. Daily backup/copy/hash and alerts on failure or capture age ≥24 h remain mock only under #316. WAL archiving/PITR wait until after first dogfooding (#285). Measure representative recovery hardware before estimating downtime.
 
 Initial drill conditions, result and timing limits: [measurements: backup restore drill](../measurements.md#backup-restore-drill-198-c).

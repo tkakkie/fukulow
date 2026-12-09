@@ -29,7 +29,7 @@ describe('Timeline, MessageRow and Workspace component states (docs/ui.md §3, �
   it.each(['Timeline', 'TopicView', 'ReplyPanel'] as const)('%s explains an archived send refusal in Japanese', async view => {
     const net = fakeNetwork()
     const message = { ...record(1, 'A'), topic_id: view === 'TopicView' ? 'T' : null }
-    net.pages.A = ok({ history_generation: message.history_generation, as_of_seq: 1, messages: [message], has_more: false })
+    net.pages.A = ok({ history_generation: message.history_generation, as_of_seq: 1, observed_seq: 1, messages: [message], has_more: false })
     const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...net.options() })
     net.lists[0].resolve(ok({ history_generation: message.history_generation, channels: [channel('A')] }))
     const host = dom.doc.createElement('div'); dom.doc.body.appendChild(host)
@@ -176,7 +176,7 @@ describe('Timeline, MessageRow and Workspace component states (docs/ui.md §3, �
     const net = fakeNetwork()
     const session = createSession({ selfId: 'me', onEnded: () => {}, ...net.options('me') })
     net.socket.onReady()
-    net.pages.general = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(1, 'general')]).at(-1)?.created_seq ?? 0,  messages: [record(1, 'general')], has_more: false })
+    net.pages.general = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(1, 'general')]).at(-1)?.created_seq ?? 0, observed_seq: ([record(1, 'general')]).at(-1)?.created_seq ?? 0,  messages: [record(1, 'general')], has_more: false })
     net.lists[0].resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [channel('general')] }))
     await settle(); net.subscribed('general', 1); await settle()
     const ch = syncAdapter(session.sync).channel('general')
@@ -204,6 +204,7 @@ describe('Timeline, MessageRow and Workspace component states (docs/ui.md §3, �
     const host = dom.doc.createElement('div')
     dom.doc.body.appendChild(host)
     const instance = mount(MessageRow, { target: host as unknown as Element, props: {
+      bodyId: 'test-message',
       body: '本文', senderName: senderName({ id: 'author', name: '田中', deactivated: true }),
     } })
     flushSync()
@@ -219,7 +220,7 @@ describe('Timeline, MessageRow and Workspace component states (docs/ui.md §3, �
     const net = fakeNetwork()
     const session = createSession({ selfId: 'me', onEnded: () => {}, ...net.options('me') })
     net.socket.onReady()
-    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0,  messages: [record(100)], has_more: false })
+    net.pages.A = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(100)]).at(-1)?.created_seq ?? 0, observed_seq: ([record(100)]).at(-1)?.created_seq ?? 0,  messages: [record(100)], has_more: false })
     net.lists[0].resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [channel('A')] }))
     await settle()
     net.subscribed('A', 100)
@@ -282,6 +283,7 @@ describe('Timeline, MessageRow and Workspace component states (docs/ui.md §3, �
     const rowInstance = mount(MessageRow, {
       target: host as unknown as Element,
       props: {
+        bodyId: 'test-message',
         body: 'ターゲット利用不可の本文',
         pendingStatus: 'failed',
         retryable: true,
@@ -311,7 +313,7 @@ describe('Timeline, MessageRow and Workspace component states (docs/ui.md §3, �
     const session = createSession({ selfId: 'me', onEnded: () => {}, ...net.options('me') })
     net.socket.onReady()
     const confirmed = { ...record(1, 'general'), body: 'アクセス喪失前に読み込んだメッセージ' }
-    net.pages.general = ok({ history_generation: confirmed.history_generation, as_of_seq: 1, messages: [confirmed], has_more: false })
+    net.pages.general = ok({ history_generation: confirmed.history_generation, as_of_seq: 1, observed_seq: 1, messages: [confirmed], has_more: false })
     net.lists[0].resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [channel('general', 'general')] }))
     await settle()
     net.subscribed('general', 1)
@@ -410,7 +412,7 @@ describe('Timeline, MessageRow and Workspace component states (docs/ui.md §3, �
     const net = fakeNetwork()
     const session = createSession({ selfId: 'me', onEnded: () => {}, ...net.options('me') })
     net.socket.onReady()
-    net.pages.general = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0,  messages: [], has_more: false })
+    net.pages.general = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, observed_seq: 0,  messages: [], has_more: false })
     net.lists[0].resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [channel('general', 'general')] }))
     await settle()
     net.subscribed('general', 0)
@@ -540,8 +542,9 @@ describe('Timeline, MessageRow and Workspace component states (docs/ui.md §3, �
     const m2 = { ...record(2, 'c1'), body: '2件目' }
     const m3 = { ...record(3, 'c1'), body: '3件目' }
 
-    net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 3,
+      observed_seq: 3,
       has_more: false,
       items: [
         { kind: 'message', message: m1 },
@@ -549,7 +552,7 @@ describe('Timeline, MessageRow and Workspace component states (docs/ui.md §3, �
         { kind: 'message', message: m3 },
       ],
     })
-    net.replyChains[`c1:${m2.id}`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([m2]).at(-1)?.created_seq ?? 0,
+    net.replyChains[`c1:${m2.id}`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([m2]).at(-1)?.created_seq ?? 0, observed_seq: ([m2]).at(-1)?.created_seq ?? 0,
       root_id: m2.id,
       messages: [m2],
       has_more: false,
@@ -691,10 +694,10 @@ describe('Search result navigation', () => {
     const options = net.options()
     const message = (seq: number) => ({ ...record(seq), topic_id: topicId })
     const history_generation = message(1).history_generation
-    net.pages.A = ok({ history_generation, as_of_seq: 100, messages: [message(100)], has_more: false })
+    net.pages.A = ok({ history_generation, as_of_seq: 100, observed_seq: 100, messages: [message(100)], has_more: false })
     const older = deferred<api.Result<api.MessagePage>>()
     const read = async (query?: api.ListMessagesQuery) => query?.before_seq === 4 ? older.promise
-      : ok({ history_generation, as_of_seq: 100, messages: query?.after_seq === 3 ? [message(4), message(5), message(6)] : [message(100)], has_more: false })
+      : ok({ history_generation, as_of_seq: 100, observed_seq: 100, messages: query?.after_seq === 3 ? [message(4), message(5), message(6)] : [message(100)], has_more: false })
     const normalTimeline = options.topicsApi!.listTimeline
     options.topicsApi!.listTimeline = async (id, query, signal) => {
       if (!signal || !query) return normalTimeline(id, query)
@@ -709,7 +712,7 @@ describe('Search result navigation', () => {
       await settle()
       app.navigation.openSearchResult('org', { channelId: 'A', topicId, messageId: 'id4', createdSeq: 4 })
       await settle()
-      older.resolve(ok({ history_generation, as_of_seq: 100, messages: [message(1), message(2), message(3)], has_more: false }))
+      older.resolve(ok({ history_generation, as_of_seq: 100, observed_seq: 100, messages: [message(1), message(2), message(3)], has_more: false }))
       await settle()
       const selected = app.host.querySelector('.ui-message-row--search-match')!
       expect(selected.closest('[data-message-id]')?.getAttribute('data-message-id')).toBe('id4')
@@ -724,7 +727,7 @@ describe('Search result navigation', () => {
     const net = fakeNetwork()
     const options = net.options()
     const history_generation = record(1).history_generation
-    net.pages.A = ok({ history_generation, as_of_seq: 100, messages: [record(100)], has_more: false })
+    net.pages.A = ok({ history_generation, as_of_seq: 100, observed_seq: 100, messages: [record(100)], has_more: false })
     const normalTimeline = options.topicsApi!.listTimeline
     options.topicsApi!.listTimeline = async (id, query, signal) => signal && query
       ? ok(messageTimeline([record(40), ...Array.from({ length: 30 }, (_, index) => record(71 + index))], 100, query))
@@ -762,9 +765,9 @@ describe('Search result navigation', () => {
     const root = record(1)
     const hit = { ...record(35), reply_to: root.id, reply_root_id: root.id }
     const sibling = { ...hit, ...record(36), reply_to: root.id, reply_root_id: root.id }
-    net.pages.A = ok({ history_generation: root.history_generation, as_of_seq: 100, messages: [record(100)], has_more: false })
+    net.pages.A = ok({ history_generation: root.history_generation, as_of_seq: 100, observed_seq: 100, messages: [record(100)], has_more: false })
     const chain = (messages: api.Message[]) => ok(replyPage({ history_generation: root.history_generation,
-      as_of_seq: 110, root_id: root.id, messages, has_more: false }))
+      as_of_seq: 110, observed_seq: 110, root_id: root.id, messages, has_more: false }))
     net.replyChains['A:id35:34'] = chain([hit])
     net.replyChains['A:id35:10'] = chain([hit, sibling])
     net.replyChains['A:id34:33'] = chain([hit])
@@ -796,7 +799,7 @@ describe('Search result navigation', () => {
     const net = fakeNetwork()
     const options = net.options()
     const history_generation = record(1).history_generation
-    net.pages.A = ok({ history_generation, as_of_seq: 500, messages: [record(500)], has_more: false })
+    net.pages.A = ok({ history_generation, as_of_seq: 500, observed_seq: 500, messages: [record(500)], has_more: false })
     const normalTimeline = options.topicsApi!.listTimeline
     options.topicsApi!.listTimeline = async (id, query, signal) => signal && query
       ? ok(messageTimeline(messages, 500, query)) : normalTimeline(id, query)

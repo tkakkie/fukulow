@@ -125,7 +125,10 @@ async fn denied_target(pool: PgPool, case: &str) {
     let history = list(&app, &good_token, channel, "?after_seq=0").await;
     assert_eq!(history["messages"][0], accepted);
     let projected = projection(&app, &good_token, channel, "timeline").await;
-    assert_eq!(projected["items"][0]["message"], accepted);
+    assert_eq!(
+        projected["items"][0]["message"],
+        crate::test_support::with_empty_reactions(accepted.clone())
+    );
     let app_pool = crate::test_app_pool(pool.clone()).await;
     let replay = authorized_replay_page(&app_pool, org, (good, 0), channel, 0, 1)
         .await
@@ -151,7 +154,7 @@ async fn denied_target(pool: PgPool, case: &str) {
         );
         assert_eq!(
             projection(&app, &author, channel, "timeline").await["items"][0]["message"],
-            accepted
+            crate::test_support::with_empty_reactions(accepted.clone())
         );
         let replay = authorized_replay_page(&app_pool, org, (sender, 0), channel, 0, 1)
             .await

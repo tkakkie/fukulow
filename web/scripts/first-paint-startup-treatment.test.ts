@@ -42,3 +42,14 @@ it('treats absent Startup as a product outcome and detects wrong treatment or un
   expect(treatmentFailures({ ...evidence, injections: [{ ...injection, requestIndex: 1 }] }, delay)).toEqual(['fault_not_applied'])
   expect(treatmentFailures({ ...empty, proxyRequests: [{ ...proxy, outcome: 'error' }] }, { kind: 'none' })).toEqual(['proxy_error'])
 })
+
+it('accepts an L cancellation under treatment and rejects a combined Startup or missing T treatment', () => {
+  const evidence: ProxyEvidence = {
+    proxyRequests: [{ ...proxy, path: `${path}?timeline=false` }],
+    injections: [{ fault: delay, requestIndex: 0, outcome: 'applied', delayEndAt: null, heldMs: 950 }],
+    transportErrors: [], heldRequests: 0,
+  }
+  expect(treatmentFailures(evidence, delay, 'list')).toEqual([])
+  expect(treatmentFailures({ ...evidence, proxyRequests: [proxy] }, delay, 'list')).toEqual(['fault_not_applied'])
+  expect(treatmentFailures({ ...evidence, proxyRequests: [], injections: [] }, { kind: 'hang' }, 'timeline')).toEqual(['fault_not_applied'])
+})

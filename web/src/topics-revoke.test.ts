@@ -15,7 +15,8 @@ it('A9 revoke keeps only the already-displayed open Topic frozen while hiding ma
     const t2Msg = { ...msg(2, 'T2'), body: 'other topic body' }
     const mainMsg = { ...msg(3), body: 'main body' }
     c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
-      history_generation: generation, as_of_seq: 10,
+      authors: { identities: [] },
+      history_generation: generation, as_of_seq: 10, observed_seq: 10,
       items: [
         { kind: 'topic', topic: { ...summary('T1', 1, 1), latest_message: t1Msg } },
         { kind: 'topic', topic: { ...summary('T2', 2, 1), latest_message: t2Msg } },
@@ -25,7 +26,7 @@ it('A9 revoke keeps only the already-displayed open Topic frozen while hiding ma
     }))
     await c.boot()
     c.topicsApi.listTopicMessages.mockResolvedValueOnce(ok({
-      history_generation: generation, as_of_seq: 10, messages: [t1Msg], has_more: true,
+      history_generation: generation, as_of_seq: 10, observed_seq: 10, messages: [t1Msg], has_more: true,
     }))
     await c.topics.loadTopic('A', 'T1')
     expect(c.topics.get('A').lines).toHaveLength(3)
@@ -59,7 +60,7 @@ it('A9 revoke keeps only the already-displayed open Topic frozen while hiding ma
     expect(c.topics.countMessages('A')).toEqual([])
 
     // Late response, live arrival, and new reads cannot update anything for A.
-    pendingList.resolve(ok({ history_generation: generation, as_of_seq: 4, topics: [{ ...summary('T2', 2, 2), latest_message: t2Msg }], has_more: false }))
+    pendingList.resolve(ok({ history_generation: generation, as_of_seq: 4, observed_seq: 4, topics: [{ ...summary('T2', 2, 2), latest_message: t2Msg }], has_more: false }))
     await loadingList
     c.event(4, 'T1')
     await c.topics.loadMain('A')
@@ -90,7 +91,8 @@ it('re-grant after A9 revoke discards late pre-revoke Topic projection responses
   try {
     const t1Pre = { ...msg(1, 'T1'), body: 'pre-revoke' }
     c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
-      history_generation: generation, as_of_seq: 1,
+      authors: { identities: [] },
+      history_generation: generation, as_of_seq: 1, observed_seq: 1,
       items: [{ kind: 'topic', topic: { ...summary('T1', 1, 1), latest_message: t1Pre } }],
       has_more: false,
     }))
@@ -108,7 +110,8 @@ it('re-grant after A9 revoke discards late pre-revoke Topic projection responses
 
     const t1Fresh = { ...msg(10, 'T1'), body: 'post-regrant' }
     c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
-      history_generation: generation, as_of_seq: 10,
+      authors: { identities: [] },
+      history_generation: generation, as_of_seq: 10, observed_seq: 10,
       items: [{ kind: 'topic', topic: { ...summary('T1', 10, 1), latest_message: t1Fresh } }],
       has_more: false,
     }))
@@ -116,13 +119,13 @@ it('re-grant after A9 revoke discards late pre-revoke Topic projection responses
     await flush()
 
     c.topicsApi.listTopicMessages.mockResolvedValueOnce(ok({
-      history_generation: generation, as_of_seq: 10, messages: [t1Fresh], has_more: false,
+      history_generation: generation, as_of_seq: 10, observed_seq: 10, messages: [t1Fresh], has_more: false,
     }))
     await c.topics.loadTopic('A', 'T1')
     expect(c.topics.get('A').topic('T1').messages.map(m => m.id)).toEqual(['id10'])
 
-    preTopic.resolve(ok({ history_generation: generation, as_of_seq: 1, messages: [t1Pre], has_more: false }))
-    preSummary.resolve(ok({ history_generation: generation, as_of_seq: 1, topic: { ...summary('T1', 1, 99), latest_message: t1Pre } }))
+    preTopic.resolve(ok({ history_generation: generation, as_of_seq: 1, observed_seq: 1, messages: [t1Pre], has_more: false }))
+    preSummary.resolve(ok({ history_generation: generation, as_of_seq: 1, observed_seq: 1, topic: { ...summary('T1', 1, 99), latest_message: t1Pre } }))
     await Promise.all([oldTopicRead, oldSummaryRead])
     expect(c.topics.get('A').topic('T1').messages.map(m => m.id)).toEqual(['id10'])
     expect(c.topics.get('A').topics.find(t => t.topicId === 'T1')?.baseline?.summary.message_count).toBe(1)
@@ -135,7 +138,8 @@ it('A9 revoke before the next microtask cancels a queued loadTopic transport cal
   const c = topicClient()
   try {
     c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
-      history_generation: generation, as_of_seq: 1,
+      authors: { identities: [] },
+      history_generation: generation, as_of_seq: 1, observed_seq: 1,
       items: [{ kind: 'topic', topic: { ...summary('T1', 1, 1), latest_message: msg(1, 'T1') } }],
       has_more: false,
     }))
@@ -159,13 +163,14 @@ it('an Organization history reset after A9 revoke preserves the frozen open Topi
   try {
     const t1Msg = { ...msg(1, 'T1'), body: 'frozen across history reset' }
     c.topicsApi.listTimeline.mockResolvedValueOnce(ok({
-      history_generation: generation, as_of_seq: 2,
+      authors: { identities: [] },
+      history_generation: generation, as_of_seq: 2, observed_seq: 2,
       items: [{ kind: 'topic', topic: { ...summary('T1', 1, 1), latest_message: t1Msg } }],
       has_more: false,
     }))
     await c.boot()
     c.topicsApi.listTopicMessages.mockResolvedValueOnce(ok({
-      history_generation: generation, as_of_seq: 2, messages: [t1Msg], has_more: false,
+      history_generation: generation, as_of_seq: 2, observed_seq: 2, messages: [t1Msg], has_more: false,
     }))
     await c.topics.loadTopic('A', 'T1')
     expect(c.topics.get('A').topic('T1').messages.map(m => m.id)).toEqual(['id1'])

@@ -9,15 +9,16 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::{
-    ListProjectionQuery, TimelineItem, TimelinePage, TopicPage, TopicSummary, TopicSummaryResponse,
+    ListProjectionQuery, TimelineItem, TimelinePage, TimelineProjection, TopicPage, TopicSummary,
+    TopicSummaryResponse,
 };
 use crate::{
     AppState,
-    auth::{Auth, ErrorBody},
+    auth::{Auth, ErrorBody, member_queries::display_identities},
     channels,
     messages::{
-        MessageError, admission, check_visibility, history, mentions, no_store_json,
-        reject_dm_topics_scoped, row::message_from_row,
+        MessageError, admission, authors::AuthorIdentities, check_visibility, history, mentions,
+        no_store_json, reactions, reject_dm_topics_scoped,
     },
 };
 
@@ -30,7 +31,7 @@ pub(in crate::messages) mod reference;
 // therefore be rewound by removing their live suffix. Find each Topic's last
 // position at W before applying the exclusive page boundary.
 // Bound both ends of the active Topic range so a Generic plan can index it.
-// The main range uses the NULL Topic key, which includes tombstones.
+// The main range uses the partial index for live Messages without a Topic.
 pub(in crate::messages) fn page_sql() -> String {
     page_sql_in_direction(false)
 }
@@ -87,7 +88,7 @@ main_messages AS (
     SELECT m.topic_id, m.seq AS first_seq, m.seq AS last_seq,
         m.seq AS current_last_seq, 1::bigint AS message_count, NULL::text AS name
     FROM messages m
-    WHERE m.organization_id = $1 AND m.channel_id = $4 AND m.topic_id IS NULL
+    WHERE m.organization_id = $1 AND m.channel_id = $4 AND m.topic_id IS NULL AND NOT m.deleted
         AND {main_range}
         AND NOT $8 AND $9 IS NULL AND (SELECT visible FROM access)
     ORDER BY m.seq {order} LIMIT $7
@@ -105,8 +106,20 @@ page AS (
 page_positions AS MATERIALIZED (
     SELECT p.*,
         CASE WHEN p.topic_id IS NULL THEN 0 ELSE COALESCE(tr.read_seq, cr.initial_seq, $5) END AS read_seq,
-        COALESCE(tr.read_ordinal, 0) AS read_ordinal,
-        COALESCE(tr.read_own_ordinal, 0) AS read_own_ordinal
+        COALESCE(tr.read_ordinal - tr.read_own_ordinal,
+            CASE WHEN cr.snapshot_id IS NOT NULL AND p.last_seq > cr.initial_seq THEN (
+                SELECT st.total_ordinal - COALESCE(so.own_ordinal, 0)
+                FROM unread_snapshot_totals st
+                LEFT JOIN LATERAL (
+                    SELECT own_ordinal FROM unread_snapshot_own so
+                    WHERE cr.snapshot_has_own
+                        AND (so.organization_id, so.channel_id, so.frontier, so.snapshot_id, so.topic_id, so.member_id)
+                            = ($1, $4, cr.initial_seq, cr.snapshot_id, p.topic_id, $2)
+                    OFFSET 0
+                ) so ON true
+                WHERE (st.organization_id, st.channel_id, st.frontier, st.snapshot_id, st.topic_id)
+                    = ($1, $4, cr.initial_seq, cr.snapshot_id, p.topic_id)
+            ) END, 0) AS read_other_ordinal
     FROM page p
     LEFT JOIN channel_read_positions cr ON cr.organization_id = $1 AND cr.channel_id = $4
         AND cr.member_id = $2 AND cr.membership_revision = $3 AND p.topic_id IS NOT NULL
@@ -121,9 +134,10 @@ SELECT access.visible, $5 AS as_of_seq, p.first_seq, p.last_seq,
     p.message_count - tail.message_count AS message_count, p.read_seq,
     CASE WHEN p.last_seq IS NOT NULL THEN GREATEST(uc.unread_count, 0) END AS unread_count,
     uc.unread_count < 0 AS count_drift, mc.mention_unread_count, p.name,
-    m.id, m.channel_id, m.seq, m.version, m.deleted, m.client_message_id,
+    m.id, m.channel_id, m.seq, m.version, m.deleted, m.client_message_id, m.reactions_version,
     m.sender, m.body, m.topic_id, m.reply_to_id AS reply_to, m.reply_root_id,
-    to_char(m.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at
+    to_char(m.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
+    to_char(m.edited_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS edited_at
 FROM access LEFT JOIN page_positions p ON true
 CROSS JOIN LATERAL (
     SELECT count(*) AS message_count, count(*) FILTER (WHERE m.sender <> $2) AS unread_count
@@ -139,7 +153,7 @@ CROSS JOIN LATERAL (
               - COALESCE(sum(k.appended) FILTER (WHERE k.member_id = $2), 0))::bigint
          FROM message_append_counts k WHERE k.organization_id = $1 AND k.channel_id = $4
             AND k.scope_id = p.topic_id AND k.member_id IN ('00000000-0000-0000-0000-000000000000', $2))
-        - p.read_ordinal + p.read_own_ordinal
+        - p.read_other_ordinal
         + (SELECT COALESCE(sum(x.delta), 0) FROM message_count_corrections x
            WHERE x.organization_id = $1 AND x.channel_id = $4 AND x.scope_id = p.topic_id
              AND x.seq > p.read_seq AND x.seq <= (SELECT seq FROM channel_counter) AND x.sender <> $2)
@@ -168,8 +182,7 @@ ORDER BY p.last_seq {order}
 }
 
 struct Projection {
-    history_generation: Uuid,
-    w: i64,
+    window: history::Window,
     items: Vec<TimelineItem>,
     has_more: bool,
 }
@@ -183,9 +196,7 @@ async fn read<T>(
     topic: Option<Uuid>,
     finish: impl AsyncFnOnce(&mut sqlx::PgConnection, Projection) -> Result<T, MessageError>,
 ) -> Result<T, MessageError> {
-    let limit = query.validate()?;
-    let newer = query.after_position.is_some();
-    let organization = auth.identity.organization.organization_id;
+    query.validate()?;
     let snapshot = history::prepare_snapshot(
         state,
         auth,
@@ -193,27 +204,9 @@ async fn read<T>(
         query.history_generation,
         query.as_of_seq,
         async |_| Ok(()),
-        async |tx: &mut sqlx::PgConnection, history_generation, w| {
-            let sql = if newer {
-                page_sql_in_direction(true)
-            } else {
-                page_sql()
-            };
-            let rows = sqlx::query(&sql)
-                // Repeated reads otherwise select a much slower generic plan (#326).
-                .persistent(false)
-                .bind(organization)
-                .bind(auth.identity.member.id)
-                .bind(auth.membership_revision)
-                .bind(channel)
-                .bind(w)
-                .bind(query.after_position.or(query.before_position))
-                .bind(i64::from(limit) + 1)
-                .bind(topics_only)
-                .bind(topic)
-                .fetch_all(&mut *tx)
-                .await?;
-            let projection = decode_page(history_generation, &rows, limit, newer)?;
+        async |tx: &mut sqlx::PgConnection, window| {
+            let projection =
+                read_page(tx, auth, channel, &query, topics_only, topic, window).await?;
             finish(tx, projection).await
         },
     )
@@ -224,8 +217,53 @@ async fn read<T>(
     admission::within_work_deadline(snapshot).await
 }
 
+async fn read_page(
+    tx: &mut sqlx::PgConnection,
+    auth: &Auth,
+    channel: Uuid,
+    query: &ListProjectionQuery,
+    topics_only: bool,
+    topic: Option<Uuid>,
+    window: history::Window,
+) -> Result<Projection, MessageError> {
+    let organization = auth.identity.organization.organization_id;
+    let newer = query.after_position.is_some();
+    let limit = query.page_limit();
+    let sql = if newer {
+        page_sql_in_direction(true)
+    } else {
+        page_sql()
+    };
+    let rows = sqlx::query(&sql)
+        // Repeated reads otherwise select a much slower generic plan (#326).
+        .persistent(false)
+        .bind(organization)
+        .bind(auth.identity.member.id)
+        .bind(auth.membership_revision)
+        .bind(channel)
+        .bind(window.as_of_seq)
+        .bind(query.after_position.or(query.before_position))
+        .bind(i64::from(limit) + 1)
+        .bind(topics_only)
+        .bind(topic)
+        .fetch_all(&mut *tx)
+        .await?;
+    let mut page = decode_page(window, &rows, limit, newer)?;
+    reactions::read::hydrate(
+        tx,
+        organization,
+        auth.identity.member.id,
+        page.items.iter_mut().map(|item| match item {
+            TimelineItem::Message { message } => message,
+            TimelineItem::Topic { topic } => &mut topic.latest_message,
+        }),
+    )
+    .await?;
+    Ok(page)
+}
+
 fn decode_page(
-    history_generation: Uuid,
+    window: history::Window,
     rows: &[sqlx::postgres::PgRow],
     limit: u16,
     newer: bool,
@@ -234,7 +272,6 @@ fn decode_page(
         .first()
         .ok_or(crate::database::InternalError::Invariant)?;
     check_visibility(first.try_get::<Option<bool>, _>("visible")?)?;
-    let w: i64 = first.try_get("as_of_seq")?;
     let mut items = Vec::new();
     for row in rows {
         if row.try_get::<Option<Uuid>, _>("id")?.is_none() {
@@ -243,7 +280,7 @@ fn decode_page(
         if row.try_get::<bool, _>("count_drift")? {
             tracing::error!(target: "fukulow", event = "unread_count_drift");
         }
-        let message = message_from_row(row)?;
+        let message = reactions::read::message_with_version(row)?;
         items.push(match message.topic_id {
             None => TimelineItem::Message { message },
             Some(id) => TimelineItem::Topic {
@@ -267,8 +304,7 @@ fn decode_page(
         items.reverse();
     }
     Ok(Projection {
-        history_generation,
-        w,
+        window,
         items,
         has_more,
     })
@@ -279,21 +315,47 @@ pub(in crate::messages) async fn read_timeline<T>(
     auth: &Auth,
     channel: Uuid,
     query: ListProjectionQuery,
-    finish: impl AsyncFnOnce(&mut sqlx::PgConnection, TimelinePage) -> Result<T, MessageError>,
+    finish: impl AsyncFnOnce(&mut sqlx::PgConnection, TimelineProjection) -> Result<T, MessageError>,
 ) -> Result<T, MessageError> {
     read(state, auth, channel, query, false, None, async |tx, p| {
-        finish(
-            tx,
-            TimelinePage {
-                history_generation: p.history_generation,
-                as_of_seq: p.w,
-                items: p.items,
-                has_more: p.has_more,
-            },
-        )
-        .await
+        finish(tx, p.into()).await
     })
     .await
+}
+
+pub(in crate::messages) async fn read_initial_page(
+    tx: &mut sqlx::PgConnection,
+    auth: &Auth,
+    channel: Uuid,
+    history_generation: Option<Uuid>,
+) -> Result<TimelineProjection, MessageError> {
+    let window = history::page(
+        tx,
+        auth.identity.organization.organization_id,
+        channel,
+        history_generation,
+        None,
+    )
+    .await?;
+    let query = ListProjectionQuery {
+        history_generation,
+        ..Default::default()
+    };
+    Ok(read_page(tx, auth, channel, &query, false, None, window)
+        .await?
+        .into())
+}
+
+impl From<Projection> for TimelineProjection {
+    fn from(projection: Projection) -> Self {
+        Self {
+            history_generation: projection.window.generation,
+            as_of_seq: projection.window.as_of_seq,
+            observed_seq: projection.window.observed_seq,
+            items: projection.items,
+            has_more: projection.has_more,
+        }
+    }
 }
 
 /// Main timeline projection at a fixed W. Topic Messages are represented once by their summary.
@@ -316,7 +378,20 @@ pub async fn list_timeline(
 ) -> Result<Response, MessageError> {
     let Path((_, channel)) = path.map_err(|_| MessageError::InvalidInput)?;
     let Query(query) = query.map_err(|_| MessageError::InvalidInput)?;
-    let page = read_timeline(&state, &auth, channel, query, async |_, page| Ok(page)).await?;
+    let organization = auth.identity.organization.organization_id;
+    let page = read_timeline(&state, &auth, channel, query, async |tx, projection| {
+        let identities = if projection.items.is_empty() {
+            Vec::new()
+        } else {
+            // The authorized page proves which senders are readable in this snapshot.
+            display_identities(tx, organization, &projection.senders()).await?
+        };
+        Ok(TimelinePage {
+            projection,
+            authors: AuthorIdentities { identities },
+        })
+    })
+    .await?;
     Ok(no_store_json(page))
 }
 
@@ -353,8 +428,9 @@ pub async fn list_topics(
         })
         .collect();
     Ok(no_store_json(TopicPage {
-        history_generation: p.history_generation,
-        as_of_seq: p.w,
+        history_generation: p.window.generation,
+        as_of_seq: p.window.as_of_seq,
+        observed_seq: p.window.observed_seq,
         topics,
         has_more: p.has_more,
     }))
@@ -400,8 +476,9 @@ pub async fn topic_summary(
         return Err(MessageError::TopicNotFound);
     };
     Ok(no_store_json(TopicSummaryResponse {
-        history_generation: p.history_generation,
-        as_of_seq: p.w,
+        history_generation: p.window.generation,
+        as_of_seq: p.window.as_of_seq,
+        observed_seq: p.window.observed_seq,
         topic,
     }))
 }

@@ -3,7 +3,7 @@ import { expect, it } from 'vitest'
 import { createCore } from './core-wasm'
 import type { Input } from './protocol-types'
 import { fixtureUuid, normalizeInput } from '../scripts/client-core-ids'
-import { partitionScenarios } from '../scripts/realtime-fixtures'
+import { partitionScenarios } from '../scripts/realtime-scenarios'
 import { scenarios } from './protocol-test-helpers'
 
 type Node = null | boolean | number | string | number[] | { [key: string]: number }
@@ -60,6 +60,7 @@ it('matches recorded fixture retention and seeded contracts at every wasm step',
     const timers = Object.fromEntries([...tokens].flatMap(id => { const t = core.timer(id); return t ? [[id, t]] : [] }))
     const { channels, ...session } = core.get()
     const observed = { effects: result.effects, changedChannels: [...result.changedChannels], records: [...result.records],
+      deletedBodies: result.deletedBodies, learnedDeletion: result.learnedDeletion,
       stateChanged: result.stateChanged, channels, session, requests, timers }
     counts.set(current, (counts.get(current) ?? 0) + 1)
     expect(JSON.parse(JSON.stringify(observed)), `${current} step ${counts.get(current)}`).toEqual(expected)

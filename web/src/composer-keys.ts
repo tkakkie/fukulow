@@ -6,6 +6,7 @@ import {
   matchesShortcut,
   type KeyEventLike,
 } from './keymap-match'
+import { messageWritesEnabled as defaultMessageWritesEnabled } from './message-writes'
 
 export { IME_COMPOSING_KEY_CODE, isImeComposing, type KeyEventLike }
 
@@ -80,6 +81,22 @@ export function shouldFocusLatestMessageOnArrowUp(
  */
 export function shouldOpenRepliesFromRowKey(event: KeyEventLike): boolean {
   return matchMessageRowShortcut(event) === 'message-open-replies'
+}
+
+/** Plain `E` on a focused Message row starts inline Edit when edit writes are enabled and allowed. */
+export function shouldEditFromRowKey(
+  event: KeyEventLike,
+  writesEnabled = defaultMessageWritesEnabled,
+): boolean {
+  return matchMessageRowShortcut(event, { messageWritesEnabled: writesEnabled }) === 'message-edit'
+}
+
+/** Plain `Delete` on a focused Message row opens Delete confirmation when delete writes are enabled and allowed. */
+export function shouldDeleteFromRowKey(
+  event: KeyEventLike,
+  writesEnabled = defaultMessageWritesEnabled,
+): boolean {
+  return matchMessageRowShortcut(event, { messageWritesEnabled: writesEnabled }) === 'message-delete'
 }
 
 /**
