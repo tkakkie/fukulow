@@ -70,6 +70,7 @@ function judgeStep(part1:Batch,part2:Batch,scenario:Scenario,index:number) {
 export function verdict(part1:Batch,part2:Batch) {
   const errors:string[]=[];
   if (part1.aCommit!==part2.aCommit) errors.push('A commit mismatch');
+  if (part1.version!==part2.version) errors.push('Fixture version mismatch');
   if (part1.harnessCommit!==part2.harnessCommit || !equal(part1.harnessHashes,part2.harnessHashes)) errors.push('Harness commit or source hash mismatch');
   const runIds=new Set(part1.runs.map(run=>run.metrics.runId));
   if (part1.batchId===part2.batchId || part2.runs.some(run=>runIds.has(run.metrics.runId))) errors.push('Repeated evidence across the two parts');

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { minimumRows, planQuery, planReasons, statsQuery, statsReasons, tables, type TableStats } from './pool-before-after-analyze.ts';
+import { appendCountsProblem, minimumRows, planQuery, planReasons, statsQuery, statsReasons, tables, type TableStats } from './pool-before-after-analyze.ts';
 
 const scan = (type: string, relation?: string, index?: string, plans?: object[], cond?: string) =>
   ({ 'Node Type': type, ...(relation ? { 'Relation Name': relation } : {}), ...(index ? { 'Index Name': index } : {}),
@@ -79,6 +79,27 @@ test('freshness is compared in SQL against a validated timestamptz', () => {
   assert.match(sql, /s\.last_analyze >= '2026-11-22 02:23:55\.343933\+00'::timestamptz/);
   assert.throws(() => statsQuery("now()'; DROP"), /Invalid VACUUM start time/);
   assert.throws(() => statsQuery('not a time'), /Invalid VACUUM start time/);
+});
+
+const pristineCounts = { captured_at:'2026-12-09T01:02:03Z',relpages:0,reltuples:-1,row_count:0,
+  last_vacuum:null,last_autovacuum:null,last_analyze:null,last_autoanalyze:null };
+
+test('the pre-load check accepts a pristine counter table or an expected older schema', () => {
+  const {captured_at}=pristineCounts;
+  assert.equal(appendCountsProblem(pristineCounts,true),undefined);
+  assert.equal(appendCountsProblem({captured_at,absent:true},false),undefined);
+  assert.match(appendCountsProblem({captured_at,absent:true},true)!,/Missing .* table/);
+  assert.match(appendCountsProblem(undefined,true)!,/Missing .* statistics/);
+  assert.match(appendCountsProblem({...pristineCounts,last_autoanalyze:undefined},true)!,/Missing or invalid .* statistics/);
+});
+
+test('the pre-load check rejects an empty analyzed or plain-vacuumed table and rejects existing rows', () => {
+  const {captured_at}=pristineCounts;
+  const empty={...pristineCounts,reltuples:0};
+  assert.match(appendCountsProblem({...empty,last_analyze:captured_at},true)!,/reltuples=0/);
+  assert.match(appendCountsProblem({...empty,last_vacuum:captured_at},true)!,/reltuples=0/);
+  assert.match(appendCountsProblem({...empty,reltuples:-1,row_count:1},true)!,/must be empty/);
+  assert.match(appendCountsProblem({...empty,reltuples:1,row_count:1},true)!,/must be empty/);
 });
 
 test('plan check runs both plan modes as a statement-local Organization context', () => {

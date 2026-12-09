@@ -1,10 +1,46 @@
 // #519: the seed is one bulk transaction, so before this step the planner had no statistics
 // (reltuples -1). sqlx's prepared Session lookup then switched to a generic plan that
-// scanned every Member. Both arms run VACUUM (ANALYZE) after the seed COMMIT and before
-// any load. A run starts only if the statistics are fresh and the Session lookup uses
-// the account index under both custom and generic plans. No server code, schema or
-// index changes: this is a harness condition, recorded as `harnessCondition` and `seed-statistics.json`.
-export const condition = 'seed-analyzed: VACUUM (ANALYZE) after the seed COMMIT, before load (#519); not directly comparable with earlier runs';
+// scanned every Member. Keep the Session lookup check after maintenance in both arms.
+export const legacyCondition = 'seed-analyzed: VACUUM (ANALYZE) after the seed COMMIT, before load (#519); not directly comparable with earlier runs';
+export const condition = 'seed-analyzed v2: VACUUM (ANALYZE) after seed COMMIT except public.message_append_counts (#519)';
+
+// Preserve database-wide maintenance for the other relations. Either VACUUM or ANALYZE
+// can record zero tuples on the empty counter table and induce a cached scan per Channel.
+export const seedMaintenance = `SELECT 'VACUUM (ANALYZE) ' || string_agg(format('%I.%I', n.nspname, c.relname), ', ' ORDER BY c.oid)
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('r', 'm', 'p') AND c.relpersistence <> 't'
+  AND (n.nspname, c.relname) <> ('public', 'message_append_counts')
+\\gexec`;
+
+// The pinned B schema predates this table. psql skips parsing the count on that schema.
+export const appendCountsQuery = `SELECT to_regclass('public.message_append_counts') IS NOT NULL AS has_append_counts \\gset
+\\if :has_append_counts
+SELECT json_build_object('captured_at', clock_timestamp(), 'relpages', c.relpages, 'reltuples', c.reltuples,
+  'row_count', (SELECT count(*) FROM public.message_append_counts),
+  'last_vacuum', s.last_vacuum, 'last_autovacuum', s.last_autovacuum,
+  'last_analyze', s.last_analyze, 'last_autoanalyze', s.last_autoanalyze)
+FROM pg_class c JOIN pg_stat_user_tables s ON s.relid = c.oid
+WHERE c.oid = 'public.message_append_counts'::regclass;
+\\else
+SELECT json_build_object('captured_at', clock_timestamp(), 'absent', true);
+\\endif`;
+
+const maintenanceTimestamps = ['last_vacuum', 'last_autovacuum', 'last_analyze', 'last_autoanalyze'];
+export function appendCountsProblem(value: unknown, expected: boolean): string | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    return 'Missing message_append_counts statistics';
+  const state = value as Record<string, unknown>;
+  if (typeof state.captured_at !== 'string') return 'Missing message_append_counts capture time';
+  if (state.absent === true)
+    return expected ? 'Missing message_append_counts table' : undefined;
+  if (typeof state.row_count !== 'number' || !Number.isSafeInteger(state.row_count) || state.row_count < 0 ||
+      typeof state.relpages !== 'number' || !Number.isSafeInteger(state.relpages) || state.relpages < 0 ||
+      typeof state.reltuples !== 'number' || !Number.isFinite(state.reltuples) ||
+      maintenanceTimestamps.some(key => state[key] !== null && typeof state[key] !== 'string'))
+    return 'Missing or invalid message_append_counts statistics';
+  if (state.row_count !== 0) return 'message_append_counts must be empty before load';
+  if (state.reltuples !== -1) return `Empty message_append_counts has reltuples=${state.reltuples}`;
+}
 
 // The Session lookup from server/src/auth.rs, identical at B 956f91e, A 7e3762a and main.
 export const sessionLookup = 'SELECT s.account_id, u.id, u.name, u.role, o.name, u.membership_revision '

@@ -3,8 +3,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { legacyCondition } from './pool-before-after-analyze.ts';
 import { readBatch } from './pool-before-after-evidence.ts';
 import { batch, write, writeBatch } from './pool-before-after-fixed-fixture.ts';
+import { cellName } from './pool-before-after-fixed-limits.ts';
 import { batchSpecs } from './pool-before-after-mode.ts';
 import { verdictFromDirectories } from './pool-before-after-verdict.ts';
 
@@ -29,6 +31,39 @@ test('reads exactly the registered comparison pairs and three A-only two-scenari
   const result=d.judge();
   assert.equal(result.status,'PASS',result.errors.join(', '));
   assert.equal(result.steps.length,8);
+});
+
+function useLegacyFixture(dir:string,mode:'formal'|'fixed-limits') {
+  edit(dir,'metadata.json',m=>{m.fixedLimits.version=1;m.harnessCondition=legacyCondition;});
+  for (const cell of batchSpecs[mode].cells.map(cellName)) {
+    edit(dir,`${cell}/fixed-metrics.json`,m=>{m.version=1;});
+    edit(dir,`${cell}/metadata.json`,m=>{m.harnessCondition=legacyCondition;});
+    rmSync(join(dir,cell,'seed-counts-before-load.json'));
+  }
+}
+
+test('preserves the verdict for two legacy batches and rejects mixing fixture versions',t=>{
+  const d=directories(t);
+  const expected=d.judge();
+  useLegacyFixture(d.mac,'formal');
+  assert.deepEqual(d.judge().errors,['Fixture version mismatch']);
+  useLegacyFixture(d.ubuntu,'fixed-limits');
+  assert.deepEqual(d.judge(),expected);
+});
+
+test('current batches require the pre-load capture for the same cell batch',t=>{
+  const d=directories(t);
+  const file='send-1-A/seed-counts-before-load.json';
+  edit(d.mac,file,m=>{m.state.reltuples=0;});
+  assert.match(d.judge().errors.join(),/conflicting message_append_counts fixture evidence/);
+  writeBatch(d.mac,'formal',d.part1);
+  edit(d.mac,file,m=>{m.fixedLimits.batchId=d.part2.batchId;});
+  assert.match(d.judge().errors.join(),/conflicting message_append_counts fixture evidence/);
+  writeBatch(d.mac,'formal',d.part1);
+  edit(d.mac,file,m=>{m.cell='mixed-1-A';});
+  assert.match(d.judge().errors.join(),/conflicting message_append_counts fixture evidence/);
+  rmSync(join(d.mac,file));
+  assert.match(d.judge().errors.join(),/Missing or unreadable .*seed-counts-before-load.json/);
 });
 
 for (const mode of ['diagnostic','rehearsal','smoke'] as const) test(`rejects ${mode} provenance even with a full set of results`,t=>{

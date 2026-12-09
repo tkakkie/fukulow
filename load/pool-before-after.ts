@@ -20,7 +20,7 @@ import type { RefusalsPerSecond } from './pool-before-after-refusal-metrics.ts';
 import { openPsql } from './pool-before-after-diagnostic-sampler.ts';
 import { gatedGeneratorCommand, generatorPlacementEnd, generatorShortfall, placementGate, removeWorkloadContainer, saveGeneratorExit } from './pool-before-after-generator.ts';
 import { diagnosticContainerOptions, diagnosticPlacement, hostPlacement, placementProblems, PlacementError, verifyHostTopology } from './pool-before-after-diagnostic-placement.ts';
-import { condition, minimumRows, planQuery, planReasons, statsQuery, statsReasons } from './pool-before-after-analyze.ts';
+import { appendCountsProblem, appendCountsQuery, condition, minimumRows, planQuery, planReasons, seedMaintenance, statsQuery, statsReasons } from './pool-before-after-analyze.ts';
 import { modePlan } from './pool-before-after-mode.ts';
 import { finishRehearsal } from './pool-before-after-rehearsal.ts';
 import { settings, scope as formalScope, timeoutNote, runProblems, validity, type Run, type Arm, type Counts } from './pool-before-after-summary.ts';
@@ -79,7 +79,7 @@ if(!diagnostic) {
   if(!smoke) assertGeneratorVuCap(generatorPlan.mixed,'mixed');
 }
 const diagnosticSettings={...settings,rates:[settings.rates[0]],drainSeconds:settings.timeoutSeconds+1};
-const diagnosticTags={scope,label:diagnosticLabel,evidence:false};
+const diagnosticTags={scope,label:diagnosticLabel,evidence:false,harnessCondition:condition};
 const command=(file:string,args:string[],input?:string,env=process.env)=>execFileSync(file,args,{input,env,encoding:'utf8',maxBuffer:64*1024*1024,stdio:['pipe','pipe','pipe']}).trim();
 const B=buildArms.includes('B')?command('git',['rev-parse','--verify',`${bCommit}^{commit}`]):undefined;
 let A:string|undefined;
@@ -171,7 +171,7 @@ try {
   if(aMixed) harnessFiles.push('load/pool-before-after-refusal-metrics.ts');
   if(cli.stageHooks) harnessFiles.push('load/pool-before-after-stage-patches.ts','load/pool-before-after-stage-telemetry.ts',
     ...Object.values(selectedStagePatches).map(patch=>patch.path));
-  const design=diagnostic?{...diagnosticTags,...batchNotes,...(cli.stageHooks?{stageTelemetryNotes}:stageCoverageMetadata),harnessCondition:condition,commits,aCommit:{given:aCommit,source:'--a-commit'},
+  const design=diagnostic?{...diagnosticTags,...batchNotes,...(cli.stageHooks?{stageTelemetryNotes}:stageCoverageMetadata),commits,aCommit:{given:aCommit,source:'--a-commit'},
     settings:diagnosticSettings,scenarios:cli.stageHooks?diagnosticCells.map(cell=>({...cell,stageHooks:hooked(cell)})):diagnosticCells,
     ...(cli.stageHooks?{stagePatches:selectedStagePatches,stageTelemetryNotes}:{}),...(aMixed?{aMixedStageGaps}:{}),
     poolTimeouts:aMixed?{A:diagnosticTimeoutNotes.A}:diagnosticTimeoutNotes,placement:expectedPlacement,timeBudget,psqlClientImageId,
@@ -346,7 +346,7 @@ try {
         {condition,statsFailures:[],planFailures:[]};
       try {
         const vacuumStarted=sql('SELECT clock_timestamp()');seedCheck.vacuumStarted=vacuumStarted;
-        sql('VACUUM (ANALYZE);');
+        sql(seedMaintenance);
         const tableStats=JSON.parse(sql(statsQuery(vacuumStarted)));seedCheck.tables=tableStats;
         seedCheck.statsFailures=statsReasons(tableStats,minimumRows(settings.members,settings.channels));
         seedCheck.plans={};
@@ -390,6 +390,18 @@ try {
       }
       stage='generator launch or execution';
       check();
+      const checkAppendCounts=()=> {
+        stage='message_append_counts statistics before load';
+        // Older archived app commits can lack the table, including the pinned B arm.
+        const expected=existsSync(`${env.LOAD_SERVER_SOURCE}/server/migrations/202611221100_unread_counts.sql`);
+        let state:unknown;
+        try { state=JSON.parse(sql(appendCountsQuery)); }
+        catch { /* A failed read is recorded as missing statistics. */ }
+        const problem=appendCountsProblem(state,expected);
+        save(`${dir}/seed-counts-before-load.json`,{condition,fixedLimits:evidenceBatch,cell:id,expected,state,problem});
+        if(problem) throw new Error(problem);
+        stage='generator launch or execution';
+      };
       let tick=0;
       let sampledFrom=0;
       const sample=()=> {
@@ -430,7 +442,7 @@ try {
         }).catch(()=>{sampleErrorTimes.push(at);}).finally(()=>{pending=undefined;});
       };
       generatorName=`${project}-generator`;
-      if(!runPlacement) { sample();timer=setInterval(sample,1000);launchAt=Date.now(); }
+      if(!runPlacement) { checkAppendCounts();sample();timer=setInterval(sample,1000);launchAt=Date.now(); }
       const {cpuset,cgroup_parent}=diagnosticContainerOptions(runPlacement,'generator');
       const generatorPlacement=[...(cpuset?['--cpuset-cpus',cpuset]:[]),...(cgroup_parent?['--cgroup-parent',cgroup_parent]:[])];
       // Run as the host user: the 0700 fixture dir is unreadable to k6's default uid on Linux (#519).
@@ -477,7 +489,7 @@ try {
         if(telemetry) await telemetry.verifyGenerator(appId,dbId,generatorName,check);
         else await placement!.verifyStart(appId,dbId,generatorName,check);
         check();
-        stage='generator launch or execution';
+        checkAppendCounts();
         launchAt=Date.now();
         sampledFrom=performance.now();
         sample();timer=setInterval(sample,1000);
@@ -549,7 +561,7 @@ try {
     } catch(error) {
       if(!cellStatus) throw error;
       placementFailed=error instanceof PlacementError;
-      cellStatus.status=placementFailed?'setup-failure':'failed';
+      cellStatus.status=placementFailed||stage==='message_append_counts statistics before load'?'setup-failure':'failed';
       diagnosticError=interrupted?'Interrupted':error instanceof PlacementError?error.message:`Failed during ${stage}`;
       cellStatus.reason=diagnosticError;
       failed=true;

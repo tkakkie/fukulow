@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { legacyCondition } from './pool-before-after-analyze.ts';
 import { poolArtifacts } from './pool-before-after-artifacts.ts';
 import { batch, update, write, writeBatch } from './pool-before-after-fixed-fixture.ts';
 import { cellName } from './pool-before-after-fixed-limits.ts';
@@ -66,6 +67,13 @@ for (const mode of modes) test(`${mode} reports a valid load-generation shortfal
   assert.equal(report.clean,true);
   assert.deepEqual(report.cells[0].steps[0],{rate:row.rate,problems:[],loadNotGenerated:['send']});
   assert.deepEqual(report.cells[0].steps[1].loadNotGenerated,['reader']);
+});
+
+for (const mode of modes) test(`${mode} refuses a legacy fixture rehearsal`,t=>{
+  const f=fixture(t,mode);
+  f.edit('metadata.json',m=>{m.fixedLimits.version=1;m.harnessCondition=legacyCondition;});
+  assert.equal(f.check().clean,false);
+  assert.match(f.check().problems.join(),/Expected a complete, unpatched/);
 });
 
 test('the rehearsal checks see the written summary after cleanup',t=>{
