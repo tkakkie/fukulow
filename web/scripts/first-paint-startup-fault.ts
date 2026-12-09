@@ -148,11 +148,11 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
       socket.destroy()
     })
     target.on('response', (response) => {
-      if (timing) timingCapture?.headers(timing, response)
       if (record?.tearingDown) {
         response.destroy()
         return
       }
+      if (timing) timingCapture?.headers(timing, response)
       entry.upstreamMs = startupNow() - entry.startAt
       entry.headersAt = startupNow()
       entry.status = response.statusCode ?? null
@@ -168,6 +168,7 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
       })
       trace?.reply(response)
       if (timing && transfer) response.on('data', (chunk: Buffer) => {
+        if (record?.tearingDown) return
         const at = startupNow()
         timing.upstreamFirstDataAt ??= at
         timing.upstreamLastDataAt = at
@@ -181,12 +182,12 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
       response.pipe(socket)
     })
     target.on('upgrade', (response, upstreamSocket, upstreamHead) => {
-      if (timing) timingCapture?.headers(timing, response)
       peer = upstreamSocket
       if (record?.tearingDown) {
         peer.destroy()
         return
       }
+      if (timing) timingCapture?.headers(timing, response)
       entry.upstreamMs = startupNow() - entry.startAt
       entry.headersAt = startupNow()
       finish('response', undefined, response.statusCode)

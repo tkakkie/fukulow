@@ -13,7 +13,7 @@ import * as upstreamModule from './first-paint-startup-upstream.ts'
 const compressed = brotliCompressSync(Buffer.from('original Brotli bytes'))
 const path = '/api/v1/orgs/a/startup?channel_id=b'
 
-async function fixture(raw: string, target?: StartupFaultTarget, mode?: StartupFaultMode, heldPath = '/hold') {
+async function fixture(raw: string, target?: StartupFaultTarget, mode?: StartupFaultMode, heldPath = '/hold', requestTracing = false) {
   const calls: string[] = []
   const requests: IncomingMessage[] = []
   let releaseHold = () => {}
@@ -43,6 +43,7 @@ async function fixture(raw: string, target?: StartupFaultTarget, mode?: StartupF
     peer.once('close', () => peers.delete(peer))
     calls.push(`upgrade ${req.url} ${req.headers.origin}`)
     requests.push(req)
+    if (req.url === heldPath) return
     if (req.headers.origin !== `https://${req.headers.host}` || req.headers.cookie !== 'session=fixture') {
       peer.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
       return
@@ -57,7 +58,7 @@ async function fixture(raw: string, target?: StartupFaultTarget, mode?: StartupF
   if (!address || typeof address === 'string') throw new Error('Missing upstream address')
   const upstream = new URL(`http://127.0.0.1:${address.port}`)
   const fault = parseStartupFault(raw)!
-  const proxy = await startStartupProxy(upstream, fault, target, undefined, mode)
+  const proxy = await startStartupProxy(upstream, fault, target, undefined, mode, requestTracing)
   const client = connect(proxy.origin, { rejectUnauthorized: false })
   const open = (path: string, headers: OutgoingHttpHeaders = {}) => client.request({ ':path': path, ...headers })
   async function fetch(path: string, options: { method?: string; body?: string; headers?: OutgoingHttpHeaders } = {}) {
@@ -379,6 +380,55 @@ it('forwards a WebSocket upgrade and traffic in both directions', async () => {
     await test.close()
   }
 })
+
+it.each(['accepted headers', 'rejected headers', 'rejected body'])(
+  'keeps late upgrade %s out of request timings during teardown', async (lateEvent) => {
+    const startupUpstream = upstreamModule.startupUpstream
+    let target: ClientRequest | undefined
+    const upstream = vi.spyOn(upstreamModule, 'startupUpstream').mockImplementation((url) => {
+      const pool = startupUpstream(url)
+      return { ...pool, request: (req) => target = pool.request(req) }
+    })
+    const test = await fixture('none', undefined, undefined, '/hold', true).finally(() => upstream.mockRestore())
+    const client = request(new URL('/hold', test.proxy.origin), { rejectUnauthorized: false, headers: {
+      Connection: 'Upgrade', Upgrade: 'websocket',
+    } })
+    // The proxy closes the downstream socket when the navigation ends.
+    client.on('error', () => {})
+    try {
+      const nav = test.proxy.beginNavigation()
+      client.end()
+      await vi.waitFor(() => expect(test.calls).toEqual(['upgrade /hold undefined']))
+      if (!target) throw new Error('Missing upstream upgrade request')
+
+      // Deliver buffered callbacks in a fixed order independently of socket scheduling.
+      const reply = new IncomingMessage(new Socket())
+      reply.statusCode = lateEvent === 'accepted headers' ? 101 : 403
+      reply.statusMessage = 'Forbidden'
+      if (lateEvent === 'rejected body') target.emit('response', reply)
+      nav.beginTeardown()
+      if (lateEvent === 'accepted headers') target.emit('upgrade', reply, reply.socket, Buffer.alloc(0))
+      else if (lateEvent === 'rejected headers') target.emit('response', reply)
+      else expect(reply.emit('data', Buffer.from('late bytes'))).toBe(true)
+
+      const headersRecorded = lateEvent === 'rejected body'
+      expect(nav.end().proxyRequests).toMatchObject([{
+        upgrade: true, headersAt: headersRecorded ? expect.any(Number) : null,
+        status: headersRecorded ? 403 : null,
+        timing: {
+          upstreamHeadersAt: headersRecorded ? expect.any(Number) : null,
+          upstreamStatus: headersRecorded ? 403 : null,
+          upstreamFirstDataAt: null, upstreamLastDataAt: null,
+          downstreamFirstDataAt: null, downstreamLastDataAt: null,
+        },
+        transfer: { upstreamBodyBytes: 0, downstreamBodyBytes: 0 },
+      }])
+    } finally {
+      client.destroy()
+      await test.close()
+    }
+  },
+)
 
 it('releases an unfinished delay when the observation ends with no Timeline', async () => {
   const test = await fixture('delay:9000')
