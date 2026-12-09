@@ -6,6 +6,7 @@ import { save } from '../bench.ts';
 import { sampleContainerCpu } from './container-cpu.ts';
 import { dropContext } from './drop-context.ts';
 import { db, full, modelLabel, sampleSeconds } from './design.ts';
+import { eventLoopDelay } from './event-loop-delay.ts';
 import { interval, lsnBytes, sampleWindow, tick, type Tick, type Window } from './sampler.ts';
 import { rawSendPoints, readSendSeries, removeRawSendPoints, sendSeriesFile } from './send-series.ts';
 import { send, sendEvidence, type SendEvidence } from './send.ts';
@@ -40,15 +41,18 @@ export async function monitor(container: string, args: Options, label: Window, s
     record(await tick(sql, 0));
     const start = performance.now();
     const stop = new AbortController();
+    const loop = label === modelLabel ? eventLoopDelay(start, seconds) : undefined;
     const diagnostic = label === modelLabel ?
       sampleDiagnostics(container, `${args.out}/w2-pg-diagnostics.jsonl`, seconds, start, stop.signal) : undefined;
     const tasks = [sampleWindow(seconds, start, async second => record(await tick(sql, second)), stop.signal),
       work(start, stop.signal)];
     try { await Promise.all(tasks); }
     finally {
+      loop?.stop();
       stop.abort();
       await Promise.allSettled(tasks);
       diagnostics = await diagnostic;
+      await loop?.save(args.out, 'w2');
     }
   });
   return {samples, intervals, diagnostics};
@@ -68,6 +72,7 @@ export async function sends(resources: Names, images: Images, args: Options, bod
     let sampling: Promise<void> | undefined;
     const stopDiagnostic = new AbortController();
     let diagnostic: ReturnType<typeof sampleDiagnostics> | undefined;
+    let loop: ReturnType<typeof eventLoopDelay> | undefined;
     const cpuSamples: CpuSample[] = [];
     let stopCpu: ReturnType<typeof sampleContainerCpu> | undefined;
     let baseline: Promise<Tick> | undefined;
@@ -77,6 +82,7 @@ export async function sends(resources: Names, images: Images, args: Options, bod
         stopDiagnostic.abort();
         void stopCpu?.();
         const ended = {wallMs: Date.now(), monotonicMs: performance.now()};
+        loop?.stop(ended.monotonicMs);
         endMs = ended.wallMs;
         try { save(`${args.out}/w1-send-end.json`, ended); }
         catch (error) { abort(error); }
@@ -92,6 +98,7 @@ export async function sends(resources: Names, images: Images, args: Options, bod
       } else if (mark === 'started') {
         start = Date.now();
         const clock = performance.now();
+        loop = eventLoopDelay(clock, full.sendSeconds);
         diagnostic = sampleDiagnostics(resources.client, `${args.out}/w1-pg-diagnostics.jsonl`,
           full.sendSeconds, clock, stopDiagnostic.signal);
         stopCpu = sampleContainerCpu(resources.app, resources.server, cpuSamples);
@@ -131,10 +138,12 @@ export async function sends(resources: Names, images: Images, args: Options, bod
       }
       return {...evidence, dropTelemetry: telemetry};
     } finally {
+      loop?.stop();
       stop.abort();
       stopDiagnostic.abort();
       diagnostics = await diagnostic;
       await Promise.allSettled([baseline, sampling, end, stopCpu?.()]);
+      await loop?.save(args.out, 'w1');
       if (!smoke) removeRawSendPoints(args.out);
     }
   });

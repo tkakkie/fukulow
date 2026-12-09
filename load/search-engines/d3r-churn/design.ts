@@ -1,9 +1,10 @@
 import { accepts } from '../d3r/acceptance.ts';
-import { manifestFile as d3rManifest } from '../d3r/manifest.ts';
 import { readSource } from '../d3r/path.ts';
 import { seed } from '../seed.ts';
 
 export { sourceCommit } from './product.ts';
+// Phase A inherits the registered query set, generator and startup settings.
+export const d3rManifest = 'load/search-engines/manifest-v31.json';
 export const base = JSON.parse(readSource(d3rManifest)).frozen as ReturnType<typeof import('../d3r/manifest.ts').snapshot>;
 export const queries = base.performance.querySet.filter(([id]) => accepts(id));
 export const db = 'fukulow';

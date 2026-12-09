@@ -2,11 +2,9 @@ import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { manifestFile as leakManifest } from '../d3r-leak/manifest.ts';
-import { manifestFile as d3rManifest } from '../d3r/manifest.ts';
 import { readSource } from '../d3r/path.ts';
 import { hash } from '../manifest.ts';
-import { appSettings, base, full, k6Reference, queries, sampleSeconds, sessionOverrides, sourceCommit, w1Vus } from './design.ts';
+import { appSettings, base, d3rManifest, full, k6Reference, queries, sampleSeconds, sessionOverrides, sourceCommit, w1Vus } from './design.ts';
 import { fixtureSourceFiles, roleFiles } from './fixture-inputs.ts';
 import { modelSources } from './model-sql.ts';
 import { catchUpRate } from './model-schedule.ts';
@@ -16,7 +14,8 @@ import { pinnedSource, productMigrations } from './product.ts';
 export { git } from './product.ts';
 import { postgres } from './postgres-settings.ts';
 
-export const manifestFile = 'load/search-engines/manifest-d3r-churn-v33.json';
+export const manifestFile = 'load/search-engines/manifest-d3r-churn-v34.json';
+const leakManifest = 'load/search-engines/manifest-d3r-leak-v35.json';
 const directory = 'load/search-engines/d3r-churn';
 const buildInputs = ['Dockerfile', '.dockerignore', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml',
   'about.toml', 'deny.toml', 'LICENSE-MIT', 'LICENSE-APACHE', 'scripts/third-party-notices.ts',
@@ -27,7 +26,7 @@ function sourceFiles() {
   const files = new Set([...buildInputs, d3rManifest, leakManifest, ...base.sourceHashes.map(source => source.path),
     ...fixtureSourceFiles, ...Object.values(sources), ...modelSources, ...productMigrations(),
     'contract/reactions/emoji.json', 'openapi.json', 'server/src/lib.rs',
-    'server/tests/auth.rs', 'server/src/main.rs', 'server/src/database.rs', 'Makefile',
+    'server/src/main.rs', 'server/src/database.rs', 'Makefile',
     'load/search-m1.ts', 'load/dms-storage.ts', 'load/throughput.ts',
     ...readdirSync(resolve(checkout, directory)).filter(file => file.endsWith('.ts') && !file.endsWith('.test.ts')).map(file => `${directory}/${file}`)]);
   // Include the direct and transitive local imports of the reused helpers and k6 script.
@@ -41,7 +40,7 @@ function sourceFiles() {
 }
 
 export function snapshot() {
-  return {version: 33, experiment: '#689 item 4c Phase A', sourceCommit, node: base.node,
+  return {version: 34, experiment: '#689 item 4c Phase A', sourceCommit, node: base.node,
     postgres: {image: base.image, ...postgres}, sessionOverrides, appSettings, k6: k6Reference,
     generator: base.generator, phases: full, sampleSeconds, queries,
     w1Vus, catchUpRate, pgDiagnostics,

@@ -226,6 +226,10 @@ switch (process.argv[2]) {
   assert.equal(result.dropTelemetry?.recordedDropped, 1);
   assert.equal(result.dropTelemetry?.summaryDropped, 1);
   assert.equal(result.dropTelemetry?.dropBuckets[0].dropped, 1);
+  const loop = JSON.parse(readFileSync(join(out, 'w1-event-loop-delay.json'), 'utf8'));
+  assert.equal(loop.cutoffMs, seconds * 1000);
+  assert.ok(loop.histograms.length > 0);
+  assert.ok(existsSync(join(out, 'w1-pg-diagnostics-stop.json')));
   const series = JSON.parse(readFileSync(join(out, 'w1-k6-series.json'), 'utf8'));
   assert.ok(series.buckets.some((row: {dropped_iterations: number}) => row.dropped_iterations === 1));
   assert.deepEqual(series.cpu.map(({appCpu, dbCpu}: {appCpu: number; dbCpu: number}) => [appCpu, dbCpu]), [[12.25, 152.5]]);

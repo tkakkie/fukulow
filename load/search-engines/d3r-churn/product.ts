@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { command } from '../bench.ts';
 
-export const sourceCommit = '0f599041506b523650a378130c5d6a64858a2cce';
+export const sourceCommit = '76a136291a3d351f77e83c29522f643072321179';
 const checkout = fileURLToPath(new URL('../../../', import.meta.url));
 export const git = (...args: string[]) => command('git', ['-C', checkout, ...args]);
 

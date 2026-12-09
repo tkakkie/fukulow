@@ -18,8 +18,11 @@ export class SessionError extends Error {
   }
 }
 
+export type SessionSql = (text: string, label?: string | number,
+  timing?: (sentMonoMs: number, completedMonoMs: number) => void) => Promise<string>;
+
 export async function withSession<T>(container: string, db: string, app: boolean, stage: string,
-  work: (sql: (text: string, label?: string | number) => Promise<string>) => Promise<T>,
+  work: (sql: SessionSql) => Promise<T>,
   open: (file: string, args: string[]) => ChildProcessWithoutNullStreams = spawn) {
   const child = open('docker', ['exec', '-i', ...(app ? appSessionArguments : []), container,
     'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=verbose',
@@ -43,7 +46,7 @@ export async function withSession<T>(container: string, db: string, app: boolean
   let completed = false;
   let groupNumber = 0;
   try {
-    const result = await work(async (text, label) => {
+    const result = await work(async (text, label, timing) => {
       groupNumber++;
       const group = `${stage}: ${typeof label === 'string' ? label : `group ${groupNumber}`}`;
       const timeoutMs = typeof label === 'number' ? label : timeouts.psql;
@@ -53,6 +56,8 @@ export async function withSession<T>(container: string, db: string, app: boolean
         timedOut = true;
         child.kill('SIGKILL');
       }, timeoutMs);
+      const sentMonoMs = timing ? performance.now() : 0;
+      let completedMonoMs: number | undefined;
       try {
         child.stdin.write(`${text}\n\\echo ${marker}\n`);
         const rows: string[] = [];
@@ -60,6 +65,7 @@ export async function withSession<T>(container: string, db: string, app: boolean
           const line = await lines.next();
           if (line.done || timedOut) throw failure(group, start, await done, timedOut, timeoutMs);
           if (line.value === marker) {
+            if (timing) completedMonoMs = performance.now();
             recordGroup(group, start);
             return rows.join('\n');
           }
@@ -67,6 +73,7 @@ export async function withSession<T>(container: string, db: string, app: boolean
         }
       } finally {
         clearTimeout(timer);
+        timing?.(sentMonoMs, completedMonoMs ?? performance.now());
       }
     });
     completed = true;

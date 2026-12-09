@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { test } from 'node:test';
-import { withSession } from './session.ts';
+import { withSession, type SessionSql } from './session.ts';
 import { cancellation, sessionEvidence, type SessionEvidence } from './session-evidence.ts';
 
 const stage = 'W1 snapshot: warm-up Q1 sweep 2';
@@ -57,11 +57,16 @@ test('a failing statement records its snapshot step and elapsed time without SQL
 
 test('a successful statement records its snapshot step without rows or SQL', async () => {
   const trace = evidence();
-  const result = await sessionEvidence.run(trace, () => withSession('container', connection, false, stage, query, () =>
+  const times: [number, number][] = [];
+  const observed = (sql: SessionSql) => sql(statement, 'execute page', (sent, completed) => times.push([sent, completed]));
+  const result = await sessionEvidence.run(trace, () => withSession('container', connection, false, stage, observed, () =>
     spawn(process.execPath, ['-e', `process.stdin.once('data', () => console.log('private row\\nD3R_QUERY_DONE'))`])));
   assert.equal(result, 'private row');
   assert.equal(trace.snapshots[0].stage, group);
   assert.equal(trace.snapshots[0].elapsedMs, trace.snapshots[0].endedMonoMs - trace.snapshots[0].startedMonoMs);
+  assert.equal(times.length, 1);
+  const [[sent, completed]] = times;
+  assert.ok(trace.snapshots[0].startedMonoMs <= sent && sent < completed && completed <= trace.snapshots[0].endedMonoMs);
   assert.ok(!JSON.stringify(trace).includes('private'));
 });
 

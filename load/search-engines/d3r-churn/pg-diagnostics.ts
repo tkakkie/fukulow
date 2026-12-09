@@ -1,7 +1,8 @@
-import { spawn } from 'node:child_process';
 import { open } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { db, full } from './design.ts';
+import { writeDiagnosticJson } from './diagnostic-artifact.ts';
+import { diagnosticConnection, errorDetails, type DiagnosticConnectionStop } from './pg-diagnostics-session.ts';
 
 export const pgDiagnostics = {
   // PostgreSQL 18.6 emits more than 8 KiB with the full pg_stat_io matrix.
@@ -43,68 +44,53 @@ export function diagnosticArgs(container: string) {
   return ['exec', '-i', '-e', 'PGAPPNAME=churn_diagnostics', '-e', `PGCONNECT_TIMEOUT=${pgDiagnostics.connectSeconds}`,
     '-e', `PGOPTIONS=${pgOptions.map(option => '-c ' + option).join(' ')}`, container,
     'timeout', '--signal=KILL', `${Math.max(full.sendSeconds, full.modelSeconds) + 2}s`,
-    'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-U', 'fukulow', '-d', db];
+    'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=verbose', '-U', 'fukulow', '-d', db];
 }
 
-function connection(container: string) {
-  const child = spawn('docker', diagnosticArgs(container), {stdio: ['pipe', 'pipe', 'ignore']});
-  let pending: ((value?: string) => void) | undefined;
-  let dead = false;
-  let chunks: Buffer[] = [];
-  let bytes = 0;
-  const close = () => {
-    dead = true;
-    pending?.();
-    child.stdin.destroy();
-    child.stdout.destroy();
-    child.kill('SIGKILL');
-  };
-  child.on('error', close);
-  child.once('close', close);
-  child.stdin.on('error', close);
-  child.stdout.on('error', close);
-  child.stdout.on('data', (chunk: Buffer) => {
-    if (!pending) return close();
-    bytes += chunk.length;
-    if (bytes > pgDiagnostics.maxRowBytes + 1) return close();
-    chunks.push(chunk);
-    if (chunk.at(-1) !== 10) return;
-    const line = Buffer.concat(chunks, bytes).toString('utf8').trimEnd();
-    chunks = [];
-    bytes = 0;
-    pending(line);
-  });
-  return {close, read(signal: AbortSignal) {
-    return new Promise<string | undefined>(resolve => {
-      if (dead || signal.aborted) return resolve(undefined);
-      const deadline = setTimeout(close, pgDiagnostics.requestMs);
-      const abort = () => close();
-      signal.addEventListener('abort', abort, {once: true});
-      pending = value => {
-        clearTimeout(deadline);
-        signal.removeEventListener('abort', abort);
-        pending = undefined;
-        resolve(value);
-      };
-      child.stdin.write(statsSql);
-    });
-  }};
-}
+type Connection = {
+  read: (signal: AbortSignal) => Promise<string | undefined>;
+  close: () => void | Promise<DiagnosticConnectionStop>;
+};
+const connectDiagnostic = (container: string) => diagnosticConnection(diagnosticArgs(container), statsSql, pgDiagnostics);
+type Artifact = Pick<Awaited<ReturnType<typeof open>>, 'close'> & {write: (line: string) => Promise<{bytesWritten: number}>};
+type SampleTime = {second: number; monoMs: number};
+type Status = 'complete' | 'stopped' | 'connection or query failed' | 'sample exceeded bounds' | 'artifact I/O failed';
+export type SamplerStop = {
+  status: Status;
+  reason: string;
+  recorded: number;
+  skipped: number;
+  startedMonoMs: number;
+  stoppedMonoMs: number;
+  lastRequested: SampleTime | null;
+  lastSample: (SampleTime & {writtenMonoMs: number}) | null;
+  connection?: DiagnosticConnectionStop;
+  errors: {phase: string; error: ReturnType<typeof errorDetails>}[];
+  abort: ReturnType<typeof errorDetails> | null;
+};
 
 export async function sampleDiagnostics(container: string, destination: string, seconds: number,
-  started: number, signal: AbortSignal, connect = connection, create: (path: string) => Promise<Pick<Awaited<ReturnType<typeof open>>, 'close'> & {write: (line: string) => Promise<{bytesWritten: number}>}> =
-    path => open(path, 'wx', 0o600),
-  now = () => performance.now(), pause = (ms: number) => delay(ms, undefined, {signal})) {
+  started: number, signal: AbortSignal, connect: (container: string) => Connection = connectDiagnostic,
+  create: (path: string) => Promise<Artifact> = path => open(path, 'wx', 0o600),
+  now = () => performance.now(), pause = (ms: number) => delay(ms, undefined, {signal}),
+  recordStop: (path: string, stop: SamplerStop) => Promise<void> = writeDiagnosticJson) {
   let recorded = 0;
   let skipped = 0;
-  let status: 'complete' | 'stopped' | 'connection or query failed' | 'sample exceeded bounds' | 'artifact I/O failed' = 'stopped';
-  let session: ReturnType<typeof connection> | undefined;
-  let file: Awaited<ReturnType<typeof create>> | undefined;
+  let status: Status = 'stopped';
+  let reason = 'window-aborted';
+  let phase = 'open-artifact';
+  let session: Connection | undefined;
+  let file: Artifact | undefined;
+  let lastRequested: SamplerStop['lastRequested'] = null;
+  let lastSample: SamplerStop['lastSample'] = null;
+  const errors: SamplerStop['errors'] = [];
   try {
     file = await create(destination);
     if (signal.aborted) return {status, recorded, skipped};
+    phase = 'open-connection';
     session = connect(container);
     for (let second = 0; second < seconds; second++) {
+      phase = 'wait-for-sample';
       const due = started + second * pgDiagnostics.intervalMs;
       const remaining = due - now();
       if (remaining > 0) await pause(remaining);
@@ -114,24 +100,61 @@ export async function sampleDiagnostics(container: string, destination: string, 
         skipped++;
         continue;
       }
+      phase = 'read-sample';
+      lastRequested = {second, monoMs: atMs};
       const raw = await session.read(signal);
       if (signal.aborted) break;
-      if (raw === undefined) { status = 'connection or query failed'; break; }
-      if (raw.length === 0 || raw[0] !== '{' || Buffer.byteLength(raw) > pgDiagnostics.maxRowBytes || raw.includes('\n')) {
-        status = 'sample exceeded bounds';
+      if (raw === undefined) {
+        status = 'connection or query failed';
+        reason = 'no-sample-returned';
         break;
       }
+      if (raw.length === 0 || raw[0] !== '{' || Buffer.byteLength(raw) > pgDiagnostics.maxRowBytes || raw.includes('\n')) {
+        status = 'sample exceeded bounds';
+        reason = raw === 'oversized' ? 'sql-row-size-limit' : 'invalid-sample-output';
+        break;
+      }
+      phase = 'write-sample';
       const line = `{"second":${second},"monoMs":${atMs},"sample":${raw}}\n`;
       const {bytesWritten} = await file.write(line);
-      if (bytesWritten !== Buffer.byteLength(line)) { status = 'artifact I/O failed'; break; }
+      if (bytesWritten !== Buffer.byteLength(line)) {
+        status = 'artifact I/O failed';
+        reason = 'partial-sample-write';
+        break;
+      }
       recorded++;
+      lastSample = {...lastRequested, writtenMonoMs: now()};
     }
-    if (recorded + skipped === seconds) status = 'complete';
-  } catch {
-    if (!signal.aborted) status = file && !session ? 'connection or query failed' : 'artifact I/O failed';
+    if (recorded + skipped === seconds) {
+      status = 'complete';
+      reason = 'sample-schedule-complete';
+    }
+  } catch (error) {
+    errors.push({phase, error: errorDetails(error)});
+    if (!signal.aborted) {
+      status = phase === 'open-connection' || phase === 'read-sample' ? 'connection or query failed' : 'artifact I/O failed';
+      reason = 'exception';
+    }
   } finally {
-    try { session?.close(); } catch { status = 'connection or query failed'; }
-    try { await file?.close(); } catch { status = 'artifact I/O failed'; }
+    const stoppedMonoMs = now();
+    const abort = signal.aborted ? errorDetails(signal.reason) : null;
+    let connection: DiagnosticConnectionStop | undefined;
+    try { connection = await session?.close() || undefined; }
+    catch (error) {
+      errors.push({phase: 'close-connection', error: errorDetails(error)});
+      status = 'connection or query failed';
+      reason = 'close-connection-exception';
+    }
+    try { await file?.close(); }
+    catch (error) {
+      errors.push({phase: 'close-artifact', error: errorDetails(error)});
+      status = 'artifact I/O failed';
+      reason = 'close-artifact-exception';
+    }
+    if (reason === 'no-sample-returned' && connection?.failure) reason = connection.failure.reason;
+    await recordStop(destination.replace(/\.jsonl$/, '') + '-stop.json', {status, reason, recorded, skipped,
+      startedMonoMs: started, stoppedMonoMs, lastRequested, lastSample, connection, errors,
+      abort});
   }
   return {status, recorded, skipped};
 }
