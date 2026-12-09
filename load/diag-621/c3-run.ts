@@ -69,7 +69,8 @@ const stop = runtimeEnv.remove;
 async function appStart(name: string, db: string, pin: Pin) {
   docker('start independently pinned app', ['run', '--pull=never', '-d', '--name', name, '--label', label, '--network', namespace,
     '--network-alias', 'fk621-app', '-p', '127.0.0.1::8080', ...databaseEnv('fukulow_app', db), '-e', 'FUKULOW_ADDR=0.0.0.0:8080',
-    '-e', 'FUKULOW_COOKIE_SECURE=false', '-e', `FUKULOW_SETUP_TOKEN=${setupToken}`, '-e', 'FUKULOW_SEND_BURST=10',
+    '-e', 'FUKULOW_COOKIE_SECURE=true',
+    '-e', `FUKULOW_SETUP_TOKEN=${setupToken}`, '-e', 'FUKULOW_SEND_BURST=10',
     '-e', 'FUKULOW_SEND_REFILL_PER_SECOND=1', pin.imageId]);
   if (docker('inspect running app image', ['inspect', '--format', '{{.Image}}', name]) !== pin.imageId) throw new Error('running app image mismatch');
   const port = docker('read app port', ['port', name, '8080/tcp']).split(':').at(-1);

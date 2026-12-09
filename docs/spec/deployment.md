@@ -8,7 +8,7 @@ Related: [Setup token](accounts.md#setup).
 - Standalone and the `none` overlay trust no forwarders by default. Opt in with both `FUKULOW_TRUSTED_PROXIES` (comma-separated IPs/CIDRs) and `FUKULOW_CLIENT_IP_HEADER`. Invalid/partial settings stop startup. CIDR prefixes are unsigned decimal without leading zeros; host bits are ignored. Mapped IPv6 peers use IPv4 budgets and match IPv4 or mapped ranges inside `::ffff:0:0/96` only.
 - Only the trusted socket peer may append or overwrite the rightmost IP in one configured header field. Missing, repeated, non-text or invalid rightmost values fall back to the peer; untrusted peers' headers are ignored.
 - `COMPOSE_PROFILES` in `.env` selects `caddy` (example default), `nginx` or `none`. Bundled profiles leave app ports unpublished; proxy/app share `edge`, app/migrate/DB share `backend`. `FUKULOW_EDGE_PREFIX` (default `172.30.94`) sets `.0/29`, gateway `.1`, proxy `.2`, app `.3`, dynamic `.4/30`. For overlap pick a free private prefix and recreate. Bundled forwarding fixes trust at `.2` with `X-Forwarded-For`.
-- Move legacy host probes to the proxy. For temporary direct HTTP use a Compose override with `services: {app: {ports: ["127.0.0.1:8080:8080"]}}`; its peer is untrusted. Remove afterward.
+- Move legacy host probes to the proxy.
 - Set a random `FUKULOW_SETUP_TOKEN` before upgrading. Missing/empty fails Compose interpolation before recreation. It gates setup only and remains required.
 - [Compose security checks](../../scripts/check-compose-security.ts) use disposable resources and ignore deployment `.env`. `CHECK_EDGE_PREFIX` sets the subnet prefix and `CHECK_COMPOSE_IMAGE` reuses an image.
 
@@ -19,6 +19,12 @@ Set `COMPOSE_PROFILES=none` and `FUKULOW_DOMAIN` to the public Host (include any
 Terminate verified HTTPS at the proxy, redirect HTTP, enable HSTS and preserve Host and WebSocket Origin. The overlay pins Secure cookies and sets `FUKULOW_ALLOWED_HOST`; the app rejects foreign Host and keeps readiness on container loopback. Cookie WebSocket Origin defaults to the public HTTPS origin. Trust a forwarding header only when the observed socket peer is exclusive to your proxy; a shared Docker gateway may carry other clients.
 
 Host-side examples: [nginx](../../deploy/external-nginx.conf), [Traefik](../../deploy/external-traefik.yml), [Cloudflare Tunnel](../../deploy/external-cloudflared.yml). [CI](../../scripts/check-external-proxy.ts) tests HTTPS/WSS and forwarding on nginx/Traefik and validates tunnel ingress. Check live Tunnel HTTPS, redirect and authenticated WSS after setting up the zone.
+
+### Local HTTP trial (#809)
+
+Local evaluation only. Use [init](#releases-808) for a fresh bundled DB. Run `docker compose -p fukulow-trial -f compose.yml -f compose.trial.yml --profile trial up -d` without proxy overlays. Open `http://127.0.0.1:8080`. Compose publishes the wildcard bind on loopback.
+
+Standalone: set `FUKULOW_ADDR=127.0.0.1:8080`, `FUKULOW_HTTP_TRIAL=true` and `FUKULOW_COOKIE_SECURE=false`. Unset proxy trust and `FUKULOW_WS_ALLOWED_ORIGINS`. Host must be `localhost`, `127.0.0.1` or `[::1]` with an optional port. Cookie WebSockets require same Origin.
 
 ## Database deployment and upgrade (#194 B)
 - Require UTF-8 PostgreSQL 18.6–18.x, Unicode 16.0 and Search writer parity. Compose migrates as owner `fukulow` before app starts as `fukulow_app`. Standalone uses `DATABASE_URL`.
@@ -63,13 +69,13 @@ To leave bundled: stop writers, back up, restore externally, stop the bundled DB
 
 ## Deployment (#194 C)
 - All Compose proxy/DB combinations support `FUKULOW_SEARCH_ENGINE=disabled` (default) or `d3r` (dev/test via `services.app.environment` pending #689). Stack applicable overlays.
-- UID/GID 10001 runs the root-owned binary. Pin base and deployment/load images by tag and registry-verified multi-platform SHA-256. Review and check weekly Dockerfile/Compose Dependabot updates.
+- UID/GID 10001 runs the root-owned binary. Pin images by tag and registry-verified multi-platform SHA-256. Review weekly Dockerfile/Compose Dependabot updates.
 - App/migrate use read-only roots, no writable mounts/tmpfs, drop ALL capabilities and forbid new privileges in deployment/load, on fresh installs and upgrades. DB/proxy keep separate state. [Invariants](../invariants/deployment.md)
 - App and bundled proxies send COOP `same-origin` and the same `Permissions-Policy` allowlists (empty but `clipboard-write=(self)`) on success, 404 and upstream errors. Unlisted features keep browser defaults (no wildcard); editing/paste works. Proxies replace app copies via Caddy's shared normal/error policy and nginx’s http-scope `add_header ... always` without child overrides.
 - #401 requires maintainer/orchestrator production-equivalent browser acceptance per deployed TLS profile, covering setup, Sign in/out, WebSocket send/reconnect, Channel/Topic/Reply, DM, Mention, Search and any external-window/file flow; HTTP/container checks alone cannot pass. Regressions require a decision before weakening headers.
-- If the host interface MTU is below 1500, set the Docker daemon `mtu` and the bridge `default-network-opts` MTU to match it, restart Docker and recreate Compose networks. Otherwise larger container and build traffic can stall.
+- For a host MTU below 1500, match Docker daemon `mtu` and bridge `default-network-opts` MTU, restart Docker and recreate networks to avoid stalls.
 - All deployment/load services bound Docker-local `json-file` logs to `max-size: 10m`, `max-file: 3` per container. Recreate to apply and arrange separate retention if needed.
-- Set `FUKULOW_DOMAIN` (default `localhost`) and keep `FUKULOW_COOKIE_SECURE=true` (standalone accepts literal `true`/`false`, default true). Persist `caddy_data` and verify HTTPS before setup/sign-in. Trust a local certificate only for local checks.
+- Set `FUKULOW_DOMAIN`, persist `caddy_data` and verify HTTPS before setup/sign-in. Trust a local certificate only for local checks. Production Compose pins Secure cookies.
 - Bundled profiles share domain, edge and trusted peer. Public TLS needs public DNS to the VPS and reachable TCP 80/443 (see restricted procedure). nginx uses the official image’s ACME package, main-context config and HTTP-01 by default. Only challenge paths avoid configured-domain redirects. Both deny foreign Host, unknown/missing SNI and Host/SNI mismatches. nginx checks raw Host on absolute-form requests; Caddy forwards canonical authority. TLS alone gets HSTS. WSS preserves Host/client IP. API responses, including proxy readiness 404s/upstream errors, are no-store and uncompressed.
 - nginx master/workers run as nginx and reuse `nginx_acme` keys across restarts/recreation. State belongs to nginx (0700 dirs, 0600 files). Keep contents out of inspection, exports, logs and artifacts. Binding 80/443 needs Docker’s per-network-namespace `net.ipv4.ip_unprivileged_port_start` ≤80 (normally 0). Otherwise startup fails clearly. nginx lacks DNS-01, so closed 80/443 preclude unattended renewal. TLS-ALPN-01 is optional and outside the tests.
 - For public assets, serve embedded sidecars with `Content-Encoding: br` only when Brotli has a positive negotiated q-value. Explicit `br` overrides `*`. Missing/empty `Accept-Encoding` and `br;q=0` use identity. Assets always vary on `Accept-Encoding`. Proxies preserve both representations uncompressed. Apply MIME/cache on the original path (`application/wasm` for wasm). Only Vite manifest outputs are immutable for one year. HTML/SPA fallback/unhashed files use `no-cache`. Sidecar URLs/private Vite metadata return 404.
@@ -133,7 +139,7 @@ After approval, on the operator machine (replace placeholders privately):
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8443:127.0.0.1:443 '<ssh-user>@<vps-host>'
 ```
 
-Map `<app-domain>` to `127.0.0.1` locally and browse `https://<app-domain>:8443` (unprivileged port). Keep `<vps-host>` resolving to the VPS. Preserve domain SNI and Host (including `:8443`). Loopback URLs or changing Host alone fail certificate/SNI checks. Keep certificate verification and `FUKULOW_COOKIE_SECURE=true` for Secure/`__Host-fukulow_session` cookies. The browser uses `wss://<app-domain>:8443`. Cookie WebSockets default to an HTTPS same-Host Origin including port. If `FUKULOW_WS_ALLOWED_ORIGINS` is set, require an exact allowlist match and include `https://<app-domain>:8443`. Forwarded headers do not determine Origin. [Auth decisions](../decisions/auth.md)
+Map `<app-domain>` to `127.0.0.1` locally and browse `https://<app-domain>:8443`. Keep `<vps-host>` resolving to the VPS. Preserve TLS verification, SNI and Host with port. If using an Origin allowlist, include `https://<app-domain>:8443`. [Auth decisions](../decisions/auth.md)
 
 In one run with tunnel/app healthy, test each public address from an external non-allowlisted source, bypassing local DNS overrides. Both ports must refuse or time out. DNS failure proves nothing and any TCP success fails the check.
 

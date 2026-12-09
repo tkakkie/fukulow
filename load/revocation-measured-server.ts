@@ -21,6 +21,7 @@ export function spawnMeasuredServer(binary: string, dir: string, port: number, s
       PATH: process.env.PATH,
       FUKULOW_ADDR: `127.0.0.1:${port}`,
       FUKULOW_COOKIE_SECURE: 'false',
+      FUKULOW_HTTP_TRIAL: 'true',
       FUKULOW_SETUP_TOKEN: setupToken,
       FUKULOW_REVOCATION_MEASUREMENT: '1',
       FUKULOW_REVOCATION_TRACE_PATH: tracePath,
