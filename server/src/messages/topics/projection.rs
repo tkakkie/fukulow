@@ -106,8 +106,20 @@ page AS (
 page_positions AS MATERIALIZED (
     SELECT p.*,
         CASE WHEN p.topic_id IS NULL THEN 0 ELSE COALESCE(tr.read_seq, cr.initial_seq, $5) END AS read_seq,
-        COALESCE(tr.read_ordinal, 0) AS read_ordinal,
-        COALESCE(tr.read_own_ordinal, 0) AS read_own_ordinal
+        COALESCE(tr.read_ordinal - tr.read_own_ordinal,
+            CASE WHEN cr.snapshot_id IS NOT NULL AND p.last_seq > cr.initial_seq THEN (
+                SELECT st.total_ordinal - COALESCE(so.own_ordinal, 0)
+                FROM unread_snapshot_totals st
+                LEFT JOIN LATERAL (
+                    SELECT own_ordinal FROM unread_snapshot_own so
+                    WHERE cr.snapshot_has_own
+                        AND (so.organization_id, so.channel_id, so.frontier, so.snapshot_id, so.topic_id, so.member_id)
+                            = ($1, $4, cr.initial_seq, cr.snapshot_id, p.topic_id, $2)
+                    OFFSET 0
+                ) so ON true
+                WHERE (st.organization_id, st.channel_id, st.frontier, st.snapshot_id, st.topic_id)
+                    = ($1, $4, cr.initial_seq, cr.snapshot_id, p.topic_id)
+            ) END, 0) AS read_other_ordinal
     FROM page p
     LEFT JOIN channel_read_positions cr ON cr.organization_id = $1 AND cr.channel_id = $4
         AND cr.member_id = $2 AND cr.membership_revision = $3 AND p.topic_id IS NOT NULL
@@ -141,7 +153,7 @@ CROSS JOIN LATERAL (
               - COALESCE(sum(k.appended) FILTER (WHERE k.member_id = $2), 0))::bigint
          FROM message_append_counts k WHERE k.organization_id = $1 AND k.channel_id = $4
             AND k.scope_id = p.topic_id AND k.member_id IN ('00000000-0000-0000-0000-000000000000', $2))
-        - p.read_ordinal + p.read_own_ordinal
+        - p.read_other_ordinal
         + (SELECT COALESCE(sum(x.delta), 0) FROM message_count_corrections x
            WHERE x.organization_id = $1 AND x.channel_id = $4 AND x.scope_id = p.topic_id
              AND x.seq > p.read_seq AND x.seq <= (SELECT seq FROM channel_counter) AND x.sender <> $2)

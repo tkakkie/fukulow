@@ -9,8 +9,10 @@ use uuid::Uuid;
 // are a range on the counted partial index. The counter and the counts commit
 // atomically, so this snapshot's counts are exactly bounded by its counter.
 // A Topic with last_seq at or below its position has no live Message above it;
-// a missing Topic position is ordinals 0 at initial_seq. Each scope is clamped at
+// an inherited Topic position uses its snapshot ordinals (zero for a later Topic). Each scope is clamped at
 // 0 and count_drift reports a negative raw value, which the identity rules out.
+// Keep the guarded snapshot probe in a scalar subplan so the Eager join tree
+// needs no extra joins and executes no snapshot nodes.
 // Materialize the Member's unread Topic candidates once, rather than rescan
 // every Topic under RLS per Channel. Carry the lower bound as a column: PostgreSQL
 // does not recognise COALESCE as leakproof, so it stays out of RLS index quals.
@@ -18,8 +20,20 @@ pub(in crate::messages) const LIST_COUNTS_SQL: &str = r#"
 WITH unread_topics AS MATERIALIZED (
     SELECT t.channel_id, t.id, s.seq AS as_of_seq,
         COALESCE(tr.read_seq, p.initial_seq) AS read_seq,
-        COALESCE(tr.read_ordinal, 0) AS read_ordinal,
-        COALESCE(tr.read_own_ordinal, 0) AS read_own_ordinal
+        COALESCE(tr.read_ordinal - tr.read_own_ordinal,
+            CASE WHEN p.snapshot_id IS NOT NULL AND tr.topic_id IS NULL THEN (
+                SELECT st.total_ordinal - COALESCE(so.own_ordinal, 0)
+                FROM unread_snapshot_totals st
+                LEFT JOIN LATERAL (
+                    SELECT own_ordinal FROM unread_snapshot_own so
+                    WHERE p.snapshot_has_own
+                        AND (so.organization_id, so.channel_id, so.frontier, so.snapshot_id, so.topic_id, so.member_id)
+                            = ($1, p.channel_id, p.initial_seq, p.snapshot_id, t.id, $2)
+                    OFFSET 0
+                ) so ON true
+                WHERE (st.organization_id, st.channel_id, st.frontier, st.snapshot_id, st.topic_id)
+                    = ($1, p.channel_id, p.initial_seq, p.snapshot_id, t.id)
+            ) END, 0) AS read_other_ordinal
     FROM topics t
     JOIN channel_read_positions p ON p.organization_id = $1 AND p.member_id = $2
         AND p.membership_revision = $3 AND p.channel_id = t.channel_id
@@ -31,13 +45,13 @@ WITH unread_topics AS MATERIALIZED (
         AND s.seq > COALESCE(tr.read_seq, p.initial_seq)
 ),
 topic_unread AS (
-    SELECT t.channel_id, t.id, t.as_of_seq, t.read_seq, t.read_ordinal, t.read_own_ordinal,
+    SELECT t.channel_id, t.id, t.as_of_seq, t.read_seq, t.read_other_ordinal,
         (COALESCE(sum(k.appended) FILTER (WHERE k.member_id = '00000000-0000-0000-0000-000000000000'), 0)
        - COALESCE(sum(k.appended) FILTER (WHERE k.member_id = $2), 0))::bigint AS others
     FROM unread_topics t
     LEFT JOIN message_append_counts k ON k.organization_id = $1 AND k.channel_id = t.channel_id
         AND k.scope_id = t.id AND k.member_id IN ('00000000-0000-0000-0000-000000000000', $2)
-    GROUP BY t.channel_id, t.id, t.as_of_seq, t.read_seq, t.read_ordinal, t.read_own_ordinal
+    GROUP BY t.channel_id, t.id, t.as_of_seq, t.read_seq, t.read_other_ordinal
 ),
 topic_counts AS (
     SELECT t.channel_id,
@@ -46,7 +60,7 @@ topic_counts AS (
         bool_or(u.unread_count < 0) AS drift
     FROM topic_unread t
     CROSS JOIN LATERAL (
-        SELECT t.others - t.read_ordinal + t.read_own_ordinal
+        SELECT t.others - t.read_other_ordinal
             + (SELECT COALESCE(sum(x.delta), 0) FROM message_count_corrections x
                WHERE x.organization_id = $1 AND x.channel_id = t.channel_id AND x.scope_id = t.id
                  AND x.seq > t.read_seq AND x.seq <= t.as_of_seq AND x.sender <> $2)

@@ -318,6 +318,18 @@ impl Activity {
         }
         Ok(())
     }
+    pub(crate) fn target_fence(&self, organization: Uuid, target: Uuid) -> PublicationFence {
+        let epochs = lock_ignoring_poison(&self.entries)
+            .values()
+            .filter(|entry| entry.organization == organization && entry.member.0 == target)
+            .map(|entry| (entry.id, lock_ignoring_poison(&entry.buffer).epoch))
+            .collect();
+        PublicationFence {
+            epochs: Some(Arc::new(epochs)),
+            ..PublicationFence::default()
+        }
+    }
+
     pub(crate) fn spawn(
         &self,
         pool: sqlx::PgPool,

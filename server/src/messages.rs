@@ -69,6 +69,7 @@ pub mod startup;
 use send::{ValidateSendMessage, committed, existing, persist};
 pub(crate) mod topics;
 pub(crate) mod unread;
+pub use unread::snapshot_gc::run as run_unread_snapshot_gc;
 mod watermark;
 #[cfg(test)]
 pub(crate) use commit::{ambiguous_commit, pause_commit};
@@ -116,3 +117,5 @@ pub(crate) use log::{authorized_replay_page, replay_page};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::{enable_snapshot_fixture, pause_snapshot_mark, set_snapshot_visibility};

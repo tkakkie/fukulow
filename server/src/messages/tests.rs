@@ -41,6 +41,7 @@ mod support;
 mod text_input;
 mod timeline_authors;
 pub(super) mod unread;
+pub(crate) use unread::{enable_snapshot_fixture, pause_snapshot_mark, set_snapshot_visibility};
 
 pub(super) use support::{
     apply_migrations_after, assert_error, channel, concurrent_sends, fixture, input, list, member,

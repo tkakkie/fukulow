@@ -1,16 +1,43 @@
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use crate::messages::MessageError;
+use crate::{channels, database, messages::MessageError};
+
+pub(super) async fn visible_snapshot(
+    pool: &sqlx::PgPool,
+    organization: Uuid,
+    channel: Uuid,
+    member: (Uuid, i64),
+) -> Result<Option<Uuid>, MessageError> {
+    let sql = format!(
+        "SELECT v.visible, p.snapshot_id FROM ({}) v LEFT JOIN channel_read_positions p
+        ON v.visible AND (p.organization_id,p.channel_id,p.member_id,p.membership_revision)
+            = ($1,$4,$2,$3)",
+        channels::member_visibility_sql(false)
+    );
+    let row: Option<(bool, Option<Uuid>)> =
+        database::organization_statement(pool, &sql, async |tx, sql| {
+            sqlx::query_as(sql)
+                .bind(organization)
+                .bind(member.0)
+                .bind(member.1)
+                .bind(channel)
+                .fetch_optional(tx)
+                .await
+        })
+        .await?;
+    crate::messages::check_visibility(row.map(|(visible, _)| visible))?;
+    Ok(row.and_then(|(_, snapshot)| snapshot))
+}
 
 pub(super) async fn lock_channel_position(
     tx: &mut PgConnection,
     organization: Uuid,
     channel: Uuid,
     member: (Uuid, i64),
-) -> Result<i64, MessageError> {
-    sqlx::query_scalar(
-        "SELECT initial_seq FROM channel_read_positions WHERE organization_id=$1 AND channel_id=$2 AND member_id=$3 AND membership_revision=$4 FOR UPDATE",
+) -> Result<(i64, Option<Uuid>), MessageError> {
+    sqlx::query_as(
+        "SELECT initial_seq, snapshot_id FROM channel_read_positions WHERE organization_id=$1 AND channel_id=$2 AND member_id=$3 AND membership_revision=$4 FOR UPDATE",
     )
     .bind(organization)
     .bind(channel)
@@ -60,7 +87,6 @@ pub(super) async fn update_topic_position(
     topic: Uuid,
     requested: i64,
 ) -> Result<i64, MessageError> {
-    require_topic(tx, organization, channel, topic).await?;
     // Update first: an upsert would also run the BEFORE INSERT ordinal trigger
     // for the proposed row. Rows are created on access, so the insert is rare.
     let updated = sqlx::query_scalar(
@@ -89,7 +115,7 @@ pub(super) async fn update_topic_position(
     Ok(read_seq)
 }
 
-async fn require_topic(
+pub(super) async fn require_topic(
     tx: &mut PgConnection,
     organization: Uuid,
     channel: Uuid,
