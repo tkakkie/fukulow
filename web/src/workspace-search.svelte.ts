@@ -77,6 +77,7 @@ export function workspaceSearchAdapter(options: WorkspaceSearchOptions) {
     }
   })
   const searchReply = $derived(Boolean(searchResult?.replyRootId))
+  const searchLinkReply = $derived(Boolean(searchResult?.replyRootId && searchResult.source === 'link'))
 
   const resolvedSearchSource = $derived(options.getSearchSource() ?? options.getSession().searchSource)
   const searchModel = $derived(options.lifetimes.search({
@@ -161,6 +162,7 @@ export function workspaceSearchAdapter(options: WorkspaceSearchOptions) {
     get route() { return searchRoute },
     get presentation() { return presentation },
     get reply() { return searchReply },
+    get linkReply() { return searchLinkReply },
     resolveContext,
     submit,
     close,

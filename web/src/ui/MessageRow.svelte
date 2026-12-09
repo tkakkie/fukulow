@@ -25,10 +25,12 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import {
+    shouldCopyLinkFromRowKey,
     shouldDeleteFromRowKey,
     shouldEditFromRowKey,
     shouldOpenRepliesFromRowKey,
   } from '../composer-keys'
+  import type { NavigationTarget } from '../navigation-url'
   import Button from './Button.svelte'
   import MessageBody from './MessageBody.svelte'
   import MessageEditForm from './MessageEditForm.svelte'
@@ -51,6 +53,7 @@
     senderName,
     mentioned = false,
     searchMatch = false,
+    highlighted = false,
     editing = false,
     editDraft = '',
     editBusy = false,
@@ -74,6 +77,8 @@
     onrestore,
     ondiscard,
     onopenreplies,
+    oncopylink,
+    onnavigate,
     onopenreactors,
     ontogglereaction,
     onopenreactionpicker,
@@ -96,6 +101,7 @@
     senderName?: string
     mentioned?: boolean
     searchMatch?: boolean
+    highlighted?: boolean
     editing?: boolean
     editDraft?: string
     editBusy?: boolean
@@ -119,6 +125,8 @@
     onrestore?: () => void
     ondiscard?: () => void
     onopenreplies?: (opener?: HTMLElement | null) => void
+    oncopylink?: (opener?: HTMLElement | null) => void
+    onnavigate?: (target: NavigationTarget) => void
     onopenreactors?: (emoji: ReactionEmoji, opener?: HTMLElement | null) => void
     ontogglereaction?: (emoji: ReactionEmoji) => void
     onopenreactionpicker?: (opener?: HTMLElement | null) => void
@@ -142,6 +150,7 @@
   }
 
   let replyBtnRef = $state<HTMLButtonElement | null>(null)
+  let copyLinkBtnRef = $state<HTMLButtonElement | null>(null)
   let deleteBtnRef = $state<HTMLButtonElement | null>(null)
   let metaRef = $state<HTMLElement | null>(null)
   let senderRef = $state<{ handleRowFocus(): void; handleRowBlur(): void } | null>(null)
@@ -177,6 +186,11 @@
       onopenreplies(rowRef)
       return
     }
+    if (oncopylink && shouldCopyLinkFromRowKey(e)) {
+      e.preventDefault()
+      oncopylink(rowRef)
+      return
+    }
     if (onedit && shouldEditFromRowKey(e, true)) {
       e.preventDefault()
       onedit()
@@ -206,6 +220,7 @@
   class:ui-message-row--search-match={!deletedPlaceholder && searchMatch}
   class:ui-message-row--sending={pendingStatus === 'sending'}
   class:ui-message-row--failed={pendingStatus === 'failed'}
+  aria-current={!deletedPlaceholder && highlighted ? 'true' : undefined}
   tabindex={isRowFocusable ? rovingTabindex : -1}
   data-focusable={isRowFocusable ? 'true' : undefined}
   onfocus={isRowFocusable ? handleFocus : undefined}
@@ -245,7 +260,7 @@
           oncancel={handleEditCancel}
         />
       {:else}
-        <MessageBody {body} {bodyId} {mentions} {resolveMentionName} pending={Boolean(pendingStatus)} {linkTabindex} />
+        <MessageBody {body} {bodyId} {mentions} {resolveMentionName} pending={Boolean(pendingStatus)} {linkTabindex} {onnavigate} />
       {/if}
     </div>
 
@@ -304,7 +319,7 @@
           </div>
         {/if}
       </footer>
-    {:else if !editing && (onopenreplies || onedit || ondelete)}
+    {:else if !editing && (onopenreplies || oncopylink || onedit || ondelete)}
       <footer class="ui-message-row__footer">
         {#if onopenreplies}
           <Button
@@ -316,8 +331,18 @@
             {replyCount !== null && replyCount > 0 ? `返信 ${replyCount}件›` : '返信'}
           </Button>
         {/if}
-        {#if onedit || ondelete}
+        {#if oncopylink || onedit || ondelete}
           <div class="ui-message-row__actions">
+            {#if oncopylink}
+              <Button
+                variant="quiet"
+                tabindex={-1}
+                bind:buttonRef={copyLinkBtnRef}
+                onclick={() => oncopylink(copyLinkBtnRef)}
+              >
+                リンクをコピー
+              </Button>
+            {/if}
             {#if onedit}
               <Button variant="quiet" tabindex={linkTabindex} onclick={onedit}>編集</Button>
             {/if}
@@ -361,6 +386,15 @@
 
   .ui-message-row--mentioned:hover {
     background-color: var(--mention);
+  }
+
+  .ui-message-row[aria-current='true'] {
+    background-color: var(--tint);
+    color: var(--on-tint);
+  }
+
+  .ui-message-row[aria-current='true']:hover {
+    background-color: var(--tint);
   }
 
   .ui-message-row--search-match {

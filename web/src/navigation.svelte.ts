@@ -8,6 +8,7 @@ export function navigationAdapter(getController: () => Navigation) {
     get state() { subscribe(); return controller.get() },
     navigate: controller.navigate,
     openSearchResult: controller.openSearchResult,
+    openUrl: controller.openUrl,
     initialize: controller.initialize,
   }
 }

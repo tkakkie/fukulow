@@ -7,6 +7,7 @@
   import ChannelMembers from './ChannelMembers.svelte'
   import ChannelOverview from './ChannelOverview.svelte'
   import type { MentionName } from './mentions'
+  import type { NavigationTarget } from './navigation-url'
   import type { MoveDestination, MoveResult } from './move-chain'
   import type { RepliesAdapter } from './replies.svelte'
   import ReplyPanel from './ReplyPanel.svelte'
@@ -38,6 +39,7 @@
     resolvedReplyAnchor = null,
     replyTargetStatus = 'idle',
     searchReply = false,
+    searchLinkReply = false,
     searchVisit,
     searchRoute,
     selfId,
@@ -55,6 +57,8 @@
     onannounce,
     onmentionrequest,
     onopenreplies,
+    oncopylink,
+    onnavigate,
     onopenreactors,
     onopenreactionpicker,
     onrequestdelete,
@@ -87,6 +91,7 @@
     resolvedReplyAnchor?: Message | null
     replyTargetStatus?: 'idle' | 'loading' | 'ready' | 'unavailable' | 'error'
     searchReply?: boolean
+    searchLinkReply?: boolean
     searchVisit?: symbol
     searchRoute?: TimelineSearchVisit
     selfId?: string
@@ -104,6 +109,8 @@
     onannounce?: (message: string) => void
     onmentionrequest?: () => void
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
+    oncopylink?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
+    onnavigate?: (target: NavigationTarget) => void
     onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
     onopenreactionpicker?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onrequestdelete?: (channelId: string, message: Message, senderName: string, afterDelete: () => void, opener?: HTMLElement | null) => void
@@ -139,6 +146,7 @@
       resolvedAnchor={resolvedReplyAnchor}
       {replyTargetStatus}
       {searchReply}
+      {searchLinkReply}
       {searchVisit}
       {searchRoute}
       selfId={selfId ?? ''}
@@ -153,6 +161,8 @@
       {members}
       {onmentionrequest}
       {onopenreplies}
+      {oncopylink}
+      {onnavigate}
       {onopenreactors}
       {onopenreactionpicker}
       {onrequestdelete}

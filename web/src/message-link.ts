@@ -1,0 +1,255 @@
+import {
+  isOrganizationUnavailable,
+  isSessionEnded,
+  type ListMessagesQuery,
+  type MessagePage,
+  type Result,
+} from './api'
+import type { ChannelAccess } from './channel-access'
+import { knownMessageState } from './identity-order'
+import type { SearchResultTarget } from './navigation'
+import { serializeNavigation, type MessageLinkTarget, type NavigationTarget } from './navigation-url'
+import { createRequestDeadlines } from './request-deadlines'
+import type { createSync } from './sync'
+
+export type MessageLinkState = {
+  readonly status: 'idle' | 'loading' | 'not_found' | 'error'
+  readonly channelId?: string
+  readonly messageId?: string
+  readonly createdSeq?: number
+}
+
+const idle: MessageLinkState = { status: 'idle' }
+
+export type MessageLinkReads = {
+  listMessages(channel: string, query: ListMessagesQuery, signal?: AbortSignal): Promise<Result<MessagePage>>
+  channelUnavailable(channel: string): void
+  organizationUnavailable?(): void
+}
+
+/** Builds an absolute Message link URL (`/o/{org}/c/{channel}?m={id}&s={created_seq}`). */
+export function buildMessageLinkUrl(
+  origin: string,
+  organizationId: string,
+  channelId: string,
+  messageId: string,
+  createdSeq: number,
+): string {
+  return `${origin}${serializeNavigation({
+    organizationId,
+    channelId,
+    topicId: null,
+    panel: null,
+    messageLink: { messageId, createdSeq },
+  })}`
+}
+
+/** Copies text via `navigator.clipboard.writeText`, returning false when unavailable or rejected. */
+export async function copyTextToClipboard(
+  text: string,
+  clipboard?: Pick<Clipboard, 'writeText'> | null,
+): Promise<boolean> {
+  const target = clipboard === undefined
+    ? (typeof navigator !== 'undefined' ? navigator.clipboard : undefined)
+    : clipboard
+  if (!target || typeof target.writeText !== 'function') return false
+  try {
+    await target.writeText(text)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Resolves `?m={message_id}&s={created_seq}` Message links via the existing history API
+ * (`before_seq={s+1}&limit=1`) and fences late completions across Organization switches and C8/C9/C10.
+ */
+export function createMessageLink(
+  reads: MessageLinkReads,
+  channelAccess?: ChannelAccess,
+  sync?: ReturnType<typeof createSync>,
+) {
+  let state: MessageLinkState = idle
+  let generation = 0
+  let key = ''
+  let closed = false
+  let activeAbort: AbortController | null = null
+  let lastRequest: { channelId: string; link: MessageLinkTarget; onResolved: (target: SearchResultTarget) => void } | null = null
+  const deadlines = createRequestDeadlines()
+  const listeners = new Set<() => void>()
+  const publish = (next: MessageLinkState) => {
+    state = next
+    listeners.forEach(listener => listener())
+  }
+  const abortActive = () => {
+    activeAbort?.abort()
+    activeAbort = null
+  }
+  const stopAccess = channelAccess?.subscribe(change => {
+    if (closed || state.channelId !== change.channelId) return
+    if (change.kind === 'revoke') {
+      generation++
+      abortActive()
+      deadlines.cancel()
+      publish(idle)
+    }
+  })
+  const stopSync = sync?.subscribe(() => {
+    if (closed) return
+    if (sync.get().organization === 'unavailable' && state.status !== 'idle') {
+      generation++
+      abortActive()
+      deadlines.cancel()
+      publish(idle)
+    }
+  })
+
+  async function runResolve(
+    channelId: string,
+    link: MessageLinkTarget,
+    onResolved: (target: SearchResultTarget) => void,
+    retry = false,
+  ) {
+    const nextKey = `${channelId}:${link.messageId}:${link.createdSeq}`
+    if (closed || (!retry && nextKey === key)) return
+    key = nextKey
+    lastRequest = { channelId, link, onResolved }
+    const mine = ++generation
+    abortActive()
+    deadlines.cancel()
+
+    if (!link.messageId || !Number.isSafeInteger(link.createdSeq) || link.createdSeq < 1) {
+      publish({ status: 'not_found', channelId, messageId: link.messageId, createdSeq: link.createdSeq })
+      return
+    }
+    if (sync?.get().organization === 'unavailable' || channelAccess?.isRevoked(channelId)) {
+      publish(idle)
+      return
+    }
+
+    const accessGen = channelAccess?.generation(channelId)
+    const abort = new AbortController()
+    activeAbort = abort
+    publish({ status: 'loading', channelId, messageId: link.messageId, createdSeq: link.createdSeq })
+
+    const historyGeneration = sync?.get().historyGeneration
+    const query: ListMessagesQuery = {
+      before_seq: link.createdSeq + 1,
+      limit: 1,
+      ...(historyGeneration ? { history_generation: historyGeneration } : {}),
+    }
+    const result = await deadlines.wait(
+      reads.listMessages(channelId, query, abort.signal),
+      { ok: false, kind: 'network' } as Result<MessagePage>,
+      { timeoutMs: 10_000 },
+    )
+
+    if (
+      closed ||
+      mine !== generation ||
+      (channelAccess && accessGen !== undefined && !channelAccess.isCurrent(channelId, accessGen)) ||
+      sync?.get().organization === 'unavailable'
+    ) {
+      return
+    }
+    if (activeAbort === abort) activeAbort = null
+
+    if (!result.ok) {
+      if (isSessionEnded(result)) {
+        publish(idle)
+        return
+      }
+      if (isOrganizationUnavailable(result)) {
+        reads.organizationUnavailable?.()
+        publish(idle)
+        return
+      }
+      if (result.kind === 'http' && (result.status === 403 || result.status === 404)) {
+        reads.channelUnavailable(channelId)
+        publish(idle)
+        return
+      }
+      publish({ status: 'error', channelId, messageId: link.messageId, createdSeq: link.createdSeq })
+      return
+    }
+
+    const raw = result.data.messages[0]
+    if (
+      !raw ||
+      raw.id !== link.messageId ||
+      raw.created_seq !== link.createdSeq ||
+      raw.channel_id !== channelId
+    ) {
+      publish({ status: 'not_found', channelId, messageId: link.messageId, createdSeq: link.createdSeq })
+      return
+    }
+    const channelState = sync?.get().channels[channelId]
+    const resolved = channelState ? knownMessageState(channelState, undefined, raw) : raw
+    if (!resolved || resolved.deleted) {
+      publish({ status: 'not_found', channelId, messageId: link.messageId, createdSeq: link.createdSeq })
+      return
+    }
+
+    publish(idle)
+    onResolved({
+      channelId: resolved.channel_id,
+      topicId: resolved.topic_id ?? null,
+      replyRootId: resolved.reply_root_id ?? null,
+      messageId: resolved.id,
+      createdSeq: resolved.created_seq,
+      source: 'link',
+    })
+  }
+
+  return {
+    get: () => state,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    sync(target: NavigationTarget | null, onResolved: (result: SearchResultTarget) => void) {
+      if (closed) return
+      if (!target?.channelId || !target.messageLink) {
+        if (key !== '' || state.status !== 'idle') {
+          key = ''
+          lastRequest = null
+          generation++
+          abortActive()
+          deadlines.cancel()
+          publish(idle)
+        }
+        return
+      }
+      void runResolve(target.channelId, target.messageLink, onResolved)
+    },
+    resolve: runResolve,
+    retry() {
+      if (closed || !lastRequest) return
+      void runResolve(lastRequest.channelId, lastRequest.link, lastRequest.onResolved, true)
+    },
+    resetHistory() {
+      if (closed) return
+      const pending = state.status === 'loading' ? lastRequest : null
+      generation++
+      key = ''
+      abortActive()
+      deadlines.cancel()
+      publish(idle)
+      if (pending) void runResolve(pending.channelId, pending.link, pending.onResolved, true)
+    },
+    close() {
+      closed = true
+      generation++
+      key = ''
+      lastRequest = null
+      abortActive()
+      deadlines.cancel()
+      stopAccess?.()
+      stopSync?.()
+      listeners.clear()
+    },
+  }
+}
+
+export type MessageLinkController = ReturnType<typeof createMessageLink>

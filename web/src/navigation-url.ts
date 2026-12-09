@@ -1,10 +1,25 @@
 export type PanelTab = 'topics' | 'overview' | 'members'
 export type PanelTarget = PanelTab | `reply:${string}`
+export type MessageLinkTarget = {
+  messageId: string
+  createdSeq: number
+}
 export type NavigationTarget = {
   organizationId: string
   channelId: string | null
   topicId: string | null
   panel: PanelTarget | null
+  messageLink?: MessageLinkTarget
+}
+
+function isValidMessageId(id: string | null): id is string {
+  return Boolean(id && !/[/\s\u0000-\u001f]/.test(id))
+}
+
+function parseCreatedSeq(raw: string | null): number | null {
+  if (!raw || !/^[1-9]\d*$/.test(raw)) return null
+  const seq = Number(raw)
+  return Number.isSafeInteger(seq) && seq >= 1 ? seq : null
 }
 
 /** URLs are hints only; identifiers are never evidence of API access. */
@@ -17,8 +32,29 @@ export function parseNavigation(url: string): NavigationTarget | null {
     if (ids.some(id => id !== null && (!id || /[/\u0000-\u001f]/.test(id)))) return null
     const panel = searchParams.get('panel')
     const validPanel = panel === 'topics' || panel === 'overview' || panel === 'members' || /^reply:[^/\s]+$/.test(panel ?? '')
-    return { organizationId: ids[0]!, channelId: ids[1] ?? null, topicId: ids[2] ?? null,
-      panel: ids[1] && validPanel ? panel as PanelTarget : null }
+    const rawMessageId = searchParams.get('m')
+    const createdSeq = parseCreatedSeq(searchParams.get('s'))
+    const messageLink = ids[1] && isValidMessageId(rawMessageId) && createdSeq !== null
+      ? { messageId: rawMessageId, createdSeq }
+      : undefined
+    return {
+      organizationId: ids[0]!,
+      channelId: ids[1] ?? null,
+      topicId: ids[2] ?? null,
+      panel: ids[1] && validPanel ? panel as PanelTarget : null,
+      ...(messageLink ? { messageLink } : {}),
+    }
+  } catch { return null }
+}
+
+/** Returns a parsed target only when `href` is a same-origin http(s) URL matching a valid app route. */
+export function parseInAppUrl(href: string, currentOrigin: string): NavigationTarget | null {
+  if (!currentOrigin || currentOrigin === 'null') return null
+  try {
+    const parsed = new URL(href)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    if (parsed.origin !== currentOrigin) return null
+    return parseNavigation(parsed.href)
   } catch { return null }
 }
 
@@ -27,6 +63,15 @@ export function serializeNavigation(target: NavigationTarget): string {
   if (!target.channelId) return path
   path += `/c/${encodeURIComponent(target.channelId)}`
   if (target.topicId) path += `/t/${encodeURIComponent(target.topicId)}`
-  if (target.panel) path += `?panel=${target.panel.startsWith('reply:') ? `reply:${encodeURIComponent(target.panel.slice(6))}` : target.panel}`
+  const queryParts: string[] = []
+  if (target.panel) {
+    queryParts.push(`panel=${target.panel.startsWith('reply:') ? `reply:${encodeURIComponent(target.panel.slice(6))}` : target.panel}`)
+  }
+  if (target.messageLink && isValidMessageId(target.messageLink.messageId) &&
+      Number.isSafeInteger(target.messageLink.createdSeq) && target.messageLink.createdSeq >= 1) {
+    queryParts.push(`m=${encodeURIComponent(target.messageLink.messageId)}`)
+    queryParts.push(`s=${target.messageLink.createdSeq}`)
+  }
+  if (queryParts.length > 0) path += `?${queryParts.join('&')}`
   return path
 }

@@ -56,12 +56,15 @@
     resolveMobileLevel,
   } from './workspace-routing'
   import Button from './ui/Button.svelte'
+  import CopyLinkDialog from './ui/CopyLinkDialog.svelte'
   import DeleteMessageDialog from './ui/DeleteMessageDialog.svelte'
   import Dialog from './ui/Dialog.svelte'
   import Panel from './ui/Panel.svelte'
   import ReactionPickerDialog from './ui/ReactionPickerDialog.svelte'
   import ReactorListDialog from './ui/ReactorListDialog.svelte'
+  import { buildMessageLinkUrl, copyTextToClipboard } from './message-link'
   import { canDeleteAnyMessage } from './message-permissions'
+  import type { NavigationTarget } from './navigation-url'
 
   // The session's controllers outlive this component: unmounting it never closes the connection.
   let {
@@ -184,6 +187,8 @@
   const searchRoute = $derived(workspaceSearch.route)
   const search = $derived(workspaceSearch.presentation)
   const searchReply = $derived(workspaceSearch.reply)
+  const searchLinkReply = $derived(workspaceSearch.linkReply)
+  const messageLinkState = $derived(session.messageLink?.state ?? null)
   const inMemoryReplyAnchor = $derived(
     replies.resolveInMemory({
       activeReplyMessageId,
@@ -238,7 +243,9 @@
   let drawerOpen = $state(false)
   let paletteOpen = $state(false)
   let paletteReturnFocusTarget = $state<FocusableTarget | null>(null)
+  let paletteFocusedMessage = $state<{ channelId: string; message: Message } | null>(null)
   let shortcutListOpen = $state(false)
+  let copyLinkDialog = $state<{ url: string; opener: FocusableTarget | null } | null>(null)
   let reactionPickerTarget = $state<{ channelId: string; messageId: string } | null>(null)
   const reactorListState = $derived(session.reactorList?.state ?? null)
 
@@ -321,6 +328,7 @@
     void organizationUnavailable
     session.reactorList?.close()
     reactionPickerTarget = null
+    copyLinkDialog = null
     session.messageEdit?.onNavigate(selectedChannelId)
     session.messageDelete?.onNavigate(selectedChannelId)
   })
@@ -576,6 +584,16 @@
       activeReplyMessageId: () => activeReplyMessageId,
       inMemoryReplyAnchor: () => untrack(() => inMemoryReplyAnchor),
       load: target => session.navigationTargets?.load(target),
+    })
+  })
+
+  $effect(() => {
+    const target = route?.organizationId === currentOrganizationId ? route : null
+    if (!session.messageLink || organizationUnavailable) return
+    session.messageLink.sync(target, (result) => {
+      if (!currentOrganizationId || organizationUnavailable) return
+      channels.selectHint(result.channelId)
+      nav.openSearchResult(currentOrganizationId, result, { replace: true })
     })
   })
 
@@ -898,7 +916,34 @@
     })
   }
 
+  async function handleCopyMessageLink(channelId: string, message: Message, opener?: HTMLElement | null) {
+    if (!currentOrganizationId || message.deleted) return
+    const origin = typeof window !== 'undefined' ? window.location.origin : ''
+    const url = buildMessageLinkUrl(origin, currentOrganizationId, channelId, message.id, message.created_seq)
+    if (await copyTextToClipboard(url)) {
+      onannounce?.('リンクをコピーしました')
+    } else {
+      copyLinkDialog = { url, opener: opener ?? null }
+    }
+  }
+
+  function handleNavigateInApp(target: NavigationTarget) {
+    drawerOpen = false
+    workspaceSearch.model?.close()
+    nav.openUrl(target)
+  }
+
   function openPalette(opener: FocusableTarget | null) {
+    let focused: { channelId: string; message: Message } | null = null
+    if (selected && typeof document !== 'undefined') {
+      const row = document.activeElement?.closest('.ui-message-row')
+      const messageId = row?.closest('[data-message-id]')?.getAttribute('data-message-id')
+      if (messageId) {
+        const message = resolveWorkspaceMessage(selected.id, messageId)
+        if (message && !message.deleted) focused = { channelId: selected.id, message }
+      }
+    }
+    paletteFocusedMessage = focused
     paletteReturnFocusTarget = opener
     paletteOpen = true
   }
@@ -906,6 +951,7 @@
   function closePalette() {
     paletteOpen = false
     paletteReturnFocusTarget = null
+    paletteFocusedMessage = null
   }
 
   function captureChannelUnreadCounts(): Record<string, number | null> {
@@ -964,6 +1010,7 @@
       channelUnreadCounts: captureChannelUnreadCounts(),
       topicUnreadCounts: selectedChannelUnreadState?.topics,
       canTogglePanel: canTogglePanel(),
+      canCopyMessageLink: Boolean(paletteFocusedMessage && currentOrganizationId && !organizationUnavailable),
       panelOpen,
       platform: keymapPlatform,
     })
@@ -973,6 +1020,11 @@
     openPalette: () => openPalette(null),
     closePalette,
     openShortcuts: () => { shortcutListOpen = true },
+    copyMessageLink: () => {
+      const target = paletteFocusedMessage
+      if (!target) return
+      void handleCopyMessageLink(target.channelId, target.message, paletteReturnFocusTarget instanceof HTMLElement ? paletteReturnFocusTarget : null)
+    },
     togglePanel,
     closePanel,
     closeDrawer: () => { drawerOpen = false },
@@ -988,7 +1040,16 @@
   })
 
   function runPaletteCommand(command: PaletteCommand) {
-    dispatchWorkspacePaletteCommand(command, getCommandSnapshot(), commandActions)
+    const snapshot = getCommandSnapshot()
+    const focused = paletteFocusedMessage
+    const returnTarget = paletteReturnFocusTarget
+    dispatchWorkspacePaletteCommand(command, snapshot, {
+      ...commandActions,
+      copyMessageLink: () => {
+        if (!focused) return
+        void handleCopyMessageLink(focused.channelId, focused.message, returnTarget instanceof HTMLElement ? returnTarget : null)
+      },
+    })
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
@@ -1166,6 +1227,7 @@
       activeTopicId={route?.topicId ?? null}
       {resolvedTopicName}
       topicStatus={session.navigationTargets?.state.topic.status ?? 'idle'}
+      messageLinkStatus={messageLinkState?.channelId === selected?.id ? messageLinkState?.status : 'idle'}
       {search}
       organizationName={organization?.organization.name}
       selfId={organization?.member.id ?? ''}
@@ -1209,11 +1271,16 @@
       onmentionrequest={() => { void members?.load() }}
       onopentopic={handleSelectTopic}
       onopenreplies={handleOpenReplies}
+      oncopylink={handleCopyMessageLink}
+      onnavigate={handleNavigateInApp}
       onopenreactors={session.reactorList ? handleOpenReactors : undefined}
       onopenreactionpicker={session.reactions?.writesEnabled ? handleOpenReactionPicker : undefined}
       onrequestdelete={session.messageDelete?.writesEnabled ? handleRequestDelete : undefined}
       onretrytopicmeta={() => {
         if (route) void session.navigationTargets?.load(route, true)
+      }}
+      onretrymessagelink={() => {
+        session.messageLink?.retry()
       }}
       ongoToChannelList={goToChannelList}
       onrecheckmembership={onselectorganization && currentOrganizationId ? () => onselectorganization(currentOrganizationId) : undefined}
@@ -1258,6 +1325,7 @@
           {resolvedReplyAnchor}
           replyTargetStatus={replyTargetState.status}
           {searchReply}
+          {searchLinkReply}
           searchVisit={searchReply ? searchRoute?.visit : undefined}
           searchRoute={searchReply ? searchRoute : undefined}
           selfId={organization?.member.id}
@@ -1275,6 +1343,8 @@
           {onannounce}
           onmentionrequest={() => { void members?.load() }}
           onopenreplies={handleOpenReplies}
+          oncopylink={handleCopyMessageLink}
+          onnavigate={handleNavigateInApp}
           onopenreactors={session.reactorList ? handleOpenReactors : undefined}
           onopenreactionpicker={session.reactions?.writesEnabled ? handleOpenReactionPicker : undefined}
           onrequestdelete={session.messageDelete?.writesEnabled ? handleRequestDelete : undefined}
@@ -1313,6 +1383,12 @@
     messageWritesEnabled={Boolean(session.messageEdit?.writesEnabled || session.messageDelete?.writesEnabled)}
     returnFocusFallback={mainComposerRef}
     onclose={() => { shortcutListOpen = false }}
+  />
+  <CopyLinkDialog
+    open={copyLinkDialog !== null}
+    url={copyLinkDialog?.url ?? ''}
+    returnFocusFallback={copyLinkDialog?.opener ?? mainComposerRef}
+    onclose={() => { copyLinkDialog = null }}
   />
   {#if session.reactorList && reactorListState}
     <ReactorListDialog

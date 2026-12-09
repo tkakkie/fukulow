@@ -2,6 +2,7 @@
   import type { Message } from '../api'
   import type { MentionName } from '../mentions'
   import { tokenizeMessageBody, type BlockToken, type InlineToken } from '../message-format'
+  import { parseInAppUrl, type NavigationTarget } from '../navigation-url'
 
   let {
     body,
@@ -10,6 +11,8 @@
     resolveMentionName,
     pending = false,
     linkTabindex = -1,
+    origin,
+    onnavigate,
   }: {
     body: string
     bodyId: string
@@ -17,6 +20,8 @@
     resolveMentionName?: MentionName
     pending?: boolean
     linkTabindex?: 0 | -1
+    origin?: string
+    onnavigate?: (target: NavigationTarget) => void
   } = $props()
 
   const blocks = $derived(tokenizeMessageBody(body, mentions, pending, bodyId))
@@ -40,15 +45,31 @@
     }
     return false
   }
+  function resolveInAppTarget(href: string): NavigationTarget | null {
+    if (!onnavigate) return null
+    const currentOrigin = origin ?? (typeof window !== 'undefined' ? window.location.origin : '')
+    return parseInAppUrl(href, currentOrigin)
+  }
+
+  function handleInAppClick(e: MouseEvent, target: NavigationTarget) {
+    if (e.defaultPrevented || (e.button !== undefined && e.button !== 0) || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+    e.preventDefault()
+    onnavigate?.(target)
+  }
 </script>
 
-{#snippet renderInline(tokens: InlineToken[])}{#each tokens as token}{#if token.type === 'text'}{token.text}{:else if token.type === 'mention'}<span class="ui-message-body__mention">{formatMention(token.id)}</span>{:else if token.type === 'code'}<code class="ui-message-body__inline-code">{#each token.children as child}{#if child.type === 'text'}{child.text}{:else}<span class="ui-message-body__mention">{formatMention(child.id)}</span>{/if}{/each}</code>{:else if token.type === 'link'}<a
+{#snippet renderInline(tokens: InlineToken[])}{#each tokens as token}{#if token.type === 'text'}{token.text}{:else if token.type === 'mention'}<span class="ui-message-body__mention">{formatMention(token.id)}</span>{:else if token.type === 'code'}<code class="ui-message-body__inline-code">{#each token.children as child}{#if child.type === 'text'}{child.text}{:else}<span class="ui-message-body__mention">{formatMention(child.id)}</span>{/if}{/each}</code>{:else if token.type === 'link'}{@const inAppTarget = resolveInAppTarget(token.href)}{#if inAppTarget}<a
+  class="ui-message-body__link"
+  href={token.href}
+  tabindex={linkTabindex}
+  onclick={(e) => handleInAppClick(e, inAppTarget)}
+>{token.text}</a>{:else}<a
   class="ui-message-body__link"
   href={token.href}
   target="_blank"
   rel="noopener noreferrer"
   tabindex={linkTabindex}
->{token.text}</a>{:else if token.type === 'bold'}<strong class="ui-message-body__bold">{@render renderInline(token.children)}</strong>{:else if token.type === 'strikethrough'}<del class="ui-message-body__strike">{@render renderInline(token.children)}</del>{/if}{/each}{/snippet}
+>{token.text}</a>{/if}{:else if token.type === 'bold'}<strong class="ui-message-body__bold">{@render renderInline(token.children)}</strong>{:else if token.type === 'strikethrough'}<del class="ui-message-body__strike">{@render renderInline(token.children)}</del>{/if}{/each}{/snippet}
 
 <div class="body ui-message-body">{#each blocks as block, i}{#if i > 0 && block.type === 'line' && blocks[i - 1].type === 'line'}{'\n'}{/if}{#if block.type === 'line'}{#if block.children.length === 0}{#if shouldPreserveEmptyLine(blocks, i)}{'\n'}{/if}{:else}{@render renderInline(block.children)}{/if}{:else if block.type === 'code_block'}<pre class="ui-message-body__code-block"><code>{#each block.children as child}{#if child.type === 'text'}{child.text}{:else}<span class="ui-message-body__mention">{formatMention(child.id)}</span>{/if}{/each}</code></pre>{:else if block.type === 'quote'}<blockquote class="ui-message-body__quote">{#each block.lines as line, lineIdx}{#if lineIdx > 0}{'\n'}{/if}{@render renderInline(line)}{/each}</blockquote>{/if}{/each}</div>
 

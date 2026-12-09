@@ -22,6 +22,7 @@ import { createMembers, watchMemberAccess, type MemberListAccess } from './membe
 import { membersAdapter } from './members.svelte'
 import { messageDeleteAdapter, type MessageDeleteAdapter } from './message-delete.svelte'
 import { messageEditAdapter, type MessageEditAdapter } from './message-edit.svelte'
+import { messageLinkAdapter, type MessageLinkAdapter } from './message-link.svelte'
 import { clearMessageFormatCache } from './message-format'
 import { syncAdapter, type SyncAdapter } from './sync.svelte'
 import { reactionsAdapter, reactorListAdapter, type ReactionsAdapter, type ReactorListAdapter } from './reactions.svelte'
@@ -39,6 +40,7 @@ export type SessionModel = {
   holdActivity?(key: string, target: ActivityTarget): unknown
   dms?: DmsAdapter
   navigationTargets?: ReturnType<typeof navigationTargetsAdapter>
+  messageLink?: MessageLinkAdapter
   searchAnchor?: SearchAnchorAdapter
   searchSource?: SearchSource
   channels: ChannelsAdapter
@@ -91,6 +93,7 @@ const defaults: AuthDeps = {
       holdActivity: session.holdActivity,
       memberListAccess: session.memberListAccess,
       navigationTargets: navigationTargetsAdapter(session.navigationTargets),
+      messageLink: messageLinkAdapter(session.messageLink),
       searchAnchor: searchAnchorAdapter(session.searchAnchor),
       searchSource: session.searchSource,
       onChannelRevoked: session.onChannelRevoked,
