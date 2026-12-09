@@ -25,7 +25,8 @@ function orderedInput(node?: ExplainNode): ExplainNode | undefined {
   if (['Nested Loop', 'Result'].includes(node['Node Type'])) return orderedInput(branch(node, 'Outer'));
 }
 
-export function jointShape(explain: Explain, arm: Arm, shouldSkip: boolean, omittedCount: number, scopeSize: number) {
+export function jointShape(explain: Explain, arm: Arm, shouldSkip: boolean, omittedCount: number, scopeSize: number,
+  singleton = false) {
   const facts = planFacts(explain);
   const errors: string[] = [];
   let absenceSeeks = 0;
@@ -38,9 +39,13 @@ export function jointShape(explain: Explain, arm: Arm, shouldSkip: boolean, omit
     const loops = node['Actual Loops'];
     const name = node['Subplan Name'];
     const cond = node['Index Cond'] ?? '';
+    if (singleton && loops > 0 && node['Node Type'] === 'Function Scan' &&
+        (isAlias(node, 'candidate') || isAlias(node, 'count_scope'))) {
+      errors.push('single-gram Search executed the count arm');
+    }
     if (term(node)) {
-      if (node['Index Name'] !== lookup || !/\$1\b/.test(cond) || !/channel_id\s*=/.test(cond)) {
-        errors.push(`unparameterized term lookup: ${node.Alias}`);
+      if (node['Index Name'] !== lookup || !/\$1\b/.test(cond) || !/channel_id\s*=/.test(cond) || !/\bterm\s*=/.test(cond)) {
+        errors.push(`unparameterized term lookup: ${node.Alias} (${cond})`);
       }
       if (isProbe(node)) {
         if (!/created_at\s*=/.test(cond) || !/message_id\s*=/.test(cond)) errors.push('unparameterized gram probe');
@@ -48,7 +53,7 @@ export function jointShape(explain: Explain, arm: Arm, shouldSkip: boolean, omit
       } else {
         const limit = parents.findLastIndex(parent => parent['Node Type'] === 'Limit');
         const scope = isAbsence(node) ? 'absence_scope' : /count_scope/.test(cond) ? 'count_scope' : 'scope';
-        if (!/\bterm\s*=/.test(cond) || !/\$5\b/.test(cond) || !/\$6\b/.test(cond) ||
+        if (!/\$5\b/.test(cond) || !/\$6\b/.test(cond) ||
             limit < 0 || !parents.slice(0, limit).some(p => {
               const outer = branch(p, 'Outer');
               return !!outer && branch(p, 'Inner') === parents[parents.indexOf(p) + 1] &&
@@ -88,8 +93,10 @@ export function jointShape(explain: Explain, arm: Arm, shouldSkip: boolean, omit
     children(node).forEach(child => visit(child, [...parents, node]));
   }
   visit(explain.Plan, []);
+  if (singleton && facts.counters.selection !== 0) errors.push('single-gram Search counted driving tuples');
   if (scopes !== 2) errors.push('missing candidate or fallback lookup');
   if (arm === 'Full' && orderedLimit !== 1) errors.push('missing ordered page branch');
+  if (shouldSkip && explain.Plan['Actual Rows'] !== 0) errors.push('absence miss returned page rows');
   if (hasAbsence(arm) && (absenceNodes !== 1 || absenceSeeks > omittedCount * scopeSize ||
       (omittedCount === 0 ? absenceSeeks !== 0 : absenceSeeks === 0))) {
     errors.push('absence seek count does not match the omitted set');

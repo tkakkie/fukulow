@@ -21,7 +21,9 @@ import { fingerprints } from './validity.ts';
 import { assertSourceDriftFree, checkout } from './variants.ts';
 
 const directory = new URL('./', import.meta.url);
-const files = readdirSync(directory).filter(name => name.endsWith('.ts') || name === 'drop-caches.sh').sort();
+const harnessFiles = () => readdirSync(directory).filter(name => name.endsWith('.ts') || name === 'drop-caches.sh').sort();
+const fingerprint = (files: string[]) => hash(JSON.stringify(Object.fromEntries(files.map(file =>
+  [file, hash(readFileSync(new URL(file, directory)))]))));
 const read = <T>(path: string): T => JSON.parse(readFileSync(path, 'utf8'));
 const git = (...args: string[]) => execFileSync('git', ['-C', checkout, ...args], {encoding: 'utf8'}).trim();
 const label = 'DIAGNOSTIC';
@@ -41,9 +43,10 @@ async function main() {
   assert.equal(process.version, 'v26.13.1');
   const pages = jointPages();
   const plan = jointPlan(pages);
-  const sqlHashes = plan.sqlHashes as Record<Arm, string>;
+  const {sqlHashes} = plan;
   const planHash = hash(JSON.stringify(plan));
-  const harnessHash = hash(JSON.stringify(Object.fromEntries(files.map(file => [file, hash(readFileSync(new URL(file, directory)))]))));
+  const files = harnessFiles();
+  const harnessHash = fingerprint(files);
   if (values['check-plan']) {
     assertSourceDriftFree();
     console.log(JSON.stringify({...plan, planHash}, null, 2));
@@ -57,8 +60,10 @@ async function main() {
   try {
     if (values.report) {
       assert.ok(values['baseline-run'], 'Use --baseline-run with the completed joint run directory');
-      const source = read<{status: string; stage: string; planHash: string; harnessHash: string; evidenceHash: string}>(join(values['baseline-run'], 'status.json'));
+      const source = read<{status: string; stage: string; head: string; planHash: string; harnessHash: string; evidenceHash: string}>(
+        join(values['baseline-run'], 'status.json'));
       assert.deepEqual([source.status, source.stage], ['completed', 'run'], 'Joint run is invalid or incomplete');
+      assert.equal(source.head, git('rev-parse', 'HEAD'), 'Replay from the commit that recorded the run');
       const evidenceBytes = readFileSync(join(values['baseline-run'], 'evidence.json'));
       assert.equal(hash(evidenceBytes), source.evidenceHash, 'Run evidence bytes differ from its recorded hash');
       const result = JSON.parse(evidenceBytes.toString()) as Assessment;
@@ -88,8 +93,14 @@ async function main() {
       return;
     }
 
-    assert.equal(git('status', '--porcelain', '--', 'load', 'deploy', 'server', '.node-version'), '',
-      'Use a clean, reviewed checkout for a measurement stage');
+    function checkCheckout() {
+      assert.equal(git('status', '--porcelain', '--', 'load', 'deploy', 'server', '.node-version'), '',
+        'Use a clean, reviewed checkout for a measurement stage');
+      assert.equal(git('rev-parse', 'HEAD'), source.head, 'Checkout changed during the stage');
+      assert.equal(fingerprint(harnessFiles()), harnessHash, 'Harness changed during the stage');
+      assertSourceDriftFree();
+    }
+    checkCheckout();
     assert.ok(values.fixture && values.queries, 'Use --fixture and --queries with the archived r6 inputs');
     const fixtureHash = hash(readFileSync(values.fixture));
     const queries = readFileSync(values.queries);
@@ -117,6 +128,7 @@ async function main() {
       await verifyJointCensus(fixture, data, false);
       checkJointVisibility(start, fixture, output);
       jointHost(fixture, session, output, 'end');
+      checkCheckout();
       output.save('status.json', {label, status: 'completed', stage: 'preflight', ...pins});
       return;
     }
@@ -135,6 +147,7 @@ async function main() {
     const winners = await t1Winners(fixture, pages, data);
     checkJointVisibility(start, fixture, output);
     const records = await measureJoint(fixture, pages, data, session, output, start);
+    checkCheckout();
     const observed = observeJoint(records, data, fingerprints(fixture.previous));
     output.save('observations.json', observed);
     assert.deepEqual(observed.errors, [], 'Invalid timed evidence');

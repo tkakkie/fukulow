@@ -13,6 +13,7 @@ function cell(cold = 200, warm = 100, executeWarm = 50): Timings {
 test('D1 applies both inclusive materiality cutoffs and censored lower bounds', () => {
   for (const [mode, threshold] of [['warm', 5], ['cold', 50]] as const) {
     assert.equal(material(series(30 + threshold, 3), series(30, 3), mode), 'PASS');
+    assert.equal(material(series(30 + threshold + .001, 3), series(30, 3), mode), 'PASS');
     assert.equal(material(series(30 + threshold - .01, 3), series(30, 3), mode), 'FAIL');
     assert.equal(material(series(1100, 3), series(1000, 3), mode), 'PASS');
     assert.equal(material(series(1099.99, 3), series(1000, 3), mode), 'FAIL');
@@ -22,6 +23,19 @@ test('D1 applies both inclusive materiality cutoffs and censored lower bounds', 
     vf[2].censored = true;
     assert.equal(material(series(1000, 3), vf, mode), 'NOT DECIDABLE');
   }
+});
+
+test('decimal timings pass exactly at each relative or recovery boundary', () => {
+  assert.equal(material(series(55.022, 9), series(50.02, 9), 'warm'), 'PASS');
+  assert.equal(material(series(55.021, 9), series(50.02, 9), 'warm'), 'FAIL');
+  const base = cell(114.71, 114.71);
+  const atLimit = cell(146.181, 128.181);
+  const overLimit = cell(146.182, 128.182);
+  assert.equal(regression(base, atLimit).status, 'PASS');
+  assert.equal(regression(base, overLimit).cold, 'FAIL');
+  assert.equal(regression(base, overLimit).warm, 'FAIL');
+  assert.equal(recovers(series(100.101, 3), series(100.099, 3), series(100.1, 3)), 'PASS');
+  assert.equal(recovers(series(100.101, 3), series(100.099, 3), series(100.101, 3)), 'FAIL');
 });
 
 test('D4 accepts exact half recovery, requires positive overhead and refuses any censored input', () => {
@@ -79,6 +93,13 @@ test('D3 warm handles complete, partially censored and incomplete plans independ
   assert.equal(regression(v1, arm).status, 'FAIL');
   v1.warm[8] = timed(100);
   assert.equal(regression(v1, arm).warm, 'FAIL');
+});
+
+test('D3 uses the guard value when censored V1 plans determine the median lower bound', () => {
+  const v1 = cell();
+  v1.warm.splice(4, 5, ...Array.from({length: 5}, () => timed(2000, true)));
+  assert.equal(regression(v1, cell(200, 2202)).warm, 'PASS');
+  assert.equal(regression(v1, cell(200, 2202.001)).warm, 'NOT DECIDABLE');
 });
 
 function competition(): Evidence {
