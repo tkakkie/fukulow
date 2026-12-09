@@ -192,7 +192,7 @@ describe('Quote UI and regressions (#1553)', () => {
     }
   })
 
-  it('Workspace regressions: Move keeps canonical link, Delete fences palette quote, and Org switch fences stale drafts', async () => {
+  it('Workspace regressions: Topic palette quote, Reply Browser Back view fence, pending Move fence, Delete fence, and pending Org-switch fence', async () => {
     const historyGeneration = record(9, 'ch-a').history_generation
     const capabilities = {
       can_create_channels: { allowed: true },
@@ -210,19 +210,38 @@ describe('Quote UI and regressions (#1553)', () => {
     const topic2Id = '00000000-0000-4000-8000-000000000602'
     const msgAId = '00000000-0000-4000-8000-000000000701'
     const msgBId = '00000000-0000-4000-8000-000000000702'
+    const topicMsgId = '00000000-0000-4000-8000-000000000703'
+    const replyRootAId = '00000000-0000-4000-8000-000000000704'
+    const replyRootBId = '00000000-0000-4000-8000-000000000705'
 
-    let href = `/o/org-a/c/ch-a`
+    const historyStack: string[] = ['/o/org-a/c/ch-a']
+    let historyIndex = 0
+    const popListeners = new Set<() => void>()
     const navigation = createNavigation({
-      location: { get href() { return href } },
+      location: { get href() { return historyStack[historyIndex] } },
       history: {
         state: null,
-        pushState(_s: unknown, _t: string, url: string) { href = url },
-        replaceState(_s: unknown, _t: string, url: string) { href = url },
+        pushState(_s: unknown, _t: string, url: string) {
+          historyStack.splice(historyIndex + 1)
+          historyStack.push(url)
+          historyIndex = historyStack.length - 1
+        },
+        replaceState(_s: unknown, _t: string, url: string) {
+          historyStack[historyIndex] = url
+        },
       },
       innerWidth: 1280,
-      addEventListener() {},
-      removeEventListener() {},
+      addEventListener(type: string, listener: () => void) {
+        if (type === 'popstate') popListeners.add(listener)
+      },
+      removeEventListener(type: string, listener: () => void) {
+        if (type === 'popstate') popListeners.delete(listener)
+      },
     } as unknown as NavigationBrowser)
+    const browserBack = () => {
+      if (historyIndex > 0) historyIndex -= 1
+      for (const listener of popListeners) listener()
+    }
 
     const rawSessions = new Map<string, ReturnType<typeof createSession>>()
     const nets = new Map<string, ReturnType<typeof fakeNetwork>>()
@@ -245,33 +264,79 @@ describe('Quote UI and regressions (#1553)', () => {
       openSession(selfId, onEnded, organizationId, drafts, _onIdentity, initialRole, accountSignal, _canCreate, initialChannels, initialSelection) {
         const net = fakeNetwork()
         const channelId = organizationId === 'org-a' ? 'ch-a' : 'ch-b'
-        const msg = organizationId === 'org-a'
-          ? {
-              ...record(9, 'ch-a'),
-              id: msgAId,
-              body: `組織Aの本文 @{member:${mentionedId}}`,
-              mentions: [{ member_id: mentionedId, name: '佐藤 花子' }],
-            }
-          : {
-              ...record(3, 'ch-b'),
-              id: msgBId,
-              body: '組織Bの本文',
-            }
-        net.timelines[channelId] = ok({
-          authors: { identities: [] },
-          history_generation: historyGeneration,
-          as_of_seq: msg.created_seq,
-          observed_seq: msg.created_seq,
-          has_more: false,
-          items: [{ kind: 'message', message: msg }],
-        })
+        const messages = organizationId === 'org-a'
+          ? [
+              {
+                ...record(5, 'ch-a'),
+                id: replyRootAId,
+                body: '返信親Aの本文',
+              },
+              {
+                ...record(6, 'ch-a'),
+                id: replyRootBId,
+                body: '返信親Bの本文',
+              },
+              {
+                ...record(7, 'ch-a'),
+                id: topicMsgId,
+                topic_id: topic1Id,
+                body: `トピック内の本文 @{member:${mentionedId}}`,
+                mentions: [{ member_id: mentionedId, name: '佐藤 花子' }],
+              },
+              {
+                ...record(9, 'ch-a'),
+                id: msgAId,
+                body: `組織Aの本文 @{member:${mentionedId}}`,
+                mentions: [{ member_id: mentionedId, name: '佐藤 花子' }],
+              },
+            ]
+          : [
+              {
+                ...record(3, 'ch-b'),
+                id: msgBId,
+                body: '組織Bの本文',
+              },
+            ]
+        const maxSeq = messages.at(-1)!.created_seq
         net.pages[channelId] = ok({
           history_generation: historyGeneration,
-          as_of_seq: msg.created_seq,
-          observed_seq: msg.created_seq,
-          messages: [msg],
+          as_of_seq: maxSeq,
+          observed_seq: maxSeq,
+          messages,
           has_more: false,
         })
+        if (organizationId === 'org-a') {
+          const topicMsg = messages.find(m => m.id === topicMsgId)!
+          const rootA = messages.find(m => m.id === replyRootAId)!
+          const rootB = messages.find(m => m.id === replyRootBId)!
+          net.topicMessages[`${channelId}:${topic1Id}`] = ok({
+            history_generation: historyGeneration,
+            as_of_seq: 10,
+            observed_seq: 10,
+            messages: [topicMsg],
+            has_more: false,
+          })
+          net.replyChains[`${channelId}:${replyRootAId}`] = ok({
+            history_generation: historyGeneration,
+            as_of_seq: 10,
+            observed_seq: 10,
+            root_id: replyRootAId,
+            topic_id: null,
+            chain_version: 10,
+            messages: [rootA],
+            has_more: false,
+          })
+          net.replyChains[`${channelId}:${replyRootBId}`] = ok({
+            history_generation: historyGeneration,
+            as_of_seq: 10,
+            observed_seq: 10,
+            root_id: replyRootBId,
+            topic_id: null,
+            chain_version: 10,
+            messages: [rootB],
+            has_more: false,
+          })
+        }
         nets.set(organizationId, net)
         const netOpts = net.options(selfId)
         const raw = createSession({
@@ -322,17 +387,51 @@ describe('Quote UI and regressions (#1553)', () => {
     const host = dom.doc.createElement('div')
     dom.doc.body.appendChild(host)
     let instance: ReturnType<typeof mount> | null = null
-    const mountWorkspace = () => mount(Workspace, {
-      target: host as unknown as Element,
-      props: {
-        navigation,
-        session: auth.session!,
-        selectedOrganizationId: auth.selectedOrganizationId,
-        members: auth.members!,
-        organization: auth.organization,
-        organizations: [orgAInfo, orgBInfo],
-      },
+    const workspaceProps = $state({
+      session: null as NonNullable<typeof auth.session> | null,
+      selectedOrganizationId: undefined as string | undefined,
+      members: null as NonNullable<typeof auth.members> | null,
+      organization: null as typeof auth.organization,
     })
+    const syncWorkspaceProps = () => {
+      workspaceProps.session = auth.session
+      workspaceProps.selectedOrganizationId = auth.selectedOrganizationId ?? undefined
+      workspaceProps.members = auth.members
+      workspaceProps.organization = auth.organization
+    }
+    const mountWorkspace = () => {
+      syncWorkspaceProps()
+      return mount(Workspace, {
+        target: host as unknown as Element,
+        props: {
+          navigation,
+          get session() { return workspaceProps.session! },
+          get selectedOrganizationId() { return workspaceProps.selectedOrganizationId },
+          get members() { return workspaceProps.members! },
+          get organization() { return workspaceProps.organization },
+          organizations: [orgAInfo, orgBInfo],
+        },
+      })
+    }
+    const openPalette = async () => {
+      const openPaletteKey = new MiniDomEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true })
+      dom.win.dispatchEvent(openPaletteKey)
+      await settle()
+    }
+    const closePaletteIfOpen = async () => {
+      const closeBtn = queryAll(host, 'dialog button').find(b => b.textContent?.trim() === '×')
+      if (closeBtn) {
+        closeBtn.click()
+        await settle()
+      }
+    }
+    const findQuoteOption = () =>
+      queryAll(host, '[role="option"]').find(el => el.textContent?.includes('メッセージを引用'))
+    const mainComposer = () =>
+      host.querySelector('#main-content textarea') as unknown as HTMLTextAreaElement
+    const replyComposer = () =>
+      host.querySelector('#panel-content textarea') as unknown as HTMLTextAreaElement
+
     try {
       await auth.load()
       instance = mountWorkspace()
@@ -343,24 +442,133 @@ describe('Quote UI and regressions (#1553)', () => {
       orgANet.subscribed('ch-a', 9)
       await settle()
 
-      // 1. Quote via Q shortcut on Org A's message neutralizes Mention and inserts canonical link (no topic_id)
+      // 1. Regression (Move while palette quote is pending): open palette on msgA, Move arrives before dispatch -> fenced
       const rowA = host.querySelector(`[data-message-id="${msgAId}"] .ui-message-row`)!
       rowA.focus()
-      const qEvent = new MiniDomEvent('keydown', { key: 'q', bubbles: true, cancelable: true })
-      rowA.dispatchEvent(qEvent)
+      await openPalette()
+      const moveQuoteOption = findQuoteOption()
+      expect(moveQuoteOption).toBeDefined()
+
+      orgANet.socket.onEvent({
+        type: 'message',
+        kind: 'move',
+        seq: 10,
+        version: 10,
+        channel_id: 'ch-a',
+        root_id: msgAId,
+        history_generation: historyGeneration,
+        source_topic_id: null,
+        destination_topic_id: topic2Id,
+        operation_id: 'move-10',
+      })
+      if (orgANet.pages['ch-a']?.ok) {
+        const updatedMessages = orgANet.pages['ch-a'].data.messages.map((m) =>
+          m.id === msgAId ? { ...m, topic_id: topic2Id, version: 10 } : m,
+        )
+        orgANet.pages['ch-a'] = ok({
+          ...orgANet.pages['ch-a'].data,
+          as_of_seq: 10,
+          observed_seq: 10,
+          messages: updatedMessages,
+        })
+        orgANet.timelines['ch-a'] = ok({
+          authors: { identities: [] },
+          history_generation: historyGeneration,
+          as_of_seq: 10,
+          observed_seq: 10,
+          has_more: false,
+          items: updatedMessages
+            .filter((m) => m.topic_id === null)
+            .map((message) => ({ kind: 'message' as const, message })),
+        })
+      }
+      await settle()
+      expect(findQuoteOption()).toBeUndefined()
+      moveQuoteOption?.click()
+      await settle()
+      expect(mainComposer().value).toBe('')
+
+      // Close palette before next scenario
+      await closePaletteIfOpen()
+
+      // 2. Topic view palette action `メッセージを引用` quotes into the Topic Composer
+      navigation.navigate({ type: 'topic', topicId: topic1Id, phone: false })
+      flushSync()
+      await settle()
+      await settle()
+      const topicRow = host.querySelector(`#main-content [data-message-id="${topicMsgId}"] .ui-message-row`)!
+      expect(topicRow).not.toBeNull()
+      topicRow.focus()
+      await openPalette()
+      const topicQuoteOption = findQuoteOption()
+      expect(topicQuoteOption).toBeDefined()
+      topicQuoteOption?.click()
       await settle()
 
-      const orgAComposer = host.querySelector('#main-content textarea') as unknown as HTMLTextAreaElement
-      const orgADraft = orgAComposer.value
-      expect(orgADraft).toContain('> 組織Aの本文 @佐藤 花子')
-      expect(orgADraft).not.toContain('@{member:')
-      expect(orgADraft).toContain(`/o/org-a/c/ch-a?m=${msgAId}&s=9`)
-      expect(orgADraft).not.toContain(`/t/${topic1Id}`)
+      const topicDraft = mainComposer().value
+      expect(topicDraft).toContain('> トピック内の本文 @佐藤 花子')
+      expect(topicDraft).not.toContain('@{member:')
+      expect(topicDraft).toContain(`/o/org-a/c/ch-a?m=${topicMsgId}&s=7`)
+      expect(topicDraft).not.toContain(`/t/${topic1Id}`)
+      expect(dom.doc.activeElement).toBe(mainComposer())
 
-      // 2. Regression (Organization switch): switching to Org B keeps Org B's draft clean (no stale Org A quote)
+      // 3. Reply chain Browser Back: open palette from Reply chain B, Browser Back to chain A -> dropped, A's Composer untouched
+      navigation.navigate({ type: 'channel', organizationId: 'org-a', channelId: 'ch-a' })
+      flushSync()
+      await settle()
+      navigation.navigate({ type: 'reply', messageId: replyRootAId })
+      flushSync()
+      await settle()
+      // Open chain B as a new history entry so Browser Back pops to chain A in the same Channel.
+      navigation.openUrl({
+        organizationId: 'org-a',
+        channelId: 'ch-a',
+        topicId: null,
+        panel: `reply:${replyRootBId}`,
+      })
+      flushSync()
+      await settle()
+      await settle()
+      const replyRowB = host.querySelector(`#panel-content [data-message-id="${replyRootBId}"] .ui-message-row`)!
+      expect(replyRowB).not.toBeNull()
+      replyRowB.focus()
+      await openPalette()
+      const replyBQuoteOption = findQuoteOption()
+      expect(replyBQuoteOption).toBeDefined()
+
+      // Browser Back returns to Reply chain A while the palette is still open.
+      browserBack()
+      await settle()
+      expect(host.querySelector(`#panel-content [data-message-id="${replyRootAId}"]`)).not.toBeNull()
+      expect(findQuoteOption()).toBeUndefined()
+      replyBQuoteOption?.click()
+      await settle()
+      expect(replyComposer().value).toBe('')
+
+      await closePaletteIfOpen()
+
+      // 4. Regression (Organization switch while palette quote is pending): open palette in Org A, switch to Org B before dispatch -> fenced
+      navigation.navigate({ type: 'channel', organizationId: 'org-a', channelId: 'ch-a' })
+      await settle()
+      const rowAForOrgSwitch = host.querySelector(`#main-content [data-message-id="${replyRootAId}"] .ui-message-row`)!
+      expect(rowAForOrgSwitch).not.toBeNull()
+      rowAForOrgSwitch.focus()
+      await openPalette()
+      const orgAQuoteOption = findQuoteOption()
+      expect(orgAQuoteOption).toBeDefined()
+
+      // Organization switches while the palette quote is still pending.
+      workspaceProps.selectedOrganizationId = 'org-b'
+      navigation.navigate({ type: 'channel', organizationId: 'org-b', channelId: 'ch-b' })
+      flushSync()
+      expect(findQuoteOption()).toBeUndefined()
+      orgAQuoteOption?.click()
+      await settle()
+      // Org A's main draft must remain empty (late dispatch was fenced before unmount).
+      expect(mainComposer().value).toBe('')
+
       await unmount(instance)
       instance = null
-      navigation.navigate({ type: 'channel', organizationId: 'org-b', channelId: 'ch-b' })
       await auth.selectOrganization('org-b')
       instance = mountWorkspace()
       const orgBNet = nets.get('org-b')!
@@ -369,20 +577,15 @@ describe('Quote UI and regressions (#1553)', () => {
       await settle()
       orgBNet.subscribed('ch-b', 3)
       await settle()
-      const orgBComposer = () => host.querySelector('#main-content textarea') as unknown as HTMLTextAreaElement
-      expect(orgBComposer().value).toBe('')
+      expect(mainComposer().value).toBe('')
 
-      // 3. Regression (Delete): open command palette while Org B row is focused, then delete arrives before dispatch -> fenced
+      // 5. Regression (Delete while palette quote is pending): open palette on Org B row, Delete arrives before dispatch -> fenced
       const rowB = host.querySelector(`[data-message-id="${msgBId}"] .ui-message-row`)!
       rowB.focus()
-      const openPaletteKey = new MiniDomEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true })
-      dom.win.dispatchEvent(openPaletteKey)
-      await settle()
+      await openPalette()
+      const deleteQuoteOption = findQuoteOption()
+      expect(deleteQuoteOption).toBeDefined()
 
-      const quoteOption = queryAll(host, '[role="option"]').find(el => el.textContent?.includes('メッセージを引用'))
-      expect(quoteOption).toBeDefined()
-
-      // Server broadcasts deletion of msgB before user clicks the palette option
       orgBNet.socket.onEvent({
         type: 'message',
         kind: 'delete',
@@ -396,40 +599,10 @@ describe('Quote UI and regressions (#1553)', () => {
         },
       })
       await settle()
-
-      quoteOption?.click()
+      expect(findQuoteOption()).toBeUndefined()
+      deleteQuoteOption?.click()
       await settle()
-      // Fenced: deleted message body must NOT be inserted into Org B's draft
-      expect(orgBComposer().value).toBe('')
-
-      // 4. Regression (Move): switch back to Org A, move msgA to topic2; draft is preserved across Org switch with immutable created_seq=9
-      await unmount(instance)
-      instance = null
-      navigation.navigate({ type: 'channel', organizationId: 'org-a', channelId: 'ch-a' })
-      await auth.selectOrganization('org-a')
-      instance = mountWorkspace()
-      const orgANet2 = nets.get('org-a')!
-      orgANet2.socket.onReady()
-      orgANet2.lists[0]?.resolve(ok({ history_generation: historyGeneration, channels: [chA] }))
-      await settle()
-      orgANet2.subscribed('ch-a', 9)
-      await settle()
-      orgANet2.socket.onEvent({
-        type: 'message',
-        kind: 'move',
-        seq: 10,
-        version: 10,
-        channel_id: 'ch-a',
-        root_id: msgAId,
-        history_generation: historyGeneration,
-        source_topic_id: null,
-        destination_topic_id: topic2Id,
-        operation_id: 'move-10',
-      })
-      await settle()
-      expect((host.querySelector('#main-content textarea') as unknown as HTMLTextAreaElement).value).toContain(
-        `/o/org-a/c/ch-a?m=${msgAId}&s=9`,
-      )
+      expect(mainComposer().value).toBe('')
     } finally {
       if (instance) await unmount(instance)
       await auth.signOut()

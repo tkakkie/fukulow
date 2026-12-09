@@ -5,11 +5,15 @@ import { getShortcutsForScope } from './keymap'
 import { formatShortcut } from './keymap-format'
 import { tokenizeMessageBody } from './message-format'
 import {
-  applyQuoteToComposer,
   formatQuotedMessage,
   insertQuoteAtCaret,
   neutralizeMentionTokens,
 } from './message-quote'
+import {
+  applyQuoteToComposer,
+  matchesPaletteQuoteView,
+  type PaletteQuoteView,
+} from './message-quote-composer'
 import {
   buildCommandSnapshot,
   dispatchWorkspacePaletteCommand,
@@ -117,6 +121,54 @@ describe('message-quote: formatting and Mention neutralization (#1553)', () => {
     expect(text).not.toContain('@{member:')
   })
 
+  it('neutralizes a display name of {member:<uuid>} that becomes a live token after prepending @', () => {
+    const serverTokenPattern = /@\{member:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}/
+    const rawName = `{member:${MEMBER_2}}`
+    const neutralized = neutralizeMentionTokens(
+      `hello @{member:${MEMBER_1}}`,
+      [{ member_id: MEMBER_1, name: rawName }],
+    )
+    expect(neutralized).toBe('hello @メンバー')
+    expect(serverTokenPattern.test(neutralized)).toBe(false)
+
+    const formatted = formatQuotedMessage({
+      body: `hello @{member:${MEMBER_1}}`,
+      mentions: [{ member_id: MEMBER_1, name: rawName }],
+      origin: ORIGIN,
+      organizationId: ORG_ID,
+      channelId: CHANNEL_ID,
+      messageId: MESSAGE_ID,
+      createdSeq: 42,
+    })
+    expect(formatted).toBe(`> hello @メンバー\n${EXPECTED_LINK}\n\n`)
+    expect(serverTokenPattern.test(formatted)).toBe(false)
+  })
+
+  it('neutralizes display names that combine with surrounding outer braces or UUID suffixes', () => {
+    const serverTokenPattern = /@\{member:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}/
+
+    // Display name omits closing brace and combines with a trailing `}` in a malformed outer token.
+    const braceCombined = neutralizeMentionTokens(
+      `check @{member:${MEMBER_1}}}`,
+      [{ member_id: MEMBER_1, name: `{member:${MEMBER_2}` }],
+    )
+    expect(braceCombined).toBe('check @メンバー')
+    expect(serverTokenPattern.test(braceCombined)).toBe(false)
+
+    // Display name supplies `{member:<prefix>` and outer text supplies `<suffix>}`.
+    const splitCombined = formatQuotedMessage({
+      body: `check @{member:${MEMBER_1}}${MEMBER_2.slice(24)}}`,
+      mentions: [{ member_id: MEMBER_1, name: `{member:${MEMBER_2.slice(0, 24)}` }],
+      origin: ORIGIN,
+      organizationId: ORG_ID,
+      channelId: CHANNEL_ID,
+      messageId: MESSAGE_ID,
+      createdSeq: 42,
+    })
+    expect(splitCombined).toBe(`> check @メンバー\n${EXPECTED_LINK}\n\n`)
+    expect(serverTokenPattern.test(splitCombined)).toBe(false)
+  })
+
   it('does not add any automatic Mention of the quoted author', () => {
     const out = formatQuotedMessage({
       body: '通常の本文',
@@ -221,6 +273,35 @@ describe('message-quote: caret insertion and fenced Composer application (#1553)
     })
     expect(staleOk).toBe(false)
     expect(setDraft).not.toHaveBeenCalled()
+  })
+
+  it('matches palette quote view only when Organization, Channel, and active surface scope match', () => {
+    const replyB: PaletteQuoteView = {
+      organizationId: ORG_ID,
+      channelId: CHANNEL_ID,
+      topicId: null,
+      replyAnchorId: 'reply-b',
+      surface: 'reply',
+      searchOpen: false,
+    }
+    expect(matchesPaletteQuoteView(replyB, { ...replyB })).toBe(true)
+    expect(matchesPaletteQuoteView(replyB, { ...replyB, replyAnchorId: 'reply-a' })).toBe(false)
+    expect(matchesPaletteQuoteView(replyB, { ...replyB, replyAnchorId: null })).toBe(false)
+    expect(matchesPaletteQuoteView(replyB, { ...replyB, organizationId: 'other-org' })).toBe(false)
+    expect(matchesPaletteQuoteView(replyB, { ...replyB, channelId: 'other-ch' })).toBe(false)
+
+    const topic1: PaletteQuoteView = {
+      organizationId: ORG_ID,
+      channelId: CHANNEL_ID,
+      topicId: 'topic-1',
+      replyAnchorId: null,
+      surface: 'main',
+      searchOpen: false,
+    }
+    expect(matchesPaletteQuoteView(topic1, { ...topic1 })).toBe(true)
+    expect(matchesPaletteQuoteView(topic1, { ...topic1, topicId: null })).toBe(false)
+    expect(matchesPaletteQuoteView(topic1, { ...topic1, topicId: 'topic-2' })).toBe(false)
+    expect(matchesPaletteQuoteView(topic1, { ...topic1, searchOpen: true })).toBe(false)
   })
 })
 

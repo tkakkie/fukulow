@@ -6,6 +6,7 @@
   import { BREAKPOINT_QUERIES, resolveViewportClass, type ViewportClass } from './breakpoints'
   import type { MentionName } from './mentions'
   import { formatQuotedMessage } from './message-quote'
+  import { matchesPaletteQuoteView, type PaletteQuoteView } from './message-quote-composer'
   import { senderName } from './authors'
   import type { Channel, ChannelVisibility, DmDiscovery, Identity, Message, ReactionEmoji } from './api'
   import type { ChannelCreationBlocked } from './channel-creation'
@@ -244,7 +245,13 @@
   let drawerOpen = $state(false)
   let paletteOpen = $state(false)
   let paletteReturnFocusTarget = $state<FocusableTarget | null>(null)
-  let paletteFocusedMessage = $state<{ channelId: string; message: Message; surface: 'main' | 'reply' } | null>(null)
+  type PaletteFocusedMessage = {
+    channelId: string
+    message: Message
+    messageTopicId: string | null
+    view: PaletteQuoteView
+  }
+  let paletteFocusedMessage = $state<PaletteFocusedMessage | null>(null)
   let shortcutListOpen = $state(false)
   let reactionPickerTarget = $state<{ channelId: string; messageId: string } | null>(null)
   const reactorListState = $derived(session.reactorList?.state ?? null)
@@ -965,24 +972,40 @@
     })
   }
 
-  function canQuotePaletteTarget(
-    target: { channelId: string; message: Message; surface: 'main' | 'reply' } | null,
-  ): boolean {
+  function currentPaletteQuoteView(surface: 'main' | 'reply'): PaletteQuoteView {
+    return {
+      organizationId: currentOrganizationId ?? '',
+      channelId: selected?.id ?? '',
+      topicId: route?.topicId ?? null,
+      replyAnchorId: activeReplyMessageId,
+      surface,
+      searchOpen,
+    }
+  }
+
+  $effect(() => {
+    const target = paletteFocusedMessage
+    if (!target) return
+    if (!matchesPaletteQuoteView(target.view, currentPaletteQuoteView(target.view.surface))) {
+      paletteFocusedMessage = null
+    }
+  })
+
+  function canQuotePaletteTarget(target: PaletteFocusedMessage | null): boolean {
     if (!target || !currentOrganizationId || organizationUnavailable || sendDisabled) return false
+    if (!matchesPaletteQuoteView(target.view, currentPaletteQuoteView(target.view.surface))) return false
     if (currentTimeline?.status === 'unavailable') return false
     const live = resolveWorkspaceMessage(target.channelId, target.message.id)
-    if (!live || live.deleted) return false
-    const composer = target.surface === 'reply' ? replyComposerRef : mainComposerRef
+    if (!live || live.deleted || (live.topic_id ?? null) !== target.messageTopicId) return false
+    const composer = target.view.surface === 'reply' ? replyComposerRef : mainComposerRef
     return Boolean(composer && !composer.disabled)
   }
 
-  function handleQuoteFromPalette(
-    target: { channelId: string; message: Message; surface: 'main' | 'reply' } | null,
-  ) {
+  function handleQuoteFromPalette(target: PaletteFocusedMessage | null) {
     if (!target || !canQuotePaletteTarget(target)) return
     const live = resolveWorkspaceMessage(target.channelId, target.message.id)
-    if (!live || live.deleted) return
-    if (target.surface === 'reply') {
+    if (!live || live.deleted || (live.topic_id ?? null) !== target.messageTopicId) return
+    if (target.view.surface === 'reply') {
       replyPanelRef?.quoteMessage(live)
     } else {
       mainTimelineRef?.quoteMessage(live)
@@ -996,14 +1019,21 @@
   }
 
   function openPalette(opener: FocusableTarget | null) {
-    let focused: { channelId: string; message: Message; surface: 'main' | 'reply' } | null = null
-    if (selected && typeof document !== 'undefined') {
+    let focused: PaletteFocusedMessage | null = null
+    if (selected && currentOrganizationId && typeof document !== 'undefined') {
       const row = document.activeElement?.closest('.ui-message-row')
       const messageId = row?.closest('[data-message-id]')?.getAttribute('data-message-id')
       if (messageId) {
         const message = resolveWorkspaceMessage(selected.id, messageId)
         const surface: 'main' | 'reply' = row?.closest('#panel-content') ? 'reply' : 'main'
-        if (message && !message.deleted) focused = { channelId: selected.id, message, surface }
+        if (message && !message.deleted) {
+          focused = {
+            channelId: selected.id,
+            message,
+            messageTopicId: message.topic_id ?? null,
+            view: currentPaletteQuoteView(surface),
+          }
+        }
       }
     }
     paletteFocusedMessage = focused

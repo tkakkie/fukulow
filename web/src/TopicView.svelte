@@ -7,7 +7,7 @@
   import type { Message, ReactionEmoji } from './api'
   import type { MessageEditAdapter } from './message-edit.svelte'
   import { canDeleteMessage, canEditMessage } from './message-permissions'
-  import { applyQuoteToComposer } from './message-quote'
+  import { applyQuoteToComposer } from './message-quote-composer'
   import type { ReactionsAdapter } from './reactions.svelte'
   import { resolvePostDeleteFocusId } from './reply-anchor'
   import { resolveRovingMessageId } from './composer-keys'
@@ -438,6 +438,10 @@
   const canPosition = $derived(!targetUnavailable && !loadFailed)
   // Keep rows mounted for positioning. Error and unavailable states show the loaded rows (§5, §8).
   const positioning = $derived(canPosition && !initialScrollApplied && (awaitingEntryPosition || firstUnreadMessageId !== null))
+
+  export function isPositioning(): boolean {
+    return positioning
+  }
 
   $effect(() => {
     const scopeKey = `${currentChannelId}/${currentTopicId}${searchId ? ':search' : ''}`

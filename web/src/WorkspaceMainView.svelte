@@ -309,6 +309,7 @@
       {#if activeTopicId && currentTopics}
         {#key `${selected.id}:${activeTopicId}`}
           <TopicView
+            bind:this={timelineRef}
             channel={currentChannel}
             topics={currentTopics}
             replies={currentReplies}

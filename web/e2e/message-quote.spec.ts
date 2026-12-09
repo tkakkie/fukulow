@@ -23,7 +23,7 @@ test('quoting a Message preserves draft, neutralizes Mention tokens, renders blo
   const sourceMsg = await secretSafe(() => sendRes.json()) as components['schemas']['Message']
 
   await page.goto(`/o/${org}/c/${channel.id}`)
-  const sourceRow = page.locator('article.ui-message-row', { hasText: '確認お願いします' })
+  const sourceRow = page.locator(`#main-content [data-message-id="${sourceMsg.id}"] article.ui-message-row`)
   await expect(sourceRow).toBeVisible()
 
   // Type an existing draft and place caret at the end so quoting inserts without replacing.

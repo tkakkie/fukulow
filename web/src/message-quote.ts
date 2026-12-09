@@ -2,6 +2,7 @@ import type { Message } from './api'
 import type { MentionName } from './mentions'
 import { buildMessageLinkUrl } from './message-link'
 
+// Matches the exact token grammar accepted by server/src/messages/mentions.rs (`extract`).
 const MENTION_TOKEN_PATTERN = /@\{member:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\}/g
 const UNKNOWN_MENTION_NAME = 'メンバー'
 
@@ -16,22 +17,29 @@ export type FormatQuotedMessageInput = {
   readonly createdSeq: number
 }
 
-export type QuoteComposerTarget = {
-  readonly disabled?: boolean
-  readonly selectionStart?: number | null
-  focus(): void
-  setSelectionRange?(start: number, end: number): void
+function formatDisplayName(name: string): string {
+  const trimmed = name.trim()
+  return trimmed.length > 0 ? trimmed : UNKNOWN_MENTION_NAME
 }
 
-function sanitizeDisplayName(name: string): string {
-  const cleaned = name.replace(MENTION_TOKEN_PATTERN, `@${UNKNOWN_MENTION_NAME}`).trim()
-  return cleaned.length > 0 ? cleaned : UNKNOWN_MENTION_NAME
+/**
+ * Removes any substring accepted by `server/src/messages/mentions.rs` from assembled text.
+ * Repeats until stable so nested or concatenated fragments can never survive as a live token.
+ */
+function stripLiveMentionTokens(text: string): string {
+  let current = text
+  for (;;) {
+    const next = current.replace(MENTION_TOKEN_PATTERN, `@${UNKNOWN_MENTION_NAME}`)
+    if (next === current) return current
+    current = next
+  }
 }
 
 /**
  * Replaces every `@{member:…}` token with plain text (`@表示名` or `@メンバー`) so sending
  * a quoted Message creates no Mention or Mention Unread. Never consults display identities
- * for tokens that were not accepted in the original Message's `mentions` set.
+ * for tokens that were not accepted in the original Message's `mentions` set, and sanitizes
+ * the final assembled text after all concatenation.
  */
 export function neutralizeMentionTokens(
   body: string | null | undefined,
@@ -39,12 +47,13 @@ export function neutralizeMentionTokens(
   resolveMentionName?: MentionName,
 ): string {
   const accepted = new Map((mentions ?? []).map((target) => [target.member_id, target.name]))
-  return (body ?? '').replace(MENTION_TOKEN_PATTERN, (_token, id: string) => {
+  const expanded = (body ?? '').replace(MENTION_TOKEN_PATTERN, (_token, id: string) => {
     const fallback = accepted.get(id)
     if (fallback === undefined) return `@${UNKNOWN_MENTION_NAME}`
     const resolved = resolveMentionName?.(id, fallback, mentions) ?? fallback
-    return `@${sanitizeDisplayName(resolved)}`
+    return `@${formatDisplayName(resolved)}`
   })
+  return stripLiveMentionTokens(expanded)
 }
 
 /**
@@ -65,7 +74,7 @@ export function formatQuotedMessage(input: FormatQuotedMessageInput): string {
     input.messageId,
     input.createdSeq,
   )
-  return `${quotedLines}\n${link}\n\n`
+  return stripLiveMentionTokens(`${quotedLines}\n${link}\n\n`)
 }
 
 /**
@@ -88,33 +97,4 @@ export function insertQuoteAtCaret(
     body: draft.slice(0, pos) + inserted + draft.slice(pos),
     caret: pos + inserted.length,
   }
-}
-
-/**
- * Inserts a formatted quote into the active Composer draft at the current caret,
- * then focuses the Composer and places the caret after the inserted quote.
- * Fences both the draft update and the post-update focus/caret restoration.
- */
-export function applyQuoteToComposer(options: {
-  readonly quoteText: string | null
-  readonly getDraft: () => string
-  readonly setDraft: (draft: string) => void
-  readonly getComposer: () => QuoteComposerTarget | null | undefined
-  readonly isCurrent?: () => boolean
-  readonly afterUpdate: () => Promise<void>
-}): boolean {
-  if (!options.quoteText) return false
-  if (options.isCurrent && !options.isCurrent()) return false
-  const composer = options.getComposer()
-  if (composer?.disabled) return false
-  const next = insertQuoteAtCaret(options.getDraft(), options.quoteText, composer?.selectionStart)
-  options.setDraft(next.body)
-  void options.afterUpdate().then(() => {
-    if (options.isCurrent && !options.isCurrent()) return
-    const currentComposer = options.getComposer()
-    if (!currentComposer || currentComposer.disabled) return
-    currentComposer.focus()
-    currentComposer.setSelectionRange?.(next.caret, next.caret)
-  })
-  return true
 }
