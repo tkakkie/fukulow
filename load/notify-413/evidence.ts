@@ -1,0 +1,22 @@
+import type { Block } from './plan.ts';
+
+export type Create = { org: string; channel: string; id: string; seq: number; sender: string; eligible: string[]; burst?: number };
+export type Notice = { at: number; tag: string | null; data: { organizationId?: string; channelId?: string; messageId?: string } | null };
+export type Read = {
+  id: string; at: number; end: number | null; status: number | null;
+  channel?: string; after?: number; last?: number; hasMore?: boolean; floor?: number | null; events?: number;
+  skipped?: { last: number; floor: number }; gated?: number;
+};
+export type Width = { channel?: string; inFlight: number; queued: number };
+export type Batch = { id: string; candidates: number; dispatched: number };
+export type Page = {
+  id: string; channels: string[]; reads: Read[]; widths: Width[]; notices: Notice[]; batches: Batch[];
+};
+export type Access = { id: string; page: number; channel?: string; status: number; ms: number; at?: number; end?: number; gated?: number };
+export type Statement = { queryid: string; query: string; calls: number; total_exec_time: number };
+export type Server = { cpuSeconds: number; durationMs: number; access: Access[]; statements: Statement[] };
+export type BlockEvidence = {
+  block: Block; start: number; planned: number; onSchedule: number; sendMs: number[]; creates: Create[];
+  pages: Page[]; crashes: number; gates: { cooldown: boolean; pinning: boolean; hostBusy: boolean };
+  problems: string[]; server: Server;
+};
