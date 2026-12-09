@@ -67,10 +67,14 @@ export function breakdownArm(p: Plan, step: Step, summary?: DiagnosticSummary, c
       row.rejected429 === 0 && row.transportErrors === 0 && row.otherErrors === 0 && workProblems.includes(issue)
       ? [issue] : [];
   });
-  const clientGood = !!k6 && k6.stream.invalidPoints === 0 && !clientProblems(k6, id) &&
+  const sendFailure = send && (send.rejected429 > 0 || send.transportErrors > 0 || send.otherErrors > 0)
+    ? `Send failures (HTTP 429: ${send.rejected429}, transport errors: ${send.transportErrors}, other errors: ${send.otherErrors})`
+    : null;
+  const clientReconciled = !!k6 && k6.stream.invalidPoints === 0 && !clientProblems(k6, id) &&
     outcomes.filter(row => row.scenario === 'send' && row.status === 201).length === accepted &&
     outcomes.filter(row => row.scenario === 'send' && row.status === 503).length === send?.rejected503 &&
     outcomes.filter(row => row.scenario === 'send' && row.terminal === 'timeout').length === send?.clientTimeouts;
+  const clientGood = clientReconciled && !sendFailure;
   const queue = channelQueueCriterion(observed, step.arm === 'move' ? (summary?.lanes.move?.attempted ?? p.seconds + 2) : 0,
     send?.rejected503, clientGood && !!send && send.clientTimeouts === 0 && send.transportErrors === 0);
   const clock = capture?.clock;
@@ -91,7 +95,8 @@ export function breakdownArm(p: Plan, step: Step, summary?: DiagnosticSummary, c
   const captureProblems = [
     ...(problem ? [problem] : []), ...workProblems.filter(item => !coverageLimitations.includes(item)),
     ...(!clockGood ? ['clock coverage failed'] : []),
-    ...(!clientGood ? ['k6 stream or request records failed reconciliation'] : []),
+    ...(!clientReconciled ? ['k6 stream or request records failed reconciliation'] : []),
+    ...(sendFailure ? [sendFailure] : []),
     ...(!db?.statementCountersIntact || !haveCommit || !statements.some(row => row.step === 'Message insert' && row.topLevel)
       ? ['missing, evicted or reset PostgreSQL statement counters'] : []),
     ...(!postgresSettingsVerified || !db?.wal || !db.io?.length || db.io.some(row => !row.delta) ? ['incomplete PostgreSQL I/O measurements'] : []),
