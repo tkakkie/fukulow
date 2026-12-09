@@ -22,9 +22,9 @@ Host-side examples: [nginx](../../deploy/external-nginx.conf), [Traefik](../../d
 
 ### Local HTTP trial (#809)
 
-For local evaluation only. Use [init](#releases-808) for a fresh bundled DB. Run `docker compose -p fukulow-trial -f compose.yml -f compose.trial.yml --profile trial up -d` and open `http://127.0.0.1:8080`. Omit proxy overlays. Trial requires this Host and same HTTP WebSocket Origin, ignores forwarding and warns about non-Secure cookies.
+Local evaluation only. Use [init](#releases-808) for a fresh bundled DB. Run `docker compose -p fukulow-trial -f compose.yml -f compose.trial.yml --profile trial up -d` without proxy overlays. Open `http://127.0.0.1:8080`. Compose publishes the wildcard bind on loopback.
 
-For standalone local testing, set `FUKULOW_ADDR` and `FUKULOW_ALLOWED_HOST` to `127.0.0.1:8080`. Set `FUKULOW_HTTP_TRIAL=true` with `FUKULOW_COOKIE_SECURE=false` and unset both proxy trust variables.
+Standalone: set `FUKULOW_ADDR=127.0.0.1:8080`, `FUKULOW_HTTP_TRIAL=true` and `FUKULOW_COOKIE_SECURE=false`. Unset proxy trust and `FUKULOW_WS_ALLOWED_ORIGINS`. Host must be `localhost`, `127.0.0.1` or `[::1]` with an optional port. Cookie WebSockets require same Origin.
 
 ## Database deployment and upgrade (#194 B)
 - Require UTF-8 PostgreSQL 18.6–18.x, Unicode 16.0 and Search writer parity. Compose migrates as owner `fukulow` before app starts as `fukulow_app`. Standalone uses `DATABASE_URL`.

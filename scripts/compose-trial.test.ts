@@ -8,6 +8,7 @@ const externalProxy = 'compose.external-proxy.yml'
 const hostileEnv = {
   FUKULOW_ADDR: '0.0.0.0:9090', FUKULOW_CONTAINER_PORT: '9090', FUKULOW_DOMAIN: 'foreign.example',
   FUKULOW_PUBLISH_ADDR: '0.0.0.0', FUKULOW_PUBLISH_PORT: '9090', FUKULOW_HTTP_TRIAL: 'true',
+  FUKULOW_HTTP_TRIAL_LOOPBACK_PUBLISH: 'false',
   FUKULOW_COOKIE_SECURE: 'false', FUKULOW_TRUSTED_PROXIES: '192.0.2.2',
   FUKULOW_CLIENT_IP_HEADER: 'X-Forwarded-For', FUKULOW_WS_ALLOWED_ORIGINS: 'http://foreign.example',
 }
@@ -30,6 +31,7 @@ test('trial publishes only loopback', () => {
     const base = services(profile, [])
     assert.equal(base.app.ports, undefined)
     assert.equal(base.app.environment.FUKULOW_HTTP_TRIAL, undefined)
+    assert.equal(base.app.environment.FUKULOW_HTTP_TRIAL_LOOPBACK_PUBLISH, undefined)
     assert.equal(base.app.environment.FUKULOW_COOKIE_SECURE, 'true')
     assert.equal(base.app.environment.FUKULOW_TRUSTED_PROXIES, '172.30.94.2')
     assert.equal(base.app.environment.FUKULOW_CLIENT_IP_HEADER, 'x-forwarded-for')
@@ -48,6 +50,7 @@ test('trial publishes only loopback', () => {
       assert.equal(variables.FUKULOW_ALLOWED_HOST, '127.0.0.1:8080')
       assert.equal(variables.FUKULOW_ADDR, '0.0.0.0:8080')
       assert.equal(variables.FUKULOW_HTTP_TRIAL, 'true')
+      assert.equal(variables.FUKULOW_HTTP_TRIAL_LOOPBACK_PUBLISH, 'true')
       assert.equal(variables.FUKULOW_COOKIE_SECURE, 'false')
       assert.equal(variables.FUKULOW_TRUSTED_PROXIES, undefined)
       assert.equal(variables.FUKULOW_CLIENT_IP_HEADER, undefined)

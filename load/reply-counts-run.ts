@@ -158,7 +158,8 @@ try {
         }
         docker('run', '-d', '--name', owned.app, '--network', owned.network, '-p', '127.0.0.1::8080',
           '-e', 'FUKULOW_ADDR=0.0.0.0:8080', '-e', `DATABASE_URL=postgres://fukulow_app:${secrets.appPassword}@db/fukulow`,
-          '-e', 'FUKULOW_COOKIE_SECURE=false', '-e', 'FUKULOW_HTTP_TRIAL=true', '-e', `FUKULOW_SETUP_TOKEN=${secrets.setupToken}`, appImage);
+          '-e', 'FUKULOW_COOKIE_SECURE=false', '-e', 'FUKULOW_HTTP_TRIAL=true',
+          '-e', 'FUKULOW_HTTP_TRIAL_LOOPBACK_PUBLISH=true', '-e', `FUKULOW_SETUP_TOKEN=${secrets.setupToken}`, appImage);
         const port = docker('port', owned.app, '8080/tcp').split(':').at(-1);
         let base = `http://127.0.0.1:${port}`;
         let appReady = false;

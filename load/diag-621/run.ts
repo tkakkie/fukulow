@@ -100,7 +100,7 @@ type App = { id: string; base: string };
 async function startApp(arm: string, db: string): Promise<App> {
   const id = docker(`start ${arm} app`, ['run', '--pull=never', '-d', '--label', label, '--network', owner,
     '--network-alias', 'fk621-app', '-p', '127.0.0.1::8080', ...dbEnv('fukulow_app', db),
-    '-e', 'FUKULOW_ADDR=0.0.0.0:8080', '-e', 'FUKULOW_COOKIE_SECURE=false', '-e', 'FUKULOW_HTTP_TRIAL=true',
+    '-e', 'FUKULOW_ADDR=0.0.0.0:8080', '-e', 'FUKULOW_COOKIE_SECURE=true',
     '-e', `FUKULOW_SETUP_TOKEN=${setupToken}`, '-e', 'FUKULOW_SEND_BURST=10',
     '-e', 'FUKULOW_SEND_REFILL_PER_SECOND=1', image.id]);
   const url = `http://127.0.0.1:${port(id, '8080')}`;

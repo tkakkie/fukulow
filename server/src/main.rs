@@ -229,11 +229,14 @@ impl ServerConfig {
             .ok_or("FUKULOW_SETUP_TOKEN must be set to a private, random, nonblank UTF-8 token")?;
         let database_url = database_url()?;
         let origins = optional_env("FUKULOW_WS_ALLOWED_ORIGINS")?;
-        let ws_allowed_origins = AllowedOrigins::configured(origins.as_deref())?;
         let proxy_peers = optional_env("FUKULOW_TRUSTED_PROXIES")?;
         let proxy_header = optional_env("FUKULOW_CLIENT_IP_HEADER")?;
         let cookie_secure =
             http_trial::cookie_secure(proxy_peers.as_deref(), proxy_header.as_deref())?;
+        if !cookie_secure && origins.is_some() {
+            return Err("FUKULOW_HTTP_TRIAL requires same-origin WebSockets; unset FUKULOW_WS_ALLOWED_ORIGINS".into());
+        }
+        let ws_allowed_origins = AllowedOrigins::configured(origins.as_deref())?;
         let sign_in_throttle =
             SignInThrottle::with_proxy_config(proxy_peers.as_deref(), proxy_header.as_deref())?;
         let allowed_host = match std::env::var("FUKULOW_ALLOWED_HOST") {
@@ -255,6 +258,12 @@ impl ServerConfig {
             optional_env("FUKULOW_REACTION_REFILL_PER_SECOND")?.as_deref(),
         )?;
         let addr = listen_address()?;
+        let allowed_host = if cookie_secure {
+            allowed_host
+        } else {
+            http_trial::validate_bind(&addr)?;
+            allowed_host.for_http_trial()?
+        };
         let pool_config = PoolConfig::from_env()?;
         Ok(Self {
             send_buffer,
