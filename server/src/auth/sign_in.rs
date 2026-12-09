@@ -20,6 +20,7 @@ use super::{
     input::validate_current_password,
     password::check_password,
     session::SESSION_SECONDS,
+    session_tag,
 };
 
 #[derive(Deserialize, ToSchema)]
@@ -34,6 +35,8 @@ pub struct SignInRequest {
 pub struct SessionResponse {
     pub identity: AccountIdentity,
     pub expires_in: u32,
+    /// Opaque label for this Account Session. It grants no access.
+    pub session_tag: String,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -42,16 +45,20 @@ pub struct NativeSessionResponse {
     /// Opaque bearer credential. Store securely; returned only on native sign-in.
     pub token: String,
     pub expires_in: u32,
+    /// Opaque label for this Account Session. It grants no access.
+    pub session_tag: String,
 }
 
 impl IntoResponse for NativeSessionResponse {
     fn into_response(self) -> Response {
-        ([(header::CACHE_CONTROL, "no-store")], Json(self)).into_response()
+        let mut response = ([(header::CACHE_CONTROL, "no-store")], Json(&self)).into_response();
+        session_tag::insert(&mut response, &self.session_tag);
+        response
     }
 }
 
 #[utoipa::path(post, path = "/api/v1/session", request_body = SignInRequest,
-    responses((status = 200, description = "Signed in for the web; returns only identity and expiry and sets the session cookie", body = SessionResponse, headers(("Set-Cookie" = String, description = "__Host-fukulow_session; Secure; HttpOnly; SameSite=Strict; Path=/; no Domain. Local HTTP uses fukulow_session. Legacy cookie expired on HTTPS"))),
+    responses((status = 200, description = "Signed in for the web and set the session cookie", body = SessionResponse, headers(("Set-Cookie" = String, description = "__Host-fukulow_session; Secure; HttpOnly; SameSite=Strict; Path=/; no Domain. Local HTTP uses fukulow_session. Legacy cookie expired on HTTPS"), ("X-Fukulow-Session-Tag" = String))),
     (status = 400, description = "Invalid sign-in JSON, fields, email or password length", body = ErrorBody),
     (status = 401, description = "Email or password does not match an Account", body = ErrorBody),
     (status = 413, description = "Request body too large", body = ErrorBody),
@@ -78,15 +85,17 @@ pub async fn sign_in(
         Json(SessionResponse {
             identity: session.identity,
             expires_in: session.expires_in,
+            session_tag: session.session_tag.clone(),
         }),
     )
         .into_response();
+    session_tag::insert(&mut response, &session.session_tag);
     clear_legacy_cookie(&state, &mut response);
     Ok(response)
 }
 
 #[utoipa::path(post, path = "/api/v1/native/session", request_body = SignInRequest,
-    responses((status = 200, description = "Signed in for a native client; returns identity, bearer token and expiry without setting cookies", body = NativeSessionResponse),
+    responses((status = 200, description = "Signed in for a native client and issued a bearer token without setting cookies", body = NativeSessionResponse, headers(("X-Fukulow-Session-Tag" = String))),
     (status = 400, description = "Invalid sign-in JSON, fields, email or password length", body = ErrorBody),
     (status = 401, description = "Email or password does not match an Account", body = ErrorBody),
     (status = 413, description = "Request body too large", body = ErrorBody),
@@ -125,7 +134,7 @@ async fn create_session(
         .map_err(ApiError::throttled)?;
     // Admission covers lookup too, so overload does not turn into a DB flood.
     let permit = state.password_workers.acquire().await?;
-    let (user_id, token) = {
+    let (user_id, token, token_hash) = {
         let mut checkout = crate::database::acquire(&state.pool).await?;
         let mut tx = sqlx::Connection::begin(&mut *checkout).await?;
         let stored = sqlx::query_as::<_, (Uuid, String)>(
@@ -155,7 +164,7 @@ async fn create_session(
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        (user_id, token)
+        (user_id, token, token_hash)
     };
     let identity = account_identity(&state.pool, user_id).await?;
     state.session_cleanup.trigger(&state.pool);
@@ -163,5 +172,6 @@ async fn create_session(
         identity,
         token,
         expires_in: SESSION_SECONDS,
+        session_tag: session_tag::derive(&token_hash),
     })
 }

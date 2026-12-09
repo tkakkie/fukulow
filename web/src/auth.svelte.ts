@@ -262,7 +262,7 @@ export function createAuth(deps: AuthDeps = defaults, navigation?: Navigation) {
     changes++
   }
   async function show(next: AuthState) {
-    notificationAccount.reset()
+    notificationAccount.startSession(next.screen === 'app' ? next.sessionTag : undefined)
     closeOrganization()
     security?.close(); security = null
     drafts.clear()

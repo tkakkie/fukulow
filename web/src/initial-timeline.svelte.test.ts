@@ -33,7 +33,7 @@ function stack(over: Partial<AuthDeps>, sessionOptions?: Partial<SessionOptions>
   const sessions: ReturnType<typeof createSession>[] = []
   const auth = createAuth({
     restore: restored(),
-    signIn: async () => ok({ identity: identity('new'), expires_in: 60 }),
+    signIn: async () => ok({ identity: identity('new'), expires_in: 60, session_tag: 'new-session' }),
     setupAndSignIn: vi.fn(),
     signOut: async () => true,
     getOrganization: async () => ok(member('owner')),

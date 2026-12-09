@@ -17,6 +17,7 @@ afterEach(() => {
 async function setup() {
   const browser = browserNotifications()
   const account = createDesktopNotifications()
+  account.startSession('page-session')
   const readEvents = vi.fn<Parameters<typeof createNotificationDelivery>[0]['readEvents']>()
   const readMessage = vi.fn<Parameters<typeof createNotificationDelivery>[0]['readMessage']>()
   const navigate = vi.fn()

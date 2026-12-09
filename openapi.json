@@ -65,6 +65,13 @@
         "responses": {
           "200": {
             "description": "Current Account and active Organizations",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -424,7 +431,14 @@
         },
         "responses": {
           "200": {
-            "description": "Signed in for a native client; returns identity, bearer token and expiry without setting cookies",
+            "description": "Signed in for a native client and issued a bearer token without setting cookies",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -5565,6 +5579,13 @@
         "responses": {
           "200": {
             "description": "Active Member in this Organization",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -8298,13 +8319,18 @@
         },
         "responses": {
           "200": {
-            "description": "Signed in for the web; returns only identity and expiry and sets the session cookie",
+            "description": "Signed in for the web and set the session cookie",
             "headers": {
               "Set-Cookie": {
                 "schema": {
                   "type": "string"
                 },
                 "description": "__Host-fukulow_session; Secure; HttpOnly; SameSite=Strict; Path=/; no Domain. Local HTTP uses fukulow_session. Legacy cookie expired on HTTPS"
+              },
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
             "content": {
@@ -10439,7 +10465,8 @@
         "required": [
           "identity",
           "token",
-          "expires_in"
+          "expires_in",
+          "session_tag"
         ],
         "properties": {
           "expires_in": {
@@ -10449,6 +10476,10 @@
           },
           "identity": {
             "$ref": "#/components/schemas/AccountIdentity"
+          },
+          "session_tag": {
+            "type": "string",
+            "description": "Opaque label for this Account Session. It grants no access."
           },
           "token": {
             "type": "string",
@@ -11254,7 +11285,8 @@
         "type": "object",
         "required": [
           "identity",
-          "expires_in"
+          "expires_in",
+          "session_tag"
         ],
         "properties": {
           "expires_in": {
@@ -11264,6 +11296,10 @@
           },
           "identity": {
             "$ref": "#/components/schemas/AccountIdentity"
+          },
+          "session_tag": {
+            "type": "string",
+            "description": "Opaque label for this Account Session. It grants no access."
           }
         }
       },

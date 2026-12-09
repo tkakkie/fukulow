@@ -12,7 +12,7 @@ use super::{
 };
 
 #[utoipa::path(get, path = "/api/v1/me", security(("cookie" = []), ("bearer" = [])),
-    responses((status = 200, description = "Current Account and active Organizations", body = AccountIdentity),
+    responses((status = 200, description = "Current Account and active Organizations", body = AccountIdentity, headers(("X-Fukulow-Session-Tag" = String))),
     (status = 401, description = "Missing, invalid, expired, or revoked Account Session credential", body = ErrorBody),
     (status = 500, description = "Database failure while resolving the session identity", body = ErrorBody)))]
 pub async fn me(State(state): State<AppState>, auth: AccountAuth) -> Result<Response, ApiError> {
@@ -25,7 +25,7 @@ pub async fn me(State(state): State<AppState>, auth: AccountAuth) -> Result<Resp
 }
 
 #[utoipa::path(get, path = "/api/v1/orgs/{org}/me", params(("org" = Uuid, Path, description = "Organization id")), security(("cookie" = []), ("bearer" = [])),
- responses((status=200, description="Active Member in this Organization",body=Identity),
+ responses((status=200, description="Active Member in this Organization",body=Identity, headers(("X-Fukulow-Session-Tag" = String))),
  (status=400,description="Malformed Organization id",body=ErrorBody),
  (status=401,description="Account Session ended",body=ErrorBody),
  (status=404,description="Non-Member, unknown Organization or deactivated Member: organization_unavailable",body=ErrorBody),

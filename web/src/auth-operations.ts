@@ -59,7 +59,7 @@ export function createAuthOperations(deps: Dependencies, account: AccountLifecyc
       const result = await deps.signIn(email, password)
       if (!current()) return { value: false }
       if (!result.ok) { set({ error: errorMessage(result, 'signin') }); return { value: false } }
-      return { value: true, read: account.show({ screen: 'app', identity: result.data.identity }) }
+      return { value: true, read: account.show({ screen: 'app', identity: result.data.identity, sessionTag: result.data.session_tag }) }
     }),
     signOut: ({ reportError = true } = {}) => run(false, async current => {
       account.signingOut?.()

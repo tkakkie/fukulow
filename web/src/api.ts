@@ -19,7 +19,11 @@ export type SignInRequest = components['schemas']['SignInRequest']
 
 /** Result of an API call. `network` covers fetch failures and 5xx, including admission 503
  * (retryable with the same client_message_id, never a definite send refusal or "signed out"). */
-export type Result<T> = { ok: true; data: T } | { ok: false; kind: 'http'; status: number; error?: string; retryAfterMs?: number } | { ok: false; kind: 'network'; error?: string; retryAfterMs?: number }
+export type Result<T> = (
+  { ok: true; data: T } |
+  { ok: false; kind: 'http'; status: number; error?: string; retryAfterMs?: number } |
+  { ok: false; kind: 'network'; error?: string; retryAfterMs?: number }
+) & { sessionTag?: string }
 
 export function normalizedFailure(result: Extract<Result<unknown>, { ok: false }>) {
   return result.kind === 'http'
@@ -109,28 +113,30 @@ async function call<T>(
     // Cookie auth only: the HttpOnly session cookie is sent by the browser; no token is stored.
     const res = await fetchFn(path, { credentials: 'same-origin', ...init })
     onHeaders?.()
+    const sessionTag = res.headers.get('X-Fukulow-Session-Tag')
+    const metadata = sessionTag === null ? {} : { sessionTag }
     if (res.status >= 500) {
       const header = res.headers.get('Retry-After')
       if (header !== null) {
         cancelResponseBody(res)
         const delay = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now()
-        return { ok: false, kind: 'network', ...(Number.isFinite(delay) ? { retryAfterMs: Math.max(0, delay) } : {}) }
+        return { ok: false, kind: 'network', ...metadata, ...(Number.isFinite(delay) ? { retryAfterMs: Math.max(0, delay) } : {}) }
       }
       const error = await readServerErrorCode(res, init.signal)
-      return { ok: false, kind: 'network', ...(error === undefined ? {} : { error }) }
+      return { ok: false, kind: 'network', ...metadata, ...(error === undefined ? {} : { error }) }
     }
     if (!res.ok) {
       let error: string | undefined
       try { error = ((await res.json()) as components['schemas']['ErrorBody']).error } catch { /* Status remains authoritative for malformed errors. */ }
       const header = res.headers.get('Retry-After')
       const delay = header !== null && /^\d+$/.test(header) ? Number(header) * 1000 : NaN
-      return { ok: false, kind: 'http', status: res.status, ...(error === undefined ? {} : { error }),
+      return { ok: false, kind: 'http', status: res.status, ...metadata, ...(error === undefined ? {} : { error }),
         ...(res.status === 429 ? { retryAfterMs: Number.isSafeInteger(delay) && delay >= 1000 ? delay : 1000 } : {}) }
     }
     if (successStatus !== undefined && res.status !== successStatus) return { ok: false, kind: 'network' }
     const data = (parse ? await res.json() : undefined) as T
     rememberIdentityResponse(data)
-    return { ok: true, data }
+    return { ok: true, data, ...metadata }
   } catch {
     return { ok: false, kind: 'network' }
   }

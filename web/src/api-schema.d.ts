@@ -1459,6 +1459,8 @@ export interface components {
             /** Format: int32 */
             expires_in: number;
             identity: components["schemas"]["AccountIdentity"];
+            /** @description Opaque label for this Account Session. It grants no access. */
+            session_tag: string;
             /** @description Opaque bearer credential. Store securely; returned only on native sign-in. */
             token: string;
         };
@@ -1714,6 +1716,8 @@ export interface components {
             /** Format: int32 */
             expires_in: number;
             identity: components["schemas"]["AccountIdentity"];
+            /** @description Opaque label for this Account Session. It grants no access. */
+            session_tag: string;
         };
         SetupRequest: {
             email: string;
@@ -2095,6 +2099,7 @@ export interface operations {
             /** @description Current Account and active Organizations */
             200: {
                 headers: {
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -2347,9 +2352,10 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Signed in for a native client; returns identity, bearer token and expiry without setting cookies */
+            /** @description Signed in for a native client and issued a bearer token without setting cookies */
             200: {
                 headers: {
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -5598,6 +5604,7 @@ export interface operations {
             /** @description Active Member in this Organization */
             200: {
                 headers: {
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -7245,11 +7252,12 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Signed in for the web; returns only identity and expiry and sets the session cookie */
+            /** @description Signed in for the web and set the session cookie */
             200: {
                 headers: {
                     /** @description __Host-fukulow_session; Secure; HttpOnly; SameSite=Strict; Path=/; no Domain. Local HTTP uses fukulow_session. Legacy cookie expired on HTTPS */
                     "Set-Cookie"?: string;
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {

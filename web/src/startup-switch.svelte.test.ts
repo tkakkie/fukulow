@@ -121,7 +121,7 @@ function stack({
   const pendingLists = new Map<string, (result: Result<StartupFixture>) => void>()
   const auth = createAuth({
     restore: vi.fn(async () => ({ screen: 'app' as const, identity: accountIdentity('owner') })),
-    signIn: vi.fn(async (email: string) => ok({ identity: accountIdentity(email.split('@')[0]), expires_in: 60 })),
+    signIn: vi.fn(async (email: string) => ok({ identity: accountIdentity(email.split('@')[0]), expires_in: 60, session_tag: 'signed-in' })),
     setupAndSignIn: vi.fn(),
     signOut: vi.fn(async () => true),
     getOrganization: vi.fn(async (id: string) => ok(orgIdentity(id))),

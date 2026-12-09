@@ -8,6 +8,7 @@ afterEach(() => vi.unstubAllGlobals())
 it('keeps desktop notifications off by default on reload and in a new tab even with browser permission', async () => {
   const browser = browserNotifications()
   const account = createDesktopNotifications()
+  account.startSession('page-session')
   expect(account.get()).toBe('off')
   expect(browser.api.requestPermission).not.toHaveBeenCalled()
   await account.setEnabled(true)
@@ -24,6 +25,7 @@ it('makes desktop notifications unavailable with denied permission or no API', a
     return 'denied'
   })
   const denied = createDesktopNotifications()
+  denied.startSession('page-session')
   await denied.setEnabled(true)
   expect(denied.get()).toBe('unavailable')
   await denied.setEnabled(true)
@@ -39,6 +41,7 @@ it('ignores a permission result that resolves after the Account Session ends', a
   const permission = deferred<NotificationPermission>()
   browser.api.requestPermission.mockReturnValueOnce(permission.promise)
   const account = createDesktopNotifications()
+  account.startSession('page-session')
   const enabling = account.setEnabled(true)
   expect(account.get()).toBe('requesting')
   account.reset()
@@ -46,4 +49,15 @@ it('ignores a permission result that resolves after the Account Session ends', a
   permission.resolve('granted')
   await enabling
   expect(account.get()).toBe('off')
+})
+
+it('ignores a late tag mismatch from a retired Account Session', async () => {
+  browserNotifications()
+  const account = createDesktopNotifications()
+  account.startSession('first')
+  const acceptsFirst = account.captureSession()
+  account.startSession('second')
+  await account.setEnabled(true)
+  expect(acceptsFirst({ ok: true, data: {}, sessionTag: 'another-session' })).toBe(false)
+  expect(account.get()).toBe('on')
 })

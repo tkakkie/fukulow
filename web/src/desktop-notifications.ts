@@ -1,3 +1,5 @@
+import type { Result } from './api'
+
 export type NotificationIds = {
   sessionId: string
   organizationId: string
@@ -12,6 +14,7 @@ const titles = {
 
 /** Browser effects owned by the page's Account Session. */
 export function createDesktopNotifications() {
+  let accountSession: { tag: string } | undefined
   let sessionId: string | undefined
   let epoch = 0
   let requesting = false
@@ -41,7 +44,7 @@ export function createDesktopNotifications() {
     async setEnabled(enabled: boolean) {
       if (!enabled) { reset(); return }
       const api = browser()
-      if (!api || get() !== 'off') return
+      if (!accountSession || !api || get() !== 'off') return
       const mine = ++epoch
       requesting = true
       publish()
@@ -54,6 +57,22 @@ export function createDesktopNotifications() {
       }
     },
     reset,
+    startSession(tag: string | undefined) {
+      accountSession = tag ? { tag } : undefined
+      reset()
+    },
+    captureSession() {
+      const issued = accountSession
+      return (result: Result<unknown>) => {
+        if (!issued || issued !== accountSession) return false
+        if ((result.ok || result.sessionTag !== undefined) && result.sessionTag !== issued.tag) {
+          accountSession = undefined
+          reset()
+          return false
+        }
+        return true
+      }
+    },
     bindPage() {
       window.addEventListener('pagehide', reset)
       return () => { window.removeEventListener('pagehide', reset); reset() }

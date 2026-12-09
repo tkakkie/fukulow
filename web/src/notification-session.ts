@@ -24,6 +24,7 @@ export function connectNotifications(options: SessionNotifications & {
   random?: () => number
 }) {
   const { account, sync, unread, timeline } = options
+  const acceptsSession = account.captureSession()
   const access = sync.channelAccess
   const snapshots = new WeakMap<object, number>()
   const allowed = (channel: string) => sync.get().running && sync.get().organization === 'available' &&
@@ -34,7 +35,7 @@ export function connectNotifications(options: SessionNotifications & {
     const result = await request().catch(() => ({ ok: false, kind: 'network' } as const))
     // C6 applies even if the originating Organization, read or permission epoch was retired.
     if (api.isSessionEnded(result)) { options.reportAccess(result); return result }
-    if (!current()) return { ok: false, kind: 'network' }
+    if (!acceptsSession(result) || !current()) return { ok: false, kind: 'network' }
     options.reportAccess(result)
     if (!current()) return { ok: false, kind: 'network' }
     const observation = sync.observeHistoryResult(api.historyObservation(result), issue, 'current')
@@ -96,7 +97,7 @@ export function connectNotifications(options: SessionNotifications & {
       const pending = request()
       if (stamp === undefined) return pending
       return pending.then(result => {
-        if (result.ok) {
+        if (acceptsSession(result) && result.ok) {
           snapshots.set(result.data, stamp)
           for (const row of rows(result.data)) snapshots.set(row, stamp)
         }

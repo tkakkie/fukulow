@@ -96,8 +96,11 @@ fn sign_in_contracts_separate_web_identity_from_native_bearer() {
             .as_object()
             .unwrap()
             .len(),
-        2
+        3
     );
+    for schema in ["SessionResponse", "NativeSessionResponse"] {
+        assert!(has_required_property(&schemas[schema], "session_tag"));
+    }
     assert!(
         schemas["SessionResponse"]["properties"]
             .get("token")
@@ -112,7 +115,11 @@ fn sign_in_contracts_separate_web_identity_from_native_bearer() {
         native["200"]["content"]["application/json"]["schema"]["$ref"],
         "#/components/schemas/NativeSessionResponse"
     );
-    assert!(native["200"].get("headers").is_none());
+    assert!(native["200"]["headers"].get("Set-Cookie").is_none());
+    assert_eq!(
+        native["200"]["headers"]["X-Fukulow-Session-Tag"]["schema"]["type"],
+        "string"
+    );
     assert_eq!(
         native["429"]["headers"]["Retry-After"]["schema"]["minimum"],
         1

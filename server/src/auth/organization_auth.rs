@@ -93,6 +93,7 @@ impl Auth {
             }
         }?
         .ok_or_else(ApiError::unauthorized)?;
+        super::session_tag::record(parts, &token_hash);
         let unavailable = ApiError::organization_unavailable;
         let auth = Self {
             identity: Identity {

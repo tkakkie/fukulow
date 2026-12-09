@@ -252,7 +252,7 @@ it.each([200, 401])('aborts fallback transport and fences late %s after Account 
   const h = harness()
   try {
     const fallback = await startRace(h)
-    h.signIn.mockResolvedValueOnce(ok({ expires_in: 60, identity: { account: { id: 'new-account', email: 'new@example.com' },
+    h.signIn.mockResolvedValueOnce(ok({ expires_in: 60, session_tag: 'new-session', identity: { account: { id: 'new-account', email: 'new@example.com' },
       organizations: [{ ...nextOrganization, role: member.role }] } }))
     h.getOrganization.mockResolvedValueOnce(ok({ member, organization: nextOrganization }))
     h.readStartup.mockResolvedValueOnce(listOnly(['B']))
