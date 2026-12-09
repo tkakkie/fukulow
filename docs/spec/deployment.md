@@ -29,7 +29,7 @@ Host-side examples: [nginx](../../deploy/external-nginx.conf), [Traefik](../../d
 
 ### Shared Unread positions (#1330)
 
-Keep production off. For tests, the owner inserts the Organization UUID into `public.unread_snapshot_enabled`. Delete it to stop creation. Keep snapshot-aware readers. GC continues reclaiming unreferenced snapshots after disabling creation.
+Keep production off. For tests, the owner inserts the Organization UUID into `public.unread_snapshot_enabled`. Deleting that row stops snapshot creation. GC still reclaims the Organization's unreferenced snapshots. Keep snapshot-aware readers.
 
 To convert forward, set local `fukulow.organization_id` in each owner READ COMMITTED transaction. Call `public.unread_snapshot_convert(org, channel, member)` until each pointer clears. Require an empty `message_counts_check(org)`. Older binaries need a pre-upgrade restore.
 

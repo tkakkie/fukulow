@@ -1,4 +1,5 @@
--- Discovery crosses Organizations only to return an opted-in Organization id.
+-- 202612090004 replaces this initial switch lookup with a snapshot header
+-- lookup so GC also reaches Organizations whose switch row was deleted.
 CREATE FUNCTION unread_snapshot_gc_organization(after_org uuid) RETURNS uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT e.organization_id FROM public.unread_snapshot_enabled e

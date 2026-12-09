@@ -159,26 +159,10 @@ BEGIN
         JOIN public.topics t ON (t.organization_id, t.channel_id, t.id) = (o, c, k.scope_id)
         JOIN admitted a ON a.id = k.member_id
         WHERE (k.organization_id, k.channel_id) = (o, c) AND k.member_id <> nil AND k.appended > 0
-    ), corrections AS MATERIALIZED (
-        SELECT x.scope_id AS topic_id, x.sender AS member_id, x.delta
-        FROM public.message_count_corrections x
-        JOIN public.topics t ON (t.organization_id, t.channel_id, t.id) = (o, c, x.scope_id)
-        JOIN admitted a ON a.id = x.sender
-        WHERE (x.organization_id, x.channel_id) = (o, c) AND x.seq <= frontier
     ), density AS (
-        -- Routing counts live authorship. Stored ordinals count creations, so
-        -- reads and forward conversion agree with Eager after further mutations.
-        SELECT CASE WHEN EXISTS (SELECT FROM corrections) THEN (
-            SELECT count(*) FROM (
-                SELECT topic_id, member_id FROM (
-                    SELECT topic_id, member_id, appended AS delta FROM appended
-                    UNION ALL
-                    SELECT topic_id, member_id, delta FROM corrections
-                ) changes
-                GROUP BY topic_id, member_id HAVING sum(delta) > 0
-                LIMIT density_cap + 1
-            ) live_authors
-        ) ELSE (SELECT count(*) FROM (SELECT FROM appended LIMIT density_cap + 1) authors) END AS pairs
+        -- Count the pairs the own insert would store. Own ordinals count
+        -- creations, matching Eager.
+        SELECT count(*) AS pairs FROM (SELECT FROM appended LIMIT density_cap + 1) own_pairs
     ), header AS (
         INSERT INTO public.unread_snapshots (organization_id, channel_id, frontier, snapshot_id)
         SELECT o, c, frontier, batch FROM density WHERE pairs <= density_cap

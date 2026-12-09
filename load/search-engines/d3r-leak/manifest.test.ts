@@ -253,8 +253,27 @@ function pinnedV55(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('leak v56 pins the reviewed d3r manifest source with v55 schema and conditions', () => {
+function pinnedV56(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v56.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '24bd12db6a59ccee1aad57e98cb4860ae767182d206c9a3544723267b336f94e');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('leak v57 pins the d3r v52 manifest source with v56 schema and conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV56();
+  assert.deepEqual([previousVersion, version], [56, 57]);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts']);
+});
+
+test('leak v56 pins the reviewed d3r manifest source with v55 schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV56();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV55();
   assert.deepEqual([previousVersion, version], [55, 56]);
   assert.deepEqual(conditions, previousConditions);

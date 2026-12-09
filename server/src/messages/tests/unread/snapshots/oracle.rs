@@ -55,17 +55,17 @@ async fn eager_bytes<'e>(tx: impl sqlx::PgExecutor<'e>, org: Uuid) -> Vec<Vec<u8
 }
 
 #[fukulow_test::test]
-async fn snapshot_routes_at_member_and_returning_author_thresholds(pool: PgPool) {
-    for (admitted, returning, expect_shared) in [(99, 0, false), (100, 5, true), (100, 6, false)] {
+async fn snapshot_routes_at_member_and_stored_own_density_thresholds(pool: PgPool) {
+    for (admitted, own_pairs, expect_shared) in [(99, 0, false), (100, 5, true), (100, 6, false)] {
         let f = Shared::private(&pool, admitted).await;
         f.post(Some("Topic")).await;
-        for author in &f.cohort[..returning] {
+        for author in &f.cohort[..own_pairs] {
             historical_post(&pool, f.org, *author, f.channel, Some("Topic")).await;
         }
         switch(&pool, f.org, true).await;
         f.set_visibility(true).await;
         assert_eq!(f.pointer(&pool, f.viewer).await.is_some(), expect_shared);
-        for author in &f.cohort[..returning] {
+        for author in &f.cohort[..own_pairs] {
             assert_eq!(
                 f.pointer(&pool, *author).await.map(|p| p.2),
                 expect_shared.then_some(true)
@@ -267,26 +267,49 @@ async fn private_with_delete(pool: &PgPool) -> Shared {
 }
 
 #[fukulow_test::test]
-async fn snapshot_density_counts_live_authors_at_the_cutoff(pool: PgPool) {
+async fn snapshot_density_falls_back_to_eager_after_pre_admission_delete(pool: PgPool) {
     let f = private_with_delete(&pool).await;
     roles::grant(&pool, f.org, f.channel, f.viewer).await;
     let deleted = f.reader_post(Some("Topic")).await;
-    let moving = f.reader_post(None).await;
     for author in &f.cohort[..5] {
         historical_post(&pool, f.org, *author, f.channel, Some("Topic")).await;
     }
     delete(&f, &deleted).await;
     roles::revoke(&pool, f.org, f.channel, f.viewer).await;
+
+    // One Topic and 100 newly eligible Members give 5% live and 6% stored density.
+    let topic_id = deleted["topic_id"]
+        .as_str()
+        .unwrap()
+        .parse::<Uuid>()
+        .unwrap();
+    let (live_pairs, stored_pairs): (i64, i64) = sqlx::query_as(
+        "SELECT
+            (SELECT count(DISTINCT sender) FROM messages
+             WHERE (organization_id,channel_id,topic_id)=($1,$2,$3) AND NOT deleted),
+            (SELECT count(*) FROM message_append_counts
+             WHERE (organization_id,channel_id,scope_id)=($1,$2,$3)
+               AND member_id <> $4 AND appended > 0)",
+    )
+    .bind(f.org)
+    .bind(f.channel)
+    .bind(topic_id)
+    .bind(Uuid::nil())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((live_pairs, stored_pairs), (5, 6));
+
+    let mut eager = scoped(&f.runtime, f.org).await;
+    visibility(&mut eager, f.org, f.channel, true).await;
+    let expected = eager_bytes(&mut *eager, f.org).await;
+    eager.rollback().await.unwrap();
+
     switch(&pool, f.org, true).await;
-
-    let mut at_cap = scoped(&f.runtime, f.org).await;
-    visibility(&mut at_cap, f.org, f.channel, true).await;
-    assert!(physical(&mut *at_cap, f.org).await[2].is_array());
-    at_cap.rollback().await.unwrap();
-
-    move_to(&f, &moving, "Topic").await;
     f.set_visibility(true).await;
-    assert!(f.pointer(&pool, f.viewer).await.is_none());
+    let rows = physical(&pool, f.org).await;
+    assert!(rows.as_array().unwrap()[2..].iter().all(Value::is_null));
+    assert_eq!(eager_bytes(&pool, f.org).await, expected);
     f.counts_check(&pool).await;
 }
 
