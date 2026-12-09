@@ -52,6 +52,15 @@ test('only complete, validated batches supply counts to the exact-equality gate'
   assert.deepEqual(overrun.batches[1].counts, [steps(1)]);
   assert.equal(overrun.counts, null);
 
+  const emptyFailure = await collectProtocolBatches(2, visit, async batch => {
+    batch.requests = 1;
+    batch.counts = [steps(batch.firstRequest)];
+    if (batch.firstRequest === 1) throw new Error('');
+  });
+  assert.equal(emptyFailure.requests, 2);
+  assert.equal(emptyFailure.batches[1].reason, 'Protocol evidence capture failed');
+  assert.equal(emptyFailure.counts, null);
+
   const missing = await collectProtocolBatches(2, visit, async batch => {
     batch.requests = 1;
     if (batch.firstRequest === 0) batch.counts = [steps(0)];

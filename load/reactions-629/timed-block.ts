@@ -89,9 +89,9 @@ export async function timedBlock(input: ReplayArm, unit: ReplayUnit, cohort: num
         ({ samples, requests, placementMismatch } = await collectRefillEvidence(refill, async () => {
           await warm();
           return refill.benchmark(count, async () => {
-            save('explain', refill.explain());
+            save('explain', await refill.explain(signal));
             await qualify();
-          }, begin, end);
+          }, begin, end, signal);
         }, count, record));
       } else {
         if (half !== 2) await warm();

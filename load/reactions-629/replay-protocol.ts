@@ -27,7 +27,7 @@ type ProtocolBatch = {
 };
 
 function captureFailure(error: unknown) {
-  return error instanceof Error && !('stderr' in error) ? error.message : 'Protocol evidence capture failed';
+  return (error instanceof Error && !('stderr' in error) && error.message) || 'Protocol evidence capture failed';
 }
 
 export async function collectProtocolBatches(expected: number,

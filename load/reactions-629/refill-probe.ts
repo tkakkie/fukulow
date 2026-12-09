@@ -28,13 +28,11 @@ export function refillProbe(stack: Stack & HostStack, arm: Arm, fixture: ReplayF
   const prepare = [`PREPARE refill (uuid,uuid,bigint,bigint,bigint) AS ${replay};`,
     `PREPARE recipients (uuid,uuid,uuid[],bigint[]) AS ${access};`].map(line => line.replace(/\s+/g, ' '));
   const connection = ['-h', refillSocket, '-d', 'fukulow', '-U', roles.refill];
-  function read(explain = '') {
-    return command('docker', ['exec', '-i', stack.db, 'psql', '-XqAtw', '-F', separator,
-      '-v', 'ON_ERROR_STOP=1', ...connection],
-      [...prepare, explain + queries[0], '\\echo @recipients', explain + queries[1]].join('\n'));
-  }
+  const readArgs = ['exec', '-i', stack.db, 'psql', '-XqAtw', '-F', separator, '-v', 'ON_ERROR_STOP=1', ...connection];
+  const readScript = (explain = '') =>
+    [...prepare, explain + queries[0], '\\echo @recipients', explain + queries[1]].join('\n');
   function probe(): PageRead & { channel: string; sha256: string } {
-    const output = read();
+    const output = command('docker', readArgs, readScript());
     const [rows, authorization] = output.split('\n@recipients\n');
     const positions = rows.split('\n').filter(Boolean).map(row => {
       const fields = row.split(separator);
@@ -53,28 +51,33 @@ export function refillProbe(stack: Stack & HostStack, arm: Arm, fixture: ReplayF
   }
   return {
     probe,
-    explain: () => read('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) '),
-    async benchmark(count: number, qualify: () => Promise<void>, before: () => void, after: () => void) {
+    explain: (signal?: AbortSignal) =>
+      boundedExec('docker', readArgs, commandBudget(signal), readScript('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ')),
+    async benchmark(count: number, qualify: () => Promise<void>, before: () => void, after: () => void, signal?: AbortSignal) {
+      signal?.throwIfAborted();
       const path = '/tmp/replay-' + randomUUID();
       const script = refillScript(prepare, queries);
       const client = stack.refillClient ?? stack.db;
       const benchmark = stack.refillClient ? ['sh', '-c', pgbenchPlacementCommand, 'refill'] : ['pgbench'];
-      const clientCommand = (args: string[], input?: string) => stack.refillClient
-        ? boundedExec('docker', args, commandBudget(), input)
-        : command('docker', args, input);
-      const written = clientCommand(['exec', '-i', client, 'sh', '-c', 'cat > "$1"', 'refill', path], script);
-      if (typeof written !== 'string') await written;
+      let failed = false;
       try {
-        const process = await runWarmedRefill(['exec', '-i', client, ...benchmark, ...connection, '-n', '-M', 'simple', '-c', '1',
+        await boundedExec('docker', ['exec', '-i', client, 'sh', '-c', 'cat > "$1"', 'refill', path], commandBudget(signal), script);
+        const process = await runWarmedRefill(client, path, [...benchmark, ...connection, '-n', '-M', 'simple', '-c', '1',
           '-j', '1', '-t', String(count + 1), '-l', '--failures-detailed', '--verbose-errors', '--max-tries=1',
-          '--log-prefix=' + path, '-D', 'replay_iteration=0', '-f', path], qualify, before, after);
-        const readLog = clientCommand(['exec', client, 'sh', '-c',
-          'for log in "$1".*; do if [ -f "$log" ]; then cat "$log" || exit; fi; done', 'refill', path]);
-        const log = typeof readLog === 'string' ? readLog : await readLog;
+          '--log-prefix=' + path, '-D', 'replay_iteration=0', '-f', path], qualify, before, after, { signal });
+        failed = process.exitCode !== 0;
+        const log = await boundedExec('docker', ['exec', client, 'sh', '-c',
+          'for log in "$1".*; do if [ -f "$log" ]; then cat "$log" || exit; fi; done', 'refill', path], commandBudget(signal));
         return { ...process, log, ...(stack.refillClient && { placement: pgbenchPlacement(process.stderr) }) };
+      } catch (error) {
+        failed = true;
+        throw error;
       } finally {
-        const removed = clientCommand(['exec', client, 'sh', '-c', 'rm -f "$1" "$1".*', 'refill', path]);
-        if (typeof removed !== 'string') await removed;
+        try {
+          await boundedExec('docker', ['exec', client, 'sh', '-c', 'rm -f "$1" "$1".* "$1-pid"', 'refill', path], commandBudget());
+        } catch (error) {
+          if (!failed) throw error;
+        }
       }
     },
   };
