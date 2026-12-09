@@ -1,4 +1,5 @@
-import { readFileSync, unlinkSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { linkSync, readFileSync, renameSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { parseHostBusy } from '../../load/launcher/host-busy.ts'
@@ -45,12 +46,13 @@ export function startupCleanupEvidence(owner: string, docker: StartupDocker) {
     empty: scopePids.length === 0 && Object.values(resources).every(ids => ids.length === 0) }
 }
 
-function processIdentity(pid: number) {
-  const raw = read(`/proc/${pid}/stat`)
+function processIdentity(pid: number, readProc = read) {
+  const raw = readProc(`/proc/${pid}/stat`)
   const identity = parseProcessStat(raw)
-  const group = Number(raw.slice(raw.lastIndexOf(') ') + 2).split(/\s+/)[2])
+  const [state, , pgid] = raw.slice(raw.lastIndexOf(') ') + 2).split(/\s+/)
+  const group = Number(pgid)
   if (identity.pid !== pid || !Number.isSafeInteger(group) || group < 2) throw new Error('Invalid process group identity')
-  return { ...identity, group }
+  return { ...identity, group, state }
 }
 
 export function startupSignalTargets(launcher: number, status: Teardown, matrixPid: number, workerPid: number) {
@@ -78,6 +80,20 @@ export function signalStartupSupervisor(supervisor: ReturnType<typeof processIde
       !process.kill(supervisor.pid, 'SIGKILL')) {
     throw new Error('Could not signal the owned startup supervisor')
   }
+}
+
+export function startupKillSurvivors(owner: string, matrix: ReturnType<typeof processIdentity>, readProc = read) {
+  const scopePids = startupScopePids(owner, readProc)
+  let matrixPid: number | null = null
+  try {
+    const current = processIdentity(matrix.pid, readProc)
+    if (current.start === matrix.start && current.group === matrix.group && current.state !== 'Z' && current.state !== 'X') {
+      matrixPid = current.pid
+    }
+  } catch (error) {
+    if (!gone(error)) throw error
+  }
+  return { scopePids, matrixPid }
 }
 
 function groupExists(group: number) {
@@ -110,11 +126,23 @@ export async function recoverStartupSmokeClaim(options: {
   return { ...cleanup, survivingGroups, problems, confirmed: cleanup.empty && !survivingGroups.length && !problems.length }
 }
 
-export function releaseStartupSmokeClaim(busy: string, claim: string, owner: string, confirmed: boolean) {
+export function releaseStartupSmokeClaim(busy: string, claim: string, owner: string, confirmed: boolean,
+  move: (from: string, to: string) => void = renameSync) {
   if (!confirmed || parseHostBusy(claim)?.session !== owner || read(busy) !== claim) {
     throw new Error('Disposable startup cleanup unconfirmed or claim changed; HOST-BUSY kept')
   }
-  unlinkSync(busy)
+  const tombstone = `${busy}.release-${randomUUID()}`
+  move(busy, tombstone)
+  try {
+    if (read(tombstone) !== claim) throw new Error('Disposable startup claim changed during release. HOST-BUSY kept')
+  } catch (error) {
+    // Restore without overwriting a claim acquired after the move.
+    try { linkSync(tombstone, busy) }
+    catch (cause) { throw new Error(`Could not restore HOST-BUSY. Claim retained at ${tombstone}`, { cause }) }
+    unlinkSync(tombstone)
+    throw error
+  }
+  unlinkSync(tombstone)
 }
 
 export function startupLauncherTeardown(chain: string, job: string, status: Teardown, confirmed: boolean, busy: string) {

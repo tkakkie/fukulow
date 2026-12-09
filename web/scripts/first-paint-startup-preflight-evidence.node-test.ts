@@ -23,24 +23,35 @@ function fixture(t: TestContext) {
   return { out, capture, json: (path: string, value: unknown) => writeFileSync(path, JSON.stringify(value)) }
 }
 
-test('checks exact matrix scope and the complete ordered affinity receipts on unscored capture', t => {
+test('checks the separate worker placement and ordered affinity receipts in the owned matrix scope', t => {
   const { out, capture, json } = fixture(t)
   const saveScope = (group: string) => recordStartupScope(out, owner, path => path.endsWith('/cgroup') ? `0::${group}\n`
     : path.endsWith('/status') ? `Cpus_allowed_list: ${cpus}\n` : cpus + '\n')
   assert.throws(() => saveScope('/not-the-owned-scope'), /scope or effective CPUs/)
   const matrix = saveScope(scope)
-  json(startupSmokeCapturePath(out), { sampling: false, worker: 43, documentStatus: 200, reachedTimeline: true })
+  const worker = matrix.pid + 1
+  const client = { pid: worker, cgroup: scope, cpuset: sets796.client, affinity: sets796.client }
+  const placement = join(capture, 'client-placement.json')
+  json(placement, client)
+  json(startupSmokeCapturePath(out), { sampling: false, worker, documentStatus: 200, reachedTimeline: true })
   const server = { role: 'server', parent: measurementSlice, cgroup: `/${measurementSlice}/docker-fixture.scope`,
     expected: sets796.server, configured: sets796.server, effective: sets796.server, process: sets796.server }
   writeFileSync(join(capture, 'server-placement.jsonl'), STARTUP_SERVICES.map(service => JSON.stringify({ ...server, service })).join('\n'))
   const receipts = ['after-launch', 'page-setup', 'after-capture', 'before-close'].map((boundary, i) => ({
-    boundary, run: i === 1 || i === 2 ? 1 : undefined, owner, scope, worker: 43, leader: 44,
+    boundary, run: i === 1 || i === 2 ? 1 : undefined, owner, scope, worker, leader: worker + 1,
     processCount: 3, threadCount: 7, effectiveCpus: cpus,
   }))
   const affinity = join(capture, affinityReceiptFile)
   const save = () => writeFileSync(affinity, receipts.map(row => JSON.stringify(row)).join('\n'))
   save()
-  assert.deepEqual(startupSmokeEvidence(out, owner, true).scope, matrix)
+  const evidence = startupSmokeEvidence(out, owner, true)
+  assert.deepEqual(evidence.scope, matrix)
+  assert.deepEqual(evidence.clientPlacement, client)
+  for (const wrong of [{ pid: matrix.pid }, { cgroup: '/foreign.scope' }, { cpuset: [0] }, { affinity: [0] }]) {
+    json(placement, { ...client, ...wrong })
+    assert.throws(() => startupSmokeEvidence(out, owner, true), /placement receipts/)
+  }
+  json(placement, client)
   receipts.pop()
   save()
   assert.throws(() => startupSmokeEvidence(out, owner, true), /boundary receipts/)

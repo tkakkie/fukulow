@@ -62,9 +62,8 @@ export async function runStartupPreflight(queuePath: string, user: string, prefl
       throw new Error('Expected a plain Node #1367 Ubuntu rehearsal command from this worktree')
     }
     const config = startupMatrixConfig(readFileSync(resolve(job.worktree, configArg), 'utf8'))
-    if (config.out !== job.out || resolve(job.out) !== job.out || config.hostGuard !== 'linux' ||
-        !Object.values(config.images).every(pin => /^sha256:[a-f0-9]{64}$/.test(pin.image))) {
-      throw new Error('Ubuntu preflight requires the supervised output path and four pinned image IDs')
+    if (config.out !== job.out || resolve(job.out) !== job.out || config.hostGuard !== 'linux') {
+      throw new Error('Ubuntu preflight requires the supervised absolute output path and Linux host guard')
     }
     const env = localStartupDocker(job.env)
     const docker = (args: string[], timeout?: number) => startupDocker(args, env, timeout)

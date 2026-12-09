@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
-import { STARTUP_PINS } from './first-paint-startup-plan.ts'
+import { STARTUP_ARMS, STARTUP_PINS } from './first-paint-startup-plan.ts'
 import { runStartupPreflight } from './first-paint-startup-preflight.ts'
 import { startupPreflightHost } from './first-paint-startup-preflight-host.ts'
 import { launchStartupPreflightJob } from './first-paint-startup-preflight-launch.ts'
@@ -29,7 +29,8 @@ function fixture() {
   const config = join(root, 'config.json')
   const queue = join(root, 'queue.json')
   mkdirSync(chainDir)
-  const images = Object.fromEntries(Object.entries(STARTUP_PINS).map(([arm, sha]) => [arm, { image: `sha256:${sha.padStart(64, '0')}`, sha }]))
+  const references = { B: 'baseline', A: 'combined', 'A′': 'candidate', 'A″': 'next' }
+  const images = Object.fromEntries(STARTUP_ARMS.map(arm => [arm, { image: references[arm], sha: STARTUP_PINS[arm] }]))
   writeFileSync(config, JSON.stringify({ out, seed: 2816065573, hostGuard: 'linux', images,
     tFaultModes: ['first-only', 'all-matching-T'] }))
   writeFileSync(queue, JSON.stringify({ name: 'diagnostic', chainDir, hostBusy: join(root, 'HOST-BUSY'),
@@ -61,7 +62,7 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true })
 })
 
-it('passes the same-attempt preflight before launching any scored work and verifies cleanup after it', async () => {
+it('accepts image references in the same-attempt preflight before launching the scored job', async () => {
   const { queue, receipt } = fixture()
   vi.mocked(runStartupPreflightSmokes).mockImplementation(async options => {
     expect(launchStartupPreflightJob).not.toHaveBeenCalled()

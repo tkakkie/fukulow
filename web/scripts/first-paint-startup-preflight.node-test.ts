@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -8,7 +8,7 @@ import type { Queue } from '../../load/launcher/queue.ts'
 import { startupCgroup } from '../../load/startup-1367-diag/startup-scope.ts'
 import { invalidateStartupOutput, runStartupPreflight } from './first-paint-startup-preflight.ts'
 import { smokeStartupQueue } from './first-paint-startup-preflight-launch.ts'
-import { releaseStartupSmokeClaim, startupOwnedResources, startupScopePids } from './first-paint-startup-preflight-teardown.ts'
+import { releaseStartupSmokeClaim, startupKillSurvivors, startupOwnedResources, startupScopePids } from './first-paint-startup-preflight-teardown.ts'
 import { startupSmokeWorker } from './first-paint-startup-smoke-mode.ts'
 
 const owner = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
@@ -74,7 +74,7 @@ test('a mismatched fault token cannot enable injection in a scored or Mac worker
   assert.throws(() => startupSmokeWorker(env, 'darwin'), /disposable/)
 })
 
-test('claim recovery keeps missing, unconfirmed or replaced evidence and only releases its exact claim', t => {
+test('claim recovery keeps unconfirmed or replaced evidence and only releases its exact claim', t => {
   const busy = join(directory(t), 'HOST-BUSY')
   const claim = formatHostBusy('smoke', ['matrix'], new Date(0), owner)
   writeFileSync(busy, claim)
@@ -87,6 +87,57 @@ test('claim recovery keeps missing, unconfirmed or replaced evidence and only re
   writeFileSync(busy, claim)
   releaseStartupSmokeClaim(busy, claim, owner, true)
   assert.equal(existsSync(busy), false)
+})
+
+test('claim recovery restores a replacement moved after the first ownership check', t => {
+  const busy = join(directory(t), 'HOST-BUSY')
+  const claim = formatHostBusy('smoke', ['matrix'], new Date(0), owner)
+  const replacement = formatHostBusy('smoke', ['matrix'], new Date(1), other)
+  writeFileSync(busy, claim)
+  let tombstone = ''
+  assert.throws(() => releaseStartupSmokeClaim(busy, claim, owner, true, (from, to) => {
+    tombstone = to
+    writeFileSync(`${busy}.new`, replacement)
+    renameSync(`${busy}.new`, busy)
+    renameSync(from, to)
+  }), /changed during release/)
+  assert.equal(readFileSync(busy, 'utf8'), replacement)
+  assert.equal(existsSync(tombstone), false)
+})
+
+test('claim recovery preserves both claims if HOST-BUSY is acquired during restoration', t => {
+  const busy = join(directory(t), 'HOST-BUSY')
+  const claim = formatHostBusy('smoke', ['matrix'], new Date(0), owner)
+  const replacement = formatHostBusy('smoke', ['matrix'], new Date(1), other)
+  const newer = formatHostBusy('another run', ['matrix'], new Date(2), other)
+  writeFileSync(busy, claim)
+  let tombstone = ''
+  assert.throws(() => releaseStartupSmokeClaim(busy, claim, owner, true, (from, to) => {
+    tombstone = to
+    writeFileSync(busy, replacement)
+    renameSync(from, to)
+    writeFileSync(busy, newer, { flag: 'wx' })
+  }), /Could not restore HOST-BUSY. Claim retained at/)
+  assert.equal(readFileSync(busy, 'utf8'), newer)
+  assert.equal(readFileSync(tombstone, 'utf8'), replacement)
+})
+
+test('SIGKILL evidence distinguishes scoped survivors from a re-used matrix PID or zombie', () => {
+  const matrix = { pid: 42, parent: 30, start: 5000, group: 42, ticks: 0, command: 'node', state: 'S' }
+  function evidence(scopePids: string, state: string, start: number) {
+    return startupKillSurvivors(owner, matrix, path => {
+      if (path.endsWith('/cgroup.procs')) return scopePids
+      assert.equal(path, '/proc/42/stat')
+      const fields = Array(19).fill(0)
+      fields[0] = 1
+      fields[1] = matrix.group
+      fields[18] = start
+      return `42 (node) ${state} ${fields.join(' ')}\n`
+    })
+  }
+  assert.deepEqual(evidence('', 'S', 5000), { scopePids: [], matrixPid: 42 })
+  assert.deepEqual(evidence('43\n', 'S', 5001), { scopePids: [43], matrixPid: null })
+  assert.deepEqual(evidence('', 'Z', 5000), { scopePids: [], matrixPid: null })
 })
 
 test('teardown evidence scopes every read and treats unreadable scope state as failure', () => {

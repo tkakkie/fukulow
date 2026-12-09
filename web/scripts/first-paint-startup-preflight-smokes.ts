@@ -1,7 +1,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { startupCleanupEvidence, startupLauncherTeardown, startupOwnedResources, startupJson,
-  readStartupTeardown, recoverStartupSmokeClaim, releaseStartupSmokeClaim, signalStartupSupervisor, startupSignalTargets, type StartupDocker,
+  readStartupTeardown, recoverStartupSmokeClaim, releaseStartupSmokeClaim, signalStartupSupervisor,
+  startupKillSurvivors, startupSignalTargets, type StartupDocker,
 } from './first-paint-startup-preflight-teardown.ts'
 import { checkStartupGuardSmoke, startupSmokeCapturePath, startupSmokeEvidence } from './first-paint-startup-preflight-evidence.ts'
 import { launchStartupPreflightJob, smokeStartupQueue } from './first-paint-startup-preflight-launch.ts'
@@ -54,8 +55,16 @@ async function runSmoke(options: Options, check: SmokeCase) {
     const launcher = startupLauncherTeardown(directory, job.name, status, check !== 'kill', queue.hostBusy)
     if (code !== (check === 'normal' ? 0 : 3)) throw new Error(`Unexpected ${check} smoke launcher exit ${code}`)
     record(check, { outcome: 'VERIFYING', launcher })
-    if (check === 'kill' && targets && claim) {
-      if (!/teardown is pending$/.test(status.reason)) throw new Error('SIGKILL did not preserve pending teardown')
+    if (check === 'kill') {
+      if (!targets || !claim || status.reason !== `matrix group ${targets.matrixProcess.group} started; teardown is pending`) {
+        throw new Error('SIGKILL did not preserve pending teardown')
+      }
+      const survivors = startupKillSurvivors(status.owner, targets.matrixProcess)
+      if (survivors.matrixPid === null && !survivors.scopePids.length) {
+        throw new Error('No live matrix or scoped processes after supervisor SIGKILL')
+      }
+      if (readFileSync(queue.hostBusy, 'utf8') !== claim) throw new Error('SIGKILL did not retain the exact smoke claim')
+      record(check, { survivors })
       const refusalLog = join(directory, 'refusal.log')
       const refusal = launchStartupPreflightJob(queuePath, refusalLog, job, env, deadline)
       const refused = (await refusal.done) !== 0 && /HOST-BUSY held; refusing the startup matrix/.test(readFileSync(refusalLog, 'utf8'))
@@ -64,6 +73,7 @@ async function runSmoke(options: Options, check: SmokeCase) {
       const recovery = await recoverStartupSmokeClaim({ busy: queue.hostBusy, claim,
         ownership: { owner: status.owner, directory: teardownDir }, targets, docker })
       record(check, { recovery })
+      deadline.throwIfAborted()
       releaseStartupSmokeClaim(queue.hostBusy, claim, status.owner, recovery.confirmed)
       record(check, { outcome: 'PASS', hostBusyAfterRecovery: 'released' })
       return

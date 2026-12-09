@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -6,7 +6,7 @@ import { runStartupPreflightSmokes } from './first-paint-startup-preflight-smoke
 import { launchStartupPreflightJob } from './first-paint-startup-preflight-launch.ts'
 import { checkStartupGuardSmoke, startupSmokeEvidence } from './first-paint-startup-preflight-evidence.ts'
 import { readStartupTeardown, recoverStartupSmokeClaim, releaseStartupSmokeClaim, signalStartupSupervisor,
-  startupCleanupEvidence, startupJson, startupLauncherTeardown, startupOwnedResources, startupSignalTargets,
+  startupCleanupEvidence, startupJson, startupKillSurvivors, startupLauncherTeardown, startupOwnedResources, startupSignalTargets,
 } from './first-paint-startup-preflight-teardown.ts'
 import { formatHostBusy } from '../../load/launcher/host-busy.ts'
 import type { Queue } from '../../load/launcher/queue.ts'
@@ -20,7 +20,7 @@ vi.mock('./first-paint-startup-preflight-evidence.ts', async original => ({
 vi.mock('./first-paint-startup-preflight-teardown.ts', () => ({
   readStartupTeardown: vi.fn(), recoverStartupSmokeClaim: vi.fn(), releaseStartupSmokeClaim: vi.fn(), signalStartupSupervisor: vi.fn(),
   startupCleanupEvidence: vi.fn(), startupJson: vi.fn(), startupLauncherTeardown: vi.fn(), startupOwnedResources: vi.fn(),
-  startupSignalTargets: vi.fn(),
+  startupKillSurvivors: vi.fn(), startupSignalTargets: vi.fn(),
 }))
 
 const owners = ['aaaaaaaa', 'bbbbbbbb', 'cccccccc', 'dddddddd'].map(prefix => `${prefix}-aaaa-aaaa-aaaa-aaaaaaaaaaaa`)
@@ -38,8 +38,8 @@ function fixture() {
   vi.mocked(launchStartupPreflightJob).mockImplementation((path, log) => {
     const stage = path.split('/').at(-2)
     events.push(log.endsWith('refusal.log') ? 'refusal' : stage!)
-    if (stage === 'term' || stage === 'kill') writeFileSync(hostBusy, claim(owners[stage === 'term' ? 2 : 3]))
     if (log.endsWith('refusal.log')) writeFileSync(log, 'HOST-BUSY held; refusing the startup matrix')
+    else if (stage === 'term' || stage === 'kill') writeFileSync(hostBusy, claim(owners[stage === 'term' ? 2 : 3]))
     return { pid: 100, done: Promise.resolve(stage === 'normal' ? 0 : 3),
       terminate: termo, waitFor: async () => { events.push('ready') } }
   })
@@ -59,9 +59,14 @@ function fixture() {
     capture: { sampling: false, worker: 102, documentStatus: 200, reachedTimeline: true },
     affinity: [], clientPlacement: {}, serverPlacement: [],
   }))
-  const supervisor = { pid: 104, parent: 100, start: 5000, group: 104, ticks: 0, command: 'node' }
-  vi.mocked(startupSignalTargets).mockReturnValue({ supervisor, matrixProcess: supervisor, groups: [104] })
+  const supervisor = { pid: 104, parent: 100, start: 5000, group: 104, ticks: 0, command: 'node', state: 'S' }
+  const matrixProcess = { ...supervisor, pid: 101, parent: 104, group: 101 }
+  vi.mocked(startupSignalTargets).mockReturnValue({ supervisor, matrixProcess, groups: [104, 101] })
   vi.mocked(signalStartupSupervisor).mockImplementation(() => { events.push('SIGKILL') })
+  vi.mocked(startupKillSurvivors).mockImplementation(() => {
+    events.push('verify survivors')
+    return { scopePids: [101, 102], matrixPid: 101 }
+  })
   vi.mocked(recoverStartupSmokeClaim).mockImplementation(async () => {
     events.push('verify cleanup')
     return { ...cleanup, survivingGroups: [], problems: [], confirmed: true }
@@ -80,13 +85,35 @@ it('runs the four disposable launches in order and probes refusal before confirm
   const { events, options } = fixture()
   await runStartupPreflightSmokes(options)
   expect(events).toEqual(['normal', 'guard', 'term', 'ready', 'SIGTERM', 'kill', 'ready',
-    'SIGKILL', 'refusal', 'verify cleanup', 'release'])
+    'SIGKILL', 'verify survivors', 'refusal', 'verify cleanup', 'release'])
   expect(checkStartupGuardSmoke).toHaveBeenCalledExactlyOnceWith(join(root, 'guard', 'out'), owners[1])
   expect(startupSmokeEvidence).toHaveBeenCalledWith(join(root, 'normal', 'out'), owners[0], true)
   expect(startupOwnedResources).toHaveBeenCalledTimes(2)
   expect(startupCleanupEvidence).toHaveBeenCalledTimes(3)
   expect(vi.mocked(startupLauncherTeardown).mock.calls.map(call => call[3])).toEqual([true, true, true, false])
+  expect(options.record).toHaveBeenCalledWith('kill', { survivors: { scopePids: [101, 102], matrixPid: 101 } })
   expect(releaseStartupSmokeClaim).toHaveBeenCalledExactlyOnceWith(options.queue.hostBusy, claim(owners[3]), owners[3], true)
+})
+
+it('fails closed when the killed supervisor leaves no live matrix or scope to test', async () => {
+  const { events, options } = fixture()
+  vi.mocked(startupKillSurvivors).mockReturnValue({ scopePids: [], matrixPid: null })
+  await expect(runStartupPreflightSmokes(options)).rejects.toThrow('No live matrix or scoped processes')
+  expect(events).not.toContain('refusal')
+  expect(recoverStartupSmokeClaim).not.toHaveBeenCalled()
+  expect(releaseStartupSmokeClaim).not.toHaveBeenCalled()
+  expect(readFileSync(options.queue.hostBusy, 'utf8')).toBe(claim(owners[3]))
+})
+
+it('fails closed when the post-SIGKILL claim contains different bytes for the same owner', async () => {
+  const { events, options } = fixture()
+  const replacement = formatHostBusy('diagnostic', ['matrix'], new Date(1), owners[3])
+  vi.mocked(signalStartupSupervisor).mockImplementation(() => writeFileSync(options.queue.hostBusy, replacement))
+  await expect(runStartupPreflightSmokes(options)).rejects.toThrow('SIGKILL did not retain the exact smoke claim')
+  expect(events).not.toContain('refusal')
+  expect(recoverStartupSmokeClaim).not.toHaveBeenCalled()
+  expect(releaseStartupSmokeClaim).not.toHaveBeenCalled()
+  expect(readFileSync(options.queue.hostBusy, 'utf8')).toBe(replacement)
 })
 
 it('stops on unexpected guard behavior before launching either signal smoke', async () => {

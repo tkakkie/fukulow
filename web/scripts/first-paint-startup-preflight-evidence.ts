@@ -21,18 +21,18 @@ export function startupSmokeEvidence(out: string, owner: string, complete: boole
   const expected = startupCgroup(owner)
   const cpus = cpuList(sets796.client)
   const capture = startupJson(startupSmokeCapturePath(out)) as CaptureEvidence
-  const checked = startupJson(join(out, 'client-placement.json'))
+  const checked = startupJson(join(out, 'capture', 'client-placement.json'))
   const server = jsonl(join(out, 'capture', 'server-placement.jsonl'))
+  if (capture.sampling !== false || !pid(capture.worker) || capture.documentStatus !== 200 || capture.reachedTimeline !== true) {
+    throw new Error('Missing successful unscored startup capture')
+  }
   if (scope.owner !== owner || !pid(scope.pid) || scope.scope !== expected || scope.cgroup !== `0::${expected}` ||
-      scope.effectiveCpus !== cpus || checked.pid !== scope.pid || checked.cgroup !== scope.scope ||
+      scope.effectiveCpus !== cpus || checked.pid !== capture.worker || checked.cgroup !== expected ||
       cpuList(checked.cpuset) !== cpus || cpuList(checked.affinity) !== cpus ||
       server.length !== STARTUP_SERVICES.length || !STARTUP_SERVICES.every(service => server.some(row =>
         row.service === service && row.role === 'server' && !row.problem && cpuList(row.expected) === cpuList(sets796.server) &&
         !placementProblem(row)))) {
     throw new Error('Missing or mismatched smoke scope/client/server placement receipts')
-  }
-  if (capture.sampling !== false || !pid(capture.worker) || capture.documentStatus !== 200 || capture.reachedTimeline !== true) {
-    throw new Error('Missing successful unscored startup capture')
   }
   const affinity = jsonl(join(out, 'capture', affinityReceiptFile))
   const boundaries = ['after-launch', 'page-setup', 'after-capture', ...(complete ? ['before-close'] : [])]

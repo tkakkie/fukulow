@@ -123,7 +123,9 @@ before manually clearing the marker. Use a new chain directory after recovery.
 
 For the approved #1367 Ubuntu diagnostic, use the reviewed single-job
 rehearsal queue with a fresh output, the shared `HOST-BUSY` path, and pinned
-image IDs. Start the checklist and rehearsal together:
+images in the matrix config format above. The matrix verifies the resolved
+image IDs and source revisions before capture. Start the checklist and
+rehearsal together:
 
 ```sh
 node web/scripts/first-paint-startup-preflight.ts --queue "$D/queue.json" --measurement-user tomoya
@@ -132,8 +134,9 @@ node web/scripts/first-paint-startup-preflight.ts --queue "$D/queue.json" --meas
 Each smoke uses its own scope and Compose stack. The checklist runs a normal
 unscored capture, injects an affinity reader mismatch before navigation,
 signals the launcher with SIGTERM, then kills a disposable supervisor with
-SIGKILL and probes the retained claim. Recovery verifies the scope, recorded
-process groups and labelled Docker resources before clearing that claim.
+SIGKILL. It verifies the claim is still held with live matrix or scope
+processes, then probes refusal. Recovery verifies the scope, recorded process
+groups and labelled Docker resources before clearing that claim.
 The checklist writes receipts and logs under `<chainDir>/startup-preflight`.
 A failure marks the attempt `INVALID` before sampling. The same command
 checks teardown again after the scored batch. Add `--preflight-only` for a
