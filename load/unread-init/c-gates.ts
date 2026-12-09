@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
-import { cReadCells } from './c-reads.ts';
-import { assertRoute, useSnapshot, type CPoint } from './c-fixture.ts';
+import { cReadCells, readCases, readStages } from './c-reads.ts';
+import { assertRoute, historicalPairs, useSnapshot, type CPoint } from './c-fixture.ts';
+import { gcVisits } from './c-gc.ts';
 import { lifecycleRoleKeys, type measureLifecycle } from './c-lifecycle.ts';
 import { percentile } from './model.ts';
 import { combined, fail, inconclusive, medianBounds, pass, readGate, splitSenderWaits, writeGate,
@@ -83,8 +84,11 @@ export function floors(point: CPoint) {
   };
 }
 
-export function compareOracles(a: Record<string, unknown>, b: Record<string, unknown>) {
-  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+export function compareOracles(p: CPoint, a: Record<string, unknown>, b: Record<string, unknown>) {
+  const sections = ['parents', 'topic-positions', ...readCases(p).map(cell => cell.name)];
+  const expected = readStages(p).flatMap(stage => sections.map(section => `${stage}/${section}`));
+  if (p.lifecycle) expected.push('lifecycle');
+  const keys = new Set([...expected, ...Object.keys(a), ...Object.keys(b)]);
   return [...keys].filter(key => !Object.hasOwn(a, key) || !Object.hasOwn(b, key) || !isDeepStrictEqual(a[key], b[key]));
 }
 
@@ -93,6 +97,11 @@ export function scorePoint(p: CPoint, index: number, pairs: CPair[], look: Look 
       pairs.some((pair, i) => pair.repeat !== i || !isDeepStrictEqual(pair.order, cOrder(index, i)))) {
     throw new Error('point trials do not match the frozen order or pair count');
   }
+  if (pairs.some(pair => !Array.isArray(pair.differences) ||
+      [...pair.differences].some(section => typeof section !== 'string' || !section.trim()))) {
+    throw new Error('missing or invalid oracle differences evidence');
+  }
+  const expectedProbes = Math.min(2, gcVisits(p.topics, historicalPairs(p)));
   for (const pair of pairs) for (const arm of ['eager', 'c'] as const) {
     const trial = pair[arm];
     for (const key of timedRoleKeys) requireRuntimeRole(trial.roles[key], `${arm} ${key}`);
@@ -107,7 +116,9 @@ export function scorePoint(p: CPoint, index: number, pairs: CPair[], look: Look 
       if (!isDeepStrictEqual(trial.lifecycle.state, expected)) throw new Error('invalid lifecycle switch');
       for (const key of lifecycleRoleKeys) requireRuntimeRole(trial.lifecycle.roles[key], `${arm} ${key}`);
       assertRoute(p, enabled, trial.lifecycle.route);
-      if (trial.lifecycle.route.expected !== expectedPath || trial.lifecycle.probes.length < 1) throw new Error('missing lifecycle route or probes');
+      if (trial.lifecycle.route.expected !== expectedPath || trial.lifecycle.probes.length !== expectedProbes) {
+        throw new Error('invalid lifecycle route or scheduled probe count');
+      }
     }
   }
   const alpha = look?.alpha ?? lookSchedule[0].alpha;

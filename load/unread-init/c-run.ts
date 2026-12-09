@@ -180,7 +180,7 @@ try {
       }
       const eager = trials.get('eager')!;
       const c = trials.get('c')!;
-      pairs.push({ repeat, order, eager: eager.metrics, c: c.metrics, differences: compareOracles(eager.oracle, c.oracle) });
+      pairs.push({ repeat, order, eager: eager.metrics, c: c.metrics, differences: compareOracles(point, eager.oracle, c.oracle) });
       save(`${id}-pairs.json`, pairs);
     }
     results.records[id] = { score: scorePoint(point, index, pairs, look, repetitions),

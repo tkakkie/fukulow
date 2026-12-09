@@ -114,3 +114,15 @@ test('plan validation rejects RLS-key omissions, scoped range rescans, off-page 
     .some(f => f.kind === 'temp-io'));
   assert.equal(cMatrix(true, true).every(p => p.topics === 10 && p.members === 100), true);
 });
+
+test('counts and projection plans reject snapshot header references even in unexecuted branches', () => {
+  const header = { 'Relation Name': 'unread_snapshots', 'Actual Loops': 0 };
+  for (const query of ['counts', 'projection'] as const) {
+    for (const type of ['Seq Scan', 'Index Only Scan', 'Bitmap Heap Scan']) {
+      const branch = node('Nested Loop', { Plans: [node(type, header)] });
+      assert.deepEqual(cPlanFlags(plan(branch), query, 100, 1, 51), [
+        { kind: 'broad-rescan', node: `${type} unread_snapshots`, detail: 'read plan references the snapshot header' },
+      ]);
+    }
+  }
+});

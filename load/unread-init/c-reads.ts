@@ -79,13 +79,13 @@ export function requirePlanCounters(point: CPoint, repetitions: number, counters
   }
 }
 
-async function args(session: Session, index: number) {
+async function args(session: Pick<Session, 'query'>, index: number) {
   return JSON.parse(await session.query(`${begin}${argsQuery.replaceAll(member, memberId(index))} COMMIT;`)) as {
     org: string; member: string; revision: number; channel: string; w: number; channels: string;
   };
 }
 
-export async function readTrial(db: Database, name: string, writer: Session, baselineReader: Session,
+export async function readTrial(db: Pick<Database, 'sql'>, name: string, writer: Pick<Session, 'query'>, baselineReader: Pick<Session, 'query'>,
     point: CPoint, sql: CReadSql, repetitions: number, topicFile: (stage: string) => string) {
   await writer.query(`${begin}${postGrant(point.topics, frontier(point), false, true)} COMMIT;`);
   db.sql('ANALYZE;', name);
@@ -124,13 +124,19 @@ export async function readTrial(db: Database, name: string, writer: Session, bas
       bindings[cell.name] = `${query}(${parameters.join(',')})`;
       const oracleChannels = query === 'counts' ? [a.channel] : channelIds;
       const rows = [];
+      // Old W precedes the post-grant main Messages. The access probe can add
+      // one row to the Topic fixtures, leaving one extra slot to detect truncation.
+      const oracleLimit = old ? point.topics + 2 : 2147483647;
+      const order = old ? 'q.last_seq' : 'to_jsonb(q)::text COLLATE "C"';
       for (const id of oracleChannels) {
-        const literals = queryArgs(id, old ? limit : 2147483647);
+        const literals = queryArgs(id, oracleLimit);
         const bound = sql[query].replace(/\$(\d+)/g, (_, n: string) => literals[Number(n) - 1]);
         const json = await writer.query(`${begin}
-SELECT coalesce(jsonb_agg(to_jsonb(q) ORDER BY to_jsonb(q)::text COLLATE "C"),'[]')
+SELECT coalesce(jsonb_agg(to_jsonb(q) ORDER BY ${order}),'[]')
 FROM (${bound}) q; COMMIT;`);
-        rows.push(JSON.parse(json));
+        const result = JSON.parse(json);
+        if (old && result.length >= oracleLimit) throw new Error(`fixed-W oracle exceeded fixture row bound for ${cell.name}`);
+        rows.push(result);
       }
       oracle[`${stage}/${cell.name}`] = rows;
       for (const mode of modes) {

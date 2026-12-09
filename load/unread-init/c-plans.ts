@@ -25,6 +25,7 @@ export function cPlanFlags(plan: Plan, query: 'counts' | 'projection', topics: n
     const snapshot = name === 'unread_snapshot_own' || name === 'unread_snapshot_totals';
     const position = name === 'topic_read_positions' || name === 'channel_read_positions';
     const add = (detail: string) => flags.push({ kind: 'broad-rescan', node: `${n['Node Type']} ${name}`, detail } satisfies PlanFlag);
+    if (name === 'unread_snapshots') add('read plan references the snapshot header');
     if (query === 'projection' && (position || snapshot)) {
       const rows = n['Actual Rows'] + (n['Rows Removed by Filter'] ?? 0) + (n['Rows Removed by Index Recheck'] ?? 0);
       if (!inPage || !bounded.has(n) || n['Actual Loops'] > pageLimit || n['Actual Loops'] * rows > pageLimit) {

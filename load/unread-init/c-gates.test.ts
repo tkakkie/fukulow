@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cMatrix, historicalPairs, pointId, useSnapshot, type CPoint } from './c-fixture.ts';
 import { compareOracles, cOrder, floors, holdGate, planGate, proportional, scorePoint, type CPair, type TrialMetrics } from './c-gates.ts';
+import { gcVisits } from './c-gc.ts';
 import { cReadCells } from './c-reads.ts';
 import { lifecycleRoleKeys } from './c-lifecycle.ts';
 import { lookSchedule } from './paired-rules.ts';
@@ -72,7 +73,8 @@ function pointPairs(point: CPoint, repetitions = 21): CPair[] {
       reads: cReadCells(point).map(cell => ({ cell, sampleMs: Array(repetitions).fill(enabled ? 1 : 2), flags: [] })),
       lifecycle: point.lifecycle ? { state, route, roles: Object.fromEntries(lifecycleRoleKeys.map(key => [key, runtime])) as
         NonNullable<TrialMetrics['lifecycle']>['roles'], issues: [], markMs: enabled ? 1 : 2, markWal: enabled ? 1 : 2,
-        probes: [{ reader: enabled ? 1 : 2, sender: enabled ? 1 : 2, marker: enabled ? 1 : 2, concurrent: true, flags: [] }],
+        probes: Array.from({ length: Math.min(2, gcVisits(point.topics, historicalPairs(point))) },
+          () => ({ reader: enabled ? 1 : 2, sender: enabled ? 1 : 2, marker: enabled ? 1 : 2, concurrent: true, flags: [] })),
         totals: { rows: enabled ? 1 : 100, writerWal, clusterWalBytes: 100 } } : undefined };
   };
   return Array.from({ length: repetitions === 21 ? 5 : 2 }, (_, repeat) =>
@@ -139,11 +141,65 @@ test('GC reader regressions, oracle mismatch and backlog failure reject; temp I/
   assert.equal(scorePoint(largest, 0, pairs, look, 21).gcReader!.gate.verdict, 'inconclusive');
   pairs[0].c.lifecycle!.issues.push('GC did not reach quiescence');
   assert.equal(scorePoint(largest, 0, pairs, look, 21).lifecycle!.gc.verdict, 'fail');
-  pairs[0].differences.push(...compareOracles({ tuple: [1, 2, 3] }, { tuple: [1, 2, 4] }));
+  pairs[0].differences.push('baseline/topic-positions');
   assert.equal(scorePoint(largest, 0, pairs, look, 21).correctness.verdict, 'fail');
   assert.equal(planGate([]).verdict, 'pass');
   assert.equal(planGate([{ kind: 'temp-io', node: 'execution', detail: '1 block' }]).verdict, 'inconclusive');
   assert.equal(planGate([{ kind: 'count-messages', node: 'count', detail: 'messages' }]).verdict, 'fail');
+});
+
+test('oracle comparison requires every section even when both arms omit it', () => {
+  for (const point of cMatrix(true, true)) {
+    const cases = ['parents', 'topic-positions', 'counts', 'projection'];
+    const stages = ['baseline', 'sparse'];
+    if (point.stratum === 'near-all-marked') {
+      stages.push('near-all');
+      cases.push('old-W/older', 'old-W/newer');
+    } else if (point.stratum !== 'original') {
+      cases.push('returning/old-W/older', 'returning/old-W/newer');
+    }
+    if (point.stratum === 'mixed') cases.push('returning/counts', 'returning/projection', 'legacy/counts', 'legacy/projection');
+    const sections = stages.flatMap(stage => cases.map(section => `${stage}/${section}`));
+    if (point.lifecycle) sections.push('lifecycle');
+    const oracle = Object.fromEntries(sections.map(section => [section, [1, 2, 3]]));
+    assert.deepEqual(compareOracles(point, oracle, structuredClone(oracle)), []);
+    assert.deepEqual(compareOracles(point, {}, {}).sort(), sections.sort());
+    for (const section of sections) {
+      const incomplete = { ...oracle };
+      delete incomplete[section];
+      assert.deepEqual(compareOracles(point, incomplete, incomplete), [section]);
+      assert.deepEqual(compareOracles(point, oracle, incomplete), [section]);
+      assert.deepEqual(compareOracles(point, oracle, { ...oracle, [section]: [1, 2, 4] }), [section]);
+    }
+    const pairs = pointPairs(point, 3);
+    pairs[0].differences = compareOracles(point, {}, {});
+    assert.equal(scorePoint(point, 0, pairs, null, 3).correctness.verdict, 'fail');
+  }
+});
+
+test('scoring refuses missing or malformed serialized oracle differences', () => {
+  const [pair, ...rest] = pointPairs(largest);
+  const { differences: _differences, ...incomplete } = pair;
+  for (const evidence of [incomplete, ...[null, {}, '', [0], [' '], Array(1)].map(differences => ({ ...pair, differences }))]) {
+    assert.throws(() => scorePoint(largest, 0, [evidence as CPair, ...rest], look, 21), /oracle differences evidence/);
+  }
+});
+
+test('lifecycle scoring requires the exact scheduled probe count in each arm', () => {
+  const single = cMatrix(true, true).find(p => p.lifecycle)!;
+  for (const [point, expected] of [[single, 1], [largest, 2]] as const) {
+    const pairs = pointPairs(point, 3);
+    assert.equal(pairs[0].c.lifecycle!.probes.length, expected);
+    assert.equal(scorePoint(point, 0, pairs, null, 3).lifecycle!.overlap.verdict, 'pass');
+    for (const arm of ['eager', 'c'] as const) {
+      const probes = pairs[0][arm].lifecycle!.probes;
+      const last = probes.pop()!;
+      assert.throws(() => scorePoint(point, 0, pairs, null, 3), /scheduled probe count/);
+      probes.push(last, last);
+      assert.throws(() => scorePoint(point, 0, pairs, null, 3), /scheduled probe count/);
+      probes.pop();
+    }
+  }
 });
 
 test('refuse missing runtime role, switch, route and cell evidence, and keep rehearsals unscored', () => {
