@@ -1,5 +1,5 @@
 {
-  "sha256": "5ca999acc381fb5a9b7ea2563e84e558be07cb843494b8019743be7013543652",
+  "sha256": "2f4964b6ca1fcb2dbb8a453fbb8e8d98ac1823ce26547a9f7d6d6e471abb2445",
   "frozen": {
     "version": 34,
     "experiment": "#689 item 4c Phase A",
@@ -594,7 +594,7 @@
       },
       {
         "path": "load/search-engines/d3r-churn/pg-diagnostics-session.ts",
-        "sha256": "e84429afad36ab37fb1a00433da43063963ca5bfdc3290dc020e5db65948a92a"
+        "sha256": "74af95beb0c58082220fdd78174cd96a2bfe1f6c6836ad21371e595dc4be072a"
       },
       {
         "path": "load/search-engines/d3r-churn/pg-diagnostics.ts",

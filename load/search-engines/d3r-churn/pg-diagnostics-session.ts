@@ -3,7 +3,7 @@ import { cancellation } from './session-evidence.ts';
 
 type Limits = {requestMs: number; maxRowBytes: number};
 type Failure = {
-  reason: 'request-timeout' | 'aborted' | 'child-error' | 'child-exit' | 'stdin-error' | 'stdout-error' |
+  reason: 'request-timeout' | 'aborted' | 'child-error' | 'child-exit' | 'stdin-error' | 'stdout-error' | 'stderr-error' |
     'unexpected-output' | 'oversized-output';
   monoMs: number;
   requestStartedMonoMs?: number;
@@ -69,6 +69,7 @@ export function diagnosticConnection(args: string[], query: string, limits: Limi
   child.once('exit', (code, signal) => { exit = {code, signal, monoMs: now()}; });
   child.stdin.on('error', error => fail('stdin-error', {error: errorDetails(error)}));
   child.stdout.on('error', error => fail('stdout-error', {error: errorDetails(error)}));
+  child.stderr.on('error', error => fail('stderr-error', {error: errorDetails(error)}));
   child.stderr.on('data', (chunk: Buffer) => {
     stderrTruncated ||= stderr.length + chunk.length > stderrCap;
     stderr = Buffer.concat([stderr.subarray(Math.max(0, stderr.length + chunk.length - stderrCap)),
