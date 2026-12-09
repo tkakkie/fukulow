@@ -16,7 +16,7 @@ import { pinnedSource, productMigrations } from './product.ts';
 export { git } from './product.ts';
 import { postgres } from './postgres-settings.ts';
 
-export const manifestFile = 'load/search-engines/manifest-d3r-churn-v33.json';
+export const manifestFile = 'load/search-engines/manifest-d3r-churn-v34.json';
 const directory = 'load/search-engines/d3r-churn';
 const buildInputs = ['Dockerfile', '.dockerignore', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml',
   'about.toml', 'deny.toml', 'LICENSE-MIT', 'LICENSE-APACHE', 'scripts/third-party-notices.ts',
@@ -41,7 +41,7 @@ function sourceFiles() {
 }
 
 export function snapshot() {
-  return {version: 33, experiment: '#689 item 4c Phase A', sourceCommit, node: base.node,
+  return {version: 34, experiment: '#689 item 4c Phase A', sourceCommit, node: base.node,
     postgres: {image: base.image, ...postgres}, sessionOverrides, appSettings, k6: k6Reference,
     generator: base.generator, phases: full, sampleSeconds, queries,
     w1Vus, catchUpRate, pgDiagnostics,

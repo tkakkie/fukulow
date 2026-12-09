@@ -136,7 +136,7 @@ async function run(args: Options, resources: Names, sqlGroups: SessionEvidence) 
         let window;
         const result = await runModel(resources.client, targets, bodyPool, smoke, async work => {
           window = await monitor(resources.client, args, modelLabel, full.modelSeconds, work);
-        }, timing => { evidence.modelTiming = timing; });
+        }, timing => { evidence.modelTiming = timing; }, args.out);
         evidence.windows[modelLabel] = window;
         evidence.model = {...plan, ...result, plannedPerSecond: smoke ? null : plan.planned.total / full.modelSeconds};
       }),

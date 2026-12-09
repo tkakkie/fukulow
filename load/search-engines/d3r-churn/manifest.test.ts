@@ -14,7 +14,7 @@ import { postgresArgs } from './postgres-settings.ts';
 
 test('the independent Phase A manifest pins sources, settings and registered workloads', () => {
   const {frozen} = loadManifest();
-  assert.equal(frozen.version, 33);
+  assert.equal(frozen.version, 34);
   assert.equal(frozen.postgres.required.autovacuum, 'on');
   assert.deepEqual(frozen.postgres.settings, {max_wal_size: '8GB'});
   assert.deepEqual(postgresArgs, ['-c', 'max_wal_size=8GB']);
@@ -144,7 +144,8 @@ test('full-size modes refuse --messages and formal refuses without the launcher'
 });
 
 test('v33 preserves the registered v32 experiment with the approved pin and scheduling changes', () => {
-  const {version, sourceCommit, migrations, sourceHashes, w1Vus, catchUpRate, pgDiagnostics, ...settings} = loadManifest().frozen;
+  const {version, sourceCommit, migrations, sourceHashes, w1Vus, catchUpRate, pgDiagnostics, ...settings}:
+    ReturnType<typeof loadManifest>['frozen'] = JSON.parse(readSource('load/search-engines/manifest-d3r-churn-v33.json')).frozen;
   const old: ReturnType<typeof loadManifest>['frozen'] =
     JSON.parse(readSource('load/search-engines/manifest-d3r-churn-v32.json')).frozen;
   const {version: oldVersion, sourceCommit: oldCommit, migrations: oldMigrations, sourceHashes: oldHashes, ...oldSettings} = old;
@@ -165,4 +166,19 @@ test('v33 preserves the registered v32 experiment with the approved pin and sche
     'server/src/messages/edit/storage.rs', 'server/src/messages/delete/storage.rs']) {
     assert.equal(sourceHashes.find(source => source.path === path)?.sha256, hash(pinnedSource(path)), path);
   }
+});
+
+test('v34 preserves every v33 experiment setting and repins only report-only diagnostics', () => {
+  const {version, sourceHashes, ...settings} = loadManifest().frozen;
+  const prior: ReturnType<typeof loadManifest>['frozen'] =
+    JSON.parse(readSource('load/search-engines/manifest-d3r-churn-v33.json')).frozen;
+  const {version: priorVersion, sourceHashes: priorHashes, ...priorSettings} = prior;
+  assert.equal(version, priorVersion + 1);
+  assert.deepEqual(settings, priorSettings);
+  const priorByPath = new Map(priorHashes.map(({path, sha256}) => [path, sha256]));
+  assert.deepEqual(sourceHashes.filter(({path}) => priorByPath.has(path)).map(({path}) => path), [...priorByPath.keys()]);
+  assert.deepEqual(sourceHashes.filter(({path, sha256}) => priorByPath.get(path) !== sha256).map(({path}) => path),
+    ['diagnostic-artifact.ts', 'event-loop-delay.ts', 'manifest.ts', 'model-dispatch-diagnostic.ts', 'model-schedule.ts',
+      'model-session-timing.ts', 'model.ts', 'pg-diagnostics-session.ts', 'pg-diagnostics.ts', 'session.ts', 'windows.ts',
+      'worker.ts'].map(file => `load/search-engines/d3r-churn/${file}`));
 });
