@@ -146,6 +146,10 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         receipt_purge_pool,
         shutdown.clone(),
     ));
+    let unread_snapshot_gc = tokio::spawn(fukulow_server::messages::run_unread_snapshot_gc(
+        pool.clone(),
+        cancelled(),
+    ));
     let revocation_holds_sampler = fukulow_server::spawn_revocation_holds_sampler();
     let mut state = AppState::new(pools, config.setup_token, config.send_limit);
     state.shutdown = shutdown;
@@ -166,6 +170,7 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         (revocation_holds_sampler, false),
         (Some(invite_cleanup), true),
         (Some(receipt_expiry), true),
+        (Some(unread_snapshot_gc), true),
         (Some(reclamation), true),
         (Some(metrics), false),
         (Some(pool_metrics), false),

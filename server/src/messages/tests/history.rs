@@ -22,6 +22,10 @@ pub(super) fn pause_page_snapshot(channel: Uuid) -> Arc<Gate> {
     GATES.register((channel, "snapshot"))
 }
 
+pub(super) fn pause_mark_watermark(channel: Uuid) -> Arc<Gate> {
+    GATES.register((channel, "barrier"))
+}
+
 pub(crate) async fn pause(channel: Uuid, phase: &'static str) {
     GATES.pause((channel, phase)).await;
 }

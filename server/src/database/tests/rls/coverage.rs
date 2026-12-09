@@ -15,8 +15,17 @@ async fn check_coverage(pool: &PgPool) -> Result<(), String> {
     .map_err(|error| format!("inspect migrated RLS tables: {error}"))?
     .into_iter()
     .collect();
+    // These tables deny app DML even within the Organization. The Messages
+    // snapshot ACL and reuse test exercises them with a shared grant.
+    let snapshots = [
+        "unread_snapshot_enabled",
+        "unread_snapshots",
+        "unread_snapshot_totals",
+        "unread_snapshot_own",
+    ];
     let listed: BTreeSet<_> = TABLES
         .iter()
+        .chain(&snapshots)
         .map(|&table| ("public".to_owned(), table.to_owned()))
         .collect();
     let missing: Vec<_> = enabled.difference(&listed).collect();

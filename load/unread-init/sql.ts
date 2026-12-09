@@ -133,13 +133,13 @@ export function projectionSql(readSource = serverSource): string {
   return wrapMentionPage(page, `p.last_seq ${order}`, readSource);
 }
 function inheritTopicOrdinals(sql: string, topic: string, position: string, anchor: string) {
-  const ordinals = 'COALESCE(tr.read_ordinal, 0) AS read_ordinal,\n        COALESCE(tr.read_own_ordinal, 0) AS read_own_ordinal';
-  if (!sql.includes(ordinals) || !sql.includes(anchor)) throw new Error('Topic ordinal SQL source drift');
-  return sql.replace(ordinals,
-    'COALESCE(tr.read_ordinal, g.ordinal, 0) AS read_ordinal,\n        COALESCE(tr.read_own_ordinal, g.own_ordinal, 0) AS read_own_ordinal'
-  ).replace(anchor, `    LEFT JOIN LATERAL (
+  const fallback = ') END, 0) AS read_other_ordinal';
+  if (sql.split(fallback).length !== 2 || sql.split(anchor).length !== 2) throw new Error('Topic ordinal SQL source drift');
+  return sql.replace(fallback, ') END, g.ordinal - g.own_ordinal, 0) AS read_other_ordinal')
+    .replace(anchor, `    LEFT JOIN LATERAL (
         SELECT o.* FROM message_count_ordinals($1, ${position}.channel_id, ${topic}, $2, ${position}.initial_seq) o
         WHERE tr.read_seq IS NULL AND ${position}.initial_seq IS NOT NULL
+            AND ${position}.snapshot_id IS NULL
         OFFSET 0
     ) g ON true
 ${anchor}`);

@@ -4,6 +4,7 @@ pub(crate) mod handlers;
 mod list;
 mod mark;
 mod position;
+pub(crate) mod snapshot_gc;
 
 #[cfg(test)]
 pub(super) use counts::LIST_COUNTS_SQL;

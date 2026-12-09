@@ -229,8 +229,77 @@ function pinnedV48(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('v49 pins the AppState auth wiring with v48 schema and conditions', () => {
+function pinnedV49(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v49.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '208f54051395fc876d113b195d6440c70250451ff7d3e62dafd7bf0e0bcb4a65');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV50(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v50.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '1f092a5cf4d09eee2035c9cbd4cc72e8c35ab604fe65467bd024736023152654');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV51(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v51.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '3b1bd92620dc92623d838ca482eb0e580d41248be710bd8c55ba6f846517b796');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v52 pins the stored Unread snapshot density cutoff with v51 run conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV51();
+  assert.deepEqual([previousVersion, version], [51, 52]);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', 'server/migrations/202612090001_unread_snapshots.sql',
+      'server/migrations/202612090002_unread_snapshot_maintenance.sql']);
+});
+
+test('v51 pins the reviewed Unread snapshot migrations with v50 run conditions', () => {
+  const {version, date, sourceHashes, ...conditions} = pinnedV51();
+  const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV50();
+  assert.deepEqual([previousVersion, version], [50, 51]);
+  assert.deepEqual([previousDate, date], ['2026-12-08', '2026-12-09']);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path), [
+    'load/search-engines/d3r/manifest.ts', 'server/migrations/202612090001_unread_snapshots.sql',
+    'server/migrations/202612090004_unread_snapshot_gc.sql',
+  ]);
+});
+
+test('v50 pins the Unread snapshot migrations and grants with v49 run conditions', () => {
+  const {version, sourceHashes, migrations, ...conditions} = pinnedV50();
+  const {version: previousVersion, sourceHashes: previousSources, migrations: previousMigrations, ...previousConditions} = pinnedV49();
+  const added = [
+    'server/migrations/202612090001_unread_snapshots.sql',
+    'server/migrations/202612090002_unread_snapshot_maintenance.sql',
+    'server/migrations/202612090003_unread_snapshot_recount.sql',
+    'server/migrations/202612090004_unread_snapshot_gc.sql',
+  ];
+  assert.deepEqual([previousVersion, version], [49, 50]);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(migrations, [...previousMigrations, ...added]);
+  assert.deepEqual(sourceHashes.map(source => source.path), [...previousSources.map(source => source.path), ...added].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/manifest.ts',
+      'load/search-engines/summarize.ts', ...added]);
+});
+
+test('v49 pins the AppState auth wiring with v48 schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV49();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV48();
   assert.deepEqual([previousVersion, version], [48, 49]);
   assert.deepEqual(conditions, previousConditions);
