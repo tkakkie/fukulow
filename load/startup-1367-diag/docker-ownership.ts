@@ -1,8 +1,18 @@
+import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from 'node:child_process'
 import { ownerFilter } from './ownership.ts'
 
 type Docker = (args: string[]) => string
+export const startupDockerTimeoutMs = 15_000
+export function startupDocker(args: string[], env: NodeJS.ProcessEnv,
+  exec: (file: string, args: string[], options: ExecFileSyncOptionsWithStringEncoding) => string = execFileSync) {
+  try {
+    return exec('docker', args, { env, encoding: 'utf8', timeout: startupDockerTimeoutMs, killSignal: 'SIGKILL',
+      stdio: ['ignore', 'pipe', 'pipe'] })
+  } catch { throw new Error(`docker ${args[0]} ${args[1] ?? ''} failed`.trim()) }
+}
+
 const selectors = [
-  { list: ['ps', '-aq', '--no-trunc'], remove: ['rm', '-f'], type: 'container' },
+  { list: ['ps', '-aq', '--no-trunc'], remove: ['rm', '-f', '-v'], type: 'container' },
   { list: ['network', 'ls', '-q', '--no-trunc'], remove: ['network', 'rm'], type: 'network' },
   { list: ['volume', 'ls', '-q'], remove: ['volume', 'rm'], type: 'volume' },
 ]

@@ -1,11 +1,13 @@
 import { accessSync, constants, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, join } from 'node:path'
-import { chromium } from '@playwright/test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { chromium, type Browser } from '@playwright/test'
 import { cpuList } from '../../load/harness-core/cpusets.ts'
 import { sets796 } from '../../load/harness-core/frequency-layout.ts'
-import { linuxAffinityReaders, monitorChromiumAffinity, verifyChromiumAffinity } from '../../load/startup-1367-diag/browser-affinity.ts'
-import { browserMarker, type StartupOwnership } from '../../load/startup-1367-diag/ownership.ts'
+import { verifyChromiumAffinity } from '../../load/startup-1367-diag/browser-affinity.ts'
+import { macBrowserGroup, macProcesses } from '../../load/startup-1367-diag/mac-browser-processes.ts'
+import { browserMarker, readBrowserReceipt, type StartupOwnership } from '../../load/startup-1367-diag/ownership.ts'
 
 function headlessShell() {
   const require = createRequire(import.meta.url)
@@ -29,14 +31,22 @@ function headlessShell() {
   return path
 }
 
-export function startupChromium(output: string, ownership: StartupOwnership) {
+const browserHost = { platform: process.platform, executable: headlessShell, verifyChromiumAffinity, macProcesses }
+
+export function startupChromium(output: string, ownership: StartupOwnership, invalidate: (error: unknown) => Promise<void>,
+  host = browserHost) {
   const wrapper = join(output, 'launch-chromium')
   const receipt = join(ownership.directory, `browser-${process.pid}`)
-  const cpus = process.platform === 'linux' ? sets796.client : undefined
+  const cpus = host.platform === 'linux' ? sets796.client : undefined
+  const marker = browserMarker(ownership.owner)
   writeFileSync(wrapper, [
     '#!/usr/bin/env bash',
     'set -euo pipefail',
     'printf "%s\\n" "$$" > "${FP1367_BROWSER_RECEIPT}.tmp"',
+    'if [[ "$FP1367_BROWSER_PLATFORM" == darwin ]]; then',
+    '  LC_ALL=C TZ=UTC /bin/ps -p "$$" -o lstart= >> "${FP1367_BROWSER_RECEIPT}.tmp"',
+    '  printf "%s\\n" "$FP1367_BROWSER_EXE" >> "${FP1367_BROWSER_RECEIPT}.tmp"',
+    'fi',
     'mv "${FP1367_BROWSER_RECEIPT}.tmp" "$FP1367_BROWSER_RECEIPT"',
     'if [[ -n "$FP1367_BROWSER_CPUS" ]]; then',
     '  exec taskset -c "$FP1367_BROWSER_CPUS" "$FP1367_BROWSER_EXE" "$@"',
@@ -44,25 +54,45 @@ export function startupChromium(output: string, ownership: StartupOwnership) {
     'exec "$FP1367_BROWSER_EXE" "$@"',
     '',
   ].join('\n'), { mode: 0o700, flag: 'wx' })
-  function browserPid() {
-    const pid = Number(readFileSync(receipt, 'utf8').trim())
-    if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error('Missing Chromium PID after launch')
-    return pid
+  async function invalid(error: unknown): Promise<never> {
+    await invalidate(error)
+    throw error
   }
+  let failed: Promise<never> | undefined
+  const verifyAffinity = cpus ? async () => {
+    if (failed) return failed
+    try { host.verifyChromiumAffinity(readBrowserReceipt(receipt).pid, ownership.owner, cpus) }
+    catch (error) { failed = invalid(error); return failed }
+  } : undefined
+
+  async function forgetClosedGroup() {
+    if (host.platform === 'darwin') {
+      const identity = readBrowserReceipt(receipt)
+      for (let poll = 0; macBrowserGroup(host.macProcesses(), identity, marker).length; poll++) {
+        // A later cell may reuse the PGID after the last helper exits.
+        if (poll === 20) throw new Error(`Chromium group ${identity.pid} survived browser.close()`)
+        await delay(50)
+      }
+    }
+    rmSync(receipt)
+  }
+
   return {
-    marker: browserMarker(ownership.owner),
+    marker,
     options: {
       executablePath: wrapper, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
       env: { ...process.env, FP1367_BROWSER_RECEIPT: receipt, FP1367_BROWSER_CPUS: cpus ? cpuList(cpus) : '',
-        FP1367_BROWSER_EXE: headlessShell() },
+        FP1367_BROWSER_EXE: host.executable(), FP1367_BROWSER_PLATFORM: host.platform },
     },
-    monitor(invalidate: (error: unknown) => void) {
-      const pid = browserPid()
-      return cpus ? monitorChromiumAffinity(() => verifyChromiumAffinity(pid, cpus), invalidate) : undefined
-    },
-    forgetClosedGroup() {
-      const pid = browserPid()
-      if (!linuxAffinityReaders.processes().some(row => row.group === pid)) rmSync(receipt)
+    verifyAffinity,
+    async close(browser: Pick<Browser, 'close'>) {
+      try { await verifyAffinity?.() }
+      finally {
+        try {
+          await browser.close()
+          await forgetClosedGroup()
+        } catch (error) { await invalid(error) }
+      }
     },
   }
 }

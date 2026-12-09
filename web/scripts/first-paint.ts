@@ -23,7 +23,7 @@ import { ubuntuStartupStack } from './first-paint-startup-placement.ts'
 import { STARTUP_SERVICES, STARTUP_WORKLOAD_LABEL } from './first-paint-startup-plan.ts'
 import { startupChromium } from './first-paint-startup-chromium.ts'
 import { ownerFilter, startupOwnership } from '../../load/startup-1367-diag/ownership.ts'
-import { removeOwnedStartupResources, startupProjectIsUnused } from '../../load/startup-1367-diag/docker-ownership.ts'
+import { removeOwnedStartupResources, startupDockerTimeoutMs, startupProjectIsUnused } from '../../load/startup-1367-diag/docker-ownership.ts'
 import type { PaintPilot } from './wasm-cap-pilot/paint.ts'
 import { PRIVATE_CHANNEL_ID, SEED_OWNER_EMAIL } from './first-paint-switch-back-fixture.ts'
 import {
@@ -239,9 +239,11 @@ async function measurePageLoad(
   runNumber: number,
   expectedChannel = hotChannelId,
   startupWarmup = false,
+  verifyAffinity?: () => Promise<void>,
 ): Promise<RunMetrics> {
   const page = await context.newPage()
   try {
+    if (verifyAffinity) await verifyAffinity()
     await page.addInitScript(installFirstPaintProbe, { expectedOrg: orgId, expectedChannel })
 
     await configurePageNetwork(context, page, cache, network)
@@ -448,7 +450,7 @@ async function main(pilot?: PaintPilot): Promise<void> {
         })
       }
       let guarded: ReturnType<typeof startupChromium> | undefined
-      try { if (ownedStartup) guarded = startupChromium(outDir, ownedStartup) }
+      try { if (ownedStartup) guarded = startupChromium(outDir, ownedStartup, invalidateChromium) }
       catch (error) { await invalidateChromium(error); throw error }
       const startupProxy = startupCapture ? await startStartupProxy(new URL(baseUrl), startupCapture.fault, startupCapture.target, undefined, startupCapture.faultMode) : undefined
       const browser = await chromium.launch({
@@ -463,14 +465,9 @@ async function main(pilot?: PaintPilot): Promise<void> {
         await startupProxy?.close()
         throw error
       })
-      let stopAffinity: (() => void) | undefined
+      const verifyAffinity = guarded?.verifyAffinity
       try {
-        try {
-          stopAffinity = guarded?.monitor(error => { void invalidateChromium(error) })
-        } catch (error) {
-          await invalidateChromium(error)
-          throw error
-        }
+        if (verifyAffinity) await verifyAffinity()
         const navigationOrigin = startupProxy?.origin ?? baseUrl
         const directChannelPath = `/o/${orgId}/c/${hotChannelId}`
         const paths: Array<{ label: '/' | '/o/:org/c/:channel'; path: string }> = [
@@ -490,11 +487,13 @@ async function main(pilot?: PaintPilot): Promise<void> {
             for (let w = 1; w <= warmupRuns; w++) {
               try {
                 const start = pilotArtifacts?.stamp()
-                const metrics = await measurePageLoad(warmupCtx, navigationOrigin, '/', 'warm', unthrottledProfile, w, hotChannelId, !!startupCapture)
+                const metrics = await measurePageLoad(warmupCtx, navigationOrigin, '/', 'warm', unthrottledProfile, w, hotChannelId,
+                  !!startupCapture, verifyAffinity)
                 warmupMetrics.push(metrics)
                 pilotArtifacts?.appendRecord(join(outDir, 'warmups.jsonl'), { start, end: pilotArtifacts.stamp(), metrics })
               } catch (error) {
                 if (!startupCapture) throw error
+                if (verifyAffinity) await verifyAffinity()
                 console.warn(`Unscored startup warm-up ${w}: ${String(error)}`)
               }
             }
@@ -564,9 +563,12 @@ async function main(pilot?: PaintPilot): Promise<void> {
         if (startupCapture && startupProxy) {
           await runStartupCapture({
             config: startupCapture, paths, profiles: networkProfiles, browser,
-            contextOptions: { viewport, storageState }, proxy: startupProxy, output: outDir, runsPerCell,
+            contextOptions: { viewport, storageState }, proxy: startupProxy, output: outDir, runsPerCell, verifyAffinity,
             prime: (context, path, network) => primeStartupCache(context, `${navigationOrigin}${path}`,
-              (page) => configurePageNetwork(context, page, 'cold', network)),
+              async (page) => {
+                if (verifyAffinity) await verifyAffinity()
+                return configurePageNetwork(context, page, 'cold', network)
+              }),
             preparePage: async (page, network) => {
               await page.addInitScript(installFirstPaintProbe, {
                 expectedOrg: orgId, expectedChannel: hotChannelId, notifyStartupTimeline: true,
@@ -798,8 +800,7 @@ async function main(pilot?: PaintPilot): Promise<void> {
         }
         console.log(`Saved full measurement results to ${resultsPath}`)
       } finally {
-        stopAffinity?.()
-        await browser.close().then(() => guarded?.forgetClosedGroup()).finally(() => startupProxy?.close())
+        await (guarded ? guarded.close(browser) : browser.close()).finally(() => startupProxy?.close())
       }
     } finally {
       await ownerContext?.dispose()
@@ -809,7 +810,7 @@ async function main(pilot?: PaintPilot): Promise<void> {
     console.log(`Tearing down Compose stack (${project})...`)
     try {
       if (ownedStartup) {
-        const problems = removeOwnedStartupResources(docker, ownedStartup.owner, project)
+        const problems = removeOwnedStartupResources(args => docker(args, undefined, startupDockerTimeoutMs), ownedStartup.owner, project)
         if (problems.length) throw new Error(problems.join('; '))
       } else if (!external) dc(['down', '-v', '--remove-orphans'])
     } catch (err) {

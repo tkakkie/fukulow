@@ -38,7 +38,7 @@ async function serveStartupWorker(
     process.off('message', receive)
     process.off('disconnect', stop)
     process.off('SIGTERM', stop)
-    if (process.connected) process.disconnect?.()
+    // Keep IPC available for the final browser guard and teardown.
   }
 }
 

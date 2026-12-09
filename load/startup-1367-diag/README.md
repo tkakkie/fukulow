@@ -93,11 +93,11 @@ interleave A′/A″. Each group completes a replacement before advancing to the
 next arm, and reverses arm order on even rounds.
 
 Each run requires its own maintainer approval. Use a single-job queue in
-`load/launch.ts`. On Ubuntu the matrix starts Chromium through `taskset`
-using the #796 client CPU set. It checks Chromium processes and their threads
-before warm-ups and every five seconds while the browser is open. A mismatch
-or failed check marks the matrix `INVALID` and stops the run. macOS runs the
-same cleanup path without Linux affinity enforcement.
+`load/launch.ts`. On Ubuntu the matrix runs in a client-only scope and
+starts Chromium through `taskset` using the #796 client CPU set. The scope
+also constrains short-lived helpers. Affinity checks cover threads in the
+scope at page creation, between scored navigations, and before cell teardown.
+A failed check marks the matrix `INVALID`. macOS uses process group teardown.
 
 The launcher supervisor records the process group and the run's exclusive
 Docker label in the job's `*-teardown` directory. It stops the workload on

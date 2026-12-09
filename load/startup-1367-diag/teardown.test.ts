@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import test from 'node:test'
-import { removeOwnedStartupResources } from './docker-ownership.ts'
+import { removeOwnedStartupResources, startupDocker } from './docker-ownership.ts'
 import { ownerFilter } from './ownership.ts'
 import { finishStartupTeardown, startupInterruption, startupStopSignals, teardownStartup } from './teardown.ts'
 
@@ -41,13 +41,19 @@ test('Docker teardown removes only resources carrying the exact owner label', ()
     ['network', new Map([['owned-n', owner], ['foreign-n', 'other']])],
     ['volume', new Map([['owned-v', owner], ['foreign-v', 'other']])],
   ])
+  const anonymous = new Set(['owned-c:/config', 'foreign-c:/config'])
   const removed: string[] = []
   const problems = removeOwnedStartupResources(args => {
     const [object, operation] = args
     const kind = object === 'ps' || object === 'rm' ? 'container' : object
     const entries = resources.get(kind)!
     if (object === 'rm' || operation === 'rm') {
-      for (const id of args.slice(2)) { entries.delete(id); removed.push(id) }
+      if (kind === 'container') assert.deepEqual(args.slice(0, 3), ['rm', '-f', '-v'])
+      for (const id of args.slice(kind === 'container' ? 3 : 2)) {
+        if (kind === 'container') anonymous.delete(`${id}:/config`)
+        entries.delete(id)
+        removed.push(id)
+      }
       return ''
     }
     assert.deepEqual(args.slice(-2), ['--filter', `label=${ownerFilter(owner)}`])
@@ -56,6 +62,20 @@ test('Docker teardown removes only resources carrying the exact owner label', ()
   assert.deepEqual(problems, [])
   assert.deepEqual(removed, ['owned-c', 'owned-n', 'owned-v'])
   assert.deepEqual([...resources.values()].flatMap(entries => [...entries.keys()]), ['foreign-c', 'foreign-n', 'foreign-v'])
+  assert.deepEqual([...anonymous], ['foreign-c:/config'])
+})
+
+test('supervisor Docker cleanup gives a multi-container removal time to finish', () => {
+  const args = ['rm', '-f', '-v', ...Array.from({ length: 12 }, (_, i) => `container-${i}`)]
+  const env = { DOCKER_HOST: 'unix:///test.sock' }
+  assert.equal(startupDocker(args, env, (file, passed, options) => {
+    assert.equal(file, 'docker')
+    assert.deepEqual(passed, args)
+    assert.equal(options.env, env)
+    assert.equal(options.timeout, 15_000)
+    assert.equal(options.killSignal, 'SIGKILL')
+    return 'removed'
+  }), 'removed')
 })
 
 test('unconfirmed teardown keeps HOST-BUSY and a mismatched claim is never released', async () => {

@@ -1,25 +1,31 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { monitorChromiumAffinity, verifyChromiumAffinity, type AffinityReaders } from './browser-affinity.ts'
+import { verifyChromiumAffinity } from './browser-affinity.ts'
 
 const cpus = [1, 3, 5]
-const root = { pid: 10, parent: 1, group: 10 }
-const child = { pid: 20, parent: 10, group: 10 }
-const detached = { pid: 30, parent: 20, group: 30 }
-const orphanInGroup = { pid: 40, parent: 1, group: 10 }
-const foreign = { pid: 50, parent: 1, group: 50 }
+const scope = '/sys/fs/cgroup/fukulow796.slice/fukulow668-fp1367-test.scope'
+const gone = Object.assign(new Error('exited'), { code: 'ENOENT' })
 
-function readers(affinity = (_pid: number, _thread: number) => '5,1,3'): AffinityReaders {
+function readers(affinity = (_pid: number, _thread: number) => '5,1,3') {
   return {
-    processes: () => [detached, foreign, orphanInGroup, child, root],
-    threads: pid => [pid, pid + 1],
-    status: (pid, thread) => `Cpus_allowed_list:\t${affinity(pid, thread)}\n`,
+    read(path: string) {
+      if (path === `${scope}/cgroup.procs`) return '30\n10\n20\n30\n40\n'
+      if (path === `${scope}/cpuset.cpus.effective`) return '1,3,5\n'
+      const match = /^\/proc\/(\d+)\/task\/(\d+)\/status$/.exec(path)
+      assert.ok(match, path)
+      return `Cpus_allowed_list:\t${affinity(Number(match[1]), Number(match[2]))}\n`
+    },
+    list(path: string) {
+      const pid = Number(/^\/proc\/(\d+)\/task$/.exec(path)?.[1])
+      assert.ok(pid)
+      return [String(pid), String(pid + 1)]
+    },
   }
 }
 
 test('matching browser affinity includes every owned child and thread', () => {
   const verified: [number, number][] = []
-  verifyChromiumAffinity(10, cpus, readers((pid, thread) => { verified.push([pid, thread]); return '5,1,3' }))
+  verifyChromiumAffinity(10, 'test', cpus, readers((pid, thread) => { verified.push([pid, thread]); return '5,1,3' }))
   assert.deepEqual(verified.sort(([a], [b]) => a - b), [
     [10, 10], [10, 11], [20, 20], [20, 21], [30, 30], [30, 31], [40, 40], [40, 41],
   ])
@@ -27,36 +33,26 @@ test('matching browser affinity includes every owned child and thread', () => {
 
 for (const target of [10, 21, 30, 40]) {
   test(`the guard rejects an affinity mismatch on thread ${target}`, () => {
-    assert.throws(() => verifyChromiumAffinity(10, cpus, readers((_pid, thread) => thread === target ? '1,3' : '1,3,5')),
+    assert.throws(() => verifyChromiumAffinity(10, 'test', cpus, readers((_pid, thread) => thread === target ? '1,3' : '1,3,5')),
       new RegExp(`thread ${target}: expected 1,3,5, got 1,3`))
   })
 }
 
 test('the guard rejects an unreadable affinity or missing browser and tolerates an exited child', () => {
-  assert.throws(() => verifyChromiumAffinity(10, cpus, { ...readers(), processes: () => [child] }), /leader 10 is missing/)
-  const gone = Object.assign(new Error('exited'), { code: 'ENOENT' })
-  assert.throws(() => verifyChromiumAffinity(10, cpus, { ...readers(), status: () => { throw gone } }), /exited/)
-  verifyChromiumAffinity(10, cpus, { ...readers(), threads: pid => { if (pid === 20) throw gone; return [pid] } })
-  assert.throws(() => verifyChromiumAffinity(10, cpus, readers(() => 'bad')), /invalid CPU list/)
+  const io = readers()
+  assert.throws(() => verifyChromiumAffinity(50, 'test', cpus, io), /leader 50 is missing/)
+  assert.throws(() => verifyChromiumAffinity(10, 'test', cpus, {
+    ...io, read: path => { if (path === '/proc/10/task/10/status') throw gone; return io.read(path) },
+  }), /exited/)
+  verifyChromiumAffinity(10, 'test', cpus, {
+    ...io, list: path => { if (path === '/proc/20/task') throw gone; return io.list(path) },
+  })
+  assert.throws(() => verifyChromiumAffinity(10, 'test', cpus, readers(() => 'bad')), /invalid CPU list/)
 })
 
-test('periodic monitoring invalidates once when a child changes affinity', t => {
-  t.mock.timers.enable({ apis: ['setInterval'] })
-  let affinity = '1,3,5'
-  let reads = 0
-  const failures: unknown[] = []
-  const stop = monitorChromiumAffinity(() => {
-    reads++
-    verifyChromiumAffinity(10, cpus, readers(pid => pid === 20 ? affinity : '1,3,5'))
-  }, error => failures.push(error))
-  assert.equal(reads, 1)
-  t.mock.timers.tick(5_000)
-  assert.equal(reads, 2)
-  affinity = '1'
-  t.mock.timers.tick(5_000)
-  t.mock.timers.tick(5_000)
-  assert.equal(reads, 3)
-  assert.equal(failures.length, 1)
-  assert.match(String(failures[0]), /Chromium CPU placement mismatch for PID 20/)
-  stop()
+test('the guard rejects a broad scope even when all observed threads match', () => {
+  const io = readers()
+  assert.throws(() => verifyChromiumAffinity(10, 'test', cpus, {
+    ...io, read: path => path.endsWith('cpuset.cpus.effective') ? '1-6\n' : io.read(path),
+  }), /scope CPU placement mismatch/)
 })
