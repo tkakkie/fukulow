@@ -108,8 +108,8 @@ function isLocalFunction(id: ts.Identifier, call: ts.Node, checker: () => ts.Typ
 export type TsTest = { title: string; skipped: boolean; reason?: string }
 
 /** Titles of test(...) / it(...) calls (vitest, Playwright) in the AST; skipped if the call or a parent describe is skipped. */
-export function tsTests(src: string, fileName = 'x.ts', nodeTests = false, playwright = false): TsTest[] {
-  const sf = ts.createSourceFile(fileName, src, ts.ScriptTarget.Latest, true)
+export function tsTests(source: string | ts.SourceFile, { nodeTests = false, playwright = false } = {}): TsTest[] {
+  const sf = typeof source === 'string' ? ts.createSourceFile('x.ts', source, ts.ScriptTarget.Latest, true) : source
   const out: TsTest[] = []
   let unverifiable: string | undefined
   let typeChecker: ts.TypeChecker | undefined

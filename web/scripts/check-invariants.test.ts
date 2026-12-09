@@ -342,7 +342,8 @@ describe('split invariants', () => {
 })
 
 describe('the real docs/invariants.md', () => {
-  it('names only existing, executable tests (static scan; the CLI also reconciles with cargo)', () => {
+  // Scans the whole repository: 0.6 s locally but 5.4 s on loaded CI runners (#1542).
+  it('names only existing, executable tests (static scan; the CLI also reconciles with cargo)', { timeout: 30_000 }, () => {
     expect(checkInvariants(resolve(import.meta.dirname, '../..'))).toEqual([])
   })
 })
