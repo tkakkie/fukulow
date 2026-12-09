@@ -10,12 +10,23 @@ import {
   createMessageLink,
   type MessageLinkReads,
 } from './message-link'
-import type { SearchResultTarget } from './navigation'
+import { createNavigation, type NavigationBrowser, type SearchResultTarget } from './navigation'
+import { parseNavigation, serializeNavigation, type NavigationTarget } from './navigation-url'
+import type { Connection, RealtimeHandlers } from './realtime'
+import { createSync } from './sync'
 import {
   buildCommandSnapshot,
   dispatchWorkspacePaletteCommand,
   type WorkspaceCommandActions,
 } from './workspace-commands'
+
+const GEN_1 = '00000000-0000-4000-8000-000000000001'
+const MEMBER_1 = '00000000-0000-4000-8000-000000000011'
+const CH_BLOCKED = '00000000-0000-4000-8000-000000000101'
+const CH_C9 = '00000000-0000-4000-8000-000000000102'
+const CH_C8 = '00000000-0000-4000-8000-000000000103'
+const MSG_UUID = '00000000-0000-4000-8000-000000000201'
+const CM_UUID = '00000000-0000-4000-8000-000000000301'
 
 function makeMessage(overrides: Partial<Message> = {}): Message {
   return {
@@ -32,7 +43,7 @@ function makeMessage(overrides: Partial<Message> = {}): Message {
     reply_to: null,
     reply_root_id: null,
     mentions: [],
-    history_generation: 'gen-1',
+    history_generation: GEN_1,
     ...overrides,
   }
 }
@@ -46,7 +57,7 @@ function pageOf(messages: Message[]): Result<MessagePage> {
       has_more: false,
       as_of_seq: seq,
       observed_seq: seq,
-      history_generation: 'gen-1',
+      history_generation: GEN_1,
     },
   }
 }
@@ -263,30 +274,305 @@ describe('createMessageLink resolution', () => {
     controller.close()
   })
 
-  it('regression: late resolution after Organization switch (close) is fenced with no stale navigation or state', async () => {
+  it('direct navigation with malformed or missing m/s shows not-found without fetching', async () => {
+    for (const url of [
+      '/o/org-1/c/ch-1?m=only-m',
+      '/o/org-1/c/ch-1?s=10',
+      '/o/org-1/c/ch-1?m=msg-1&s=0',
+      '/o/org-1/c/ch-1?m=bad/id&s=10',
+    ]) {
+      const listMessages = vi.fn<MessageLinkReads['listMessages']>(async () => pageOf([]))
+      const controller = createMessageLink({ listMessages, channelUnavailable: vi.fn() })
+      const onResolved = vi.fn()
+      controller.sync(parseNavigation(url), onResolved)
+      expect(listMessages, url).not.toHaveBeenCalled()
+      expect(onResolved, url).not.toHaveBeenCalled()
+      expect(controller.get().status, url).toBe('not_found')
+      controller.close()
+    }
+  })
+
+  it('C9: does not start reads for C9-blocked Channels and fences an in-flight read on C9 unavailability', async () => {
+    // Pre-read block: C9-unavailable Channel must not trigger listMessages.
+    {
+      const access = createChannelAccess()
+      const sync = createSync({
+        selfId: MEMBER_1,
+        channelAccess: access,
+        api: {
+          listChannelEvents: async () => ({ ok: true, data: { events: [], has_more: false, as_of_seq: 0, observed_seq: 0, history_generation: GEN_1 } }),
+          listMessages: async () => pageOf([]),
+          sendMessage: async () => ({ ok: false, kind: 'network' }),
+        },
+        connect: (): Connection => ({ send() {}, close() {} }),
+      })
+      await sync.start()
+      await sync.watch(CH_BLOCKED)
+      await sync.channelUnavailable(CH_BLOCKED)
+
+      const listMessages = vi.fn<MessageLinkReads['listMessages']>(async () => pageOf([makeMessage({ id: MSG_UUID, client_message_id: CM_UUID, sender: MEMBER_1, channel_id: CH_BLOCKED })]))
+      const controller = createMessageLink({ listMessages, channelUnavailable: vi.fn() }, access, sync)
+      const onResolved = vi.fn()
+      await controller.resolve(CH_BLOCKED, { messageId: MSG_UUID, createdSeq: 10 }, onResolved)
+
+      expect(listMessages).not.toHaveBeenCalled()
+      expect(onResolved).not.toHaveBeenCalled()
+      expect(controller.get().status).toBe('idle')
+      controller.close()
+      await sync.close()
+    }
+
+    // In-flight read fenced when sync marks the Channel C9-unavailable while response is held.
+    {
+      let finishFetch!: (result: Result<MessagePage>) => void
+      const access = createChannelAccess()
+      const sync = createSync({
+        selfId: MEMBER_1,
+        channelAccess: access,
+        api: {
+          listChannelEvents: async () => ({ ok: true, data: { events: [], has_more: false, as_of_seq: 0, observed_seq: 0, history_generation: GEN_1 } }),
+          listMessages: async () => pageOf([makeMessage({ id: MSG_UUID, client_message_id: CM_UUID, sender: MEMBER_1, channel_id: CH_C9, created_seq: 7, version: 7 })]),
+          sendMessage: async () => ({ ok: false, kind: 'network' }),
+        },
+        connect: (): Connection => ({ send() {}, close() {} }),
+      })
+      await sync.start()
+      await sync.watch(CH_C9)
+
+      const controller = createMessageLink({
+        listMessages: () => new Promise<Result<MessagePage>>(resolve => { finishFetch = resolve }),
+        channelUnavailable: vi.fn(),
+      }, access, sync)
+      const onResolved = vi.fn()
+      const pending = controller.resolve(CH_C9, { messageId: MSG_UUID, createdSeq: 7 }, onResolved)
+      expect(controller.get().status).toBe('loading')
+
+      await sync.channelUnavailable(CH_C9)
+      finishFetch(pageOf([makeMessage({ id: MSG_UUID, client_message_id: CM_UUID, sender: MEMBER_1, channel_id: CH_C9, created_seq: 7, version: 7 })]))
+      await pending
+
+      expect(onResolved).not.toHaveBeenCalled()
+      expect(controller.get().status).toBe('idle')
+      controller.close()
+      await sync.close()
+    }
+
+    // Completion guard directly fences C9 even when channelAccess.setUnavailable is set without a sync event.
+    {
+      let finishFetch!: (result: Result<MessagePage>) => void
+      const access = createChannelAccess()
+      const controller = createMessageLink({
+        listMessages: () => new Promise<Result<MessagePage>>(resolve => { finishFetch = resolve }),
+        channelUnavailable: vi.fn(),
+      }, access)
+      const onResolved = vi.fn()
+      const pending = controller.resolve('ch-c9-direct', { messageId: 'msg-c9', createdSeq: 7 }, onResolved)
+      access.setUnavailable('ch-c9-direct', true)
+      finishFetch(pageOf([makeMessage({ id: 'msg-c9', channel_id: 'ch-c9-direct', created_seq: 7 })]))
+      await pending
+
+      expect(onResolved).not.toHaveBeenCalled()
+      controller.close()
+    }
+  })
+
+  it('C8: fences an in-flight read when a per-Channel history reset occurs while the response is held', async () => {
     let finishFetch!: (result: Result<MessagePage>) => void
+    let socketHandlers!: RealtimeHandlers
     const access = createChannelAccess()
+    const sync = createSync({
+      selfId: MEMBER_1,
+      channelAccess: access,
+      api: {
+        listChannelEvents: async () => ({ ok: true, data: { events: [], has_more: false, as_of_seq: 10, observed_seq: 10, history_generation: GEN_1 } }),
+        listMessages: async () => pageOf([makeMessage({ id: MSG_UUID, client_message_id: CM_UUID, sender: MEMBER_1, channel_id: CH_C8, created_seq: 10, version: 10 })]),
+        sendMessage: async () => ({ ok: false, kind: 'network' }),
+      },
+      connect: (handlers): Connection => {
+        socketHandlers = handlers
+        return { send() {}, close() {} }
+      },
+    })
+    await sync.start()
+    socketHandlers.onReady()
+    await sync.watch(CH_C8)
+    expect(sync.get().channels[CH_C8]?.cursor).toBe(10)
+
     const controller = createMessageLink({
       listMessages: () => new Promise<Result<MessagePage>>(resolve => { finishFetch = resolve }),
       channelUnavailable: vi.fn(),
-    }, access)
+    }, access, sync)
     const onResolved = vi.fn()
-    const listener = vi.fn()
-    controller.subscribe(listener)
-
-    const pending = controller.resolve('ch-org-a', { messageId: 'msg-a', createdSeq: 7 }, onResolved)
+    const pending = controller.resolve(CH_C8, { messageId: MSG_UUID, createdSeq: 10 }, onResolved)
     expect(controller.get().status).toBe('loading')
-    const callsBeforeSwitch = listener.mock.calls.length
 
-    // Organization switch closes the old Organization's session and messageLink controller.
-    controller.close()
+    // Trigger a real C8 per-Channel clamp (subscribed caught_up_seq < cursor) while the read is held.
+    socketHandlers.onEvent({ history_generation: GEN_1, type: 'subscribed', channel_id: CH_C8, caught_up_seq: 2 })
+    expect(sync.get().channels[CH_C8]?.cursor).toBeNull()
 
-    // Late response arrives after Organization switch.
-    finishFetch(pageOf([makeMessage({ id: 'msg-a', channel_id: 'ch-org-a', created_seq: 7 })]))
+    finishFetch(pageOf([makeMessage({ id: MSG_UUID, client_message_id: CM_UUID, sender: MEMBER_1, channel_id: CH_C8, created_seq: 10, version: 10 })]))
     await pending
 
     expect(onResolved).not.toHaveBeenCalled()
-    expect(listener).toHaveBeenCalledTimes(callsBeforeSwitch)
+    expect(controller.get().status).toBe('idle')
+    controller.close()
+    await sync.close()
+  })
+
+  it('fences a late completion that lands after a History change before the deferred sync effect runs', async () => {
+    let href = '/o/org-1/c/ch-1?m=msg-1&s=7'
+    const calls: string[] = []
+    let historyState: unknown = null
+    const browser = {
+      location: { get href() { return href } },
+      history: {
+        get state() { return historyState },
+        pushState(value: unknown, _: string, url: string) { calls.push('push'); href = url; historyState = value },
+        replaceState(value: unknown, _: string, url: string) { calls.push('replace'); href = url; historyState = value },
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    } as unknown as NavigationBrowser
+    const nav = createNavigation(browser)
+
+    let finishFetch!: (result: Result<MessagePage>) => void
+    const controller = createMessageLink({
+      listMessages: () => new Promise<Result<MessagePage>>(resolve => { finishFetch = resolve }),
+      channelUnavailable: vi.fn(),
+    })
+
+    const startRevision = nav.get().revision
+    const isCurrentRevision = () => nav.get().revision === startRevision
+    const onResolved = vi.fn((result: SearchResultTarget) => {
+      nav.openSearchResult('org-1', result, { replace: true })
+    })
+    controller.sync(nav.get().target, onResolved, isCurrentRevision)
+    expect(controller.get().status).toBe('loading')
+
+    // History changes synchronously (e.g. user navigates to ch-2), before a deferred $effect can re-sync controller.
+    nav.navigate({ type: 'channel', organizationId: 'org-1', channelId: 'ch-2' })
+    expect(calls).toEqual(['push'])
+
+    // Held response resolves before the deferred effect runs.
+    finishFetch(pageOf([makeMessage({ id: 'msg-1', channel_id: 'ch-1', created_seq: 7 })]))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(onResolved).not.toHaveBeenCalled()
+    expect(calls).toEqual(['push'])
+    expect(nav.get().target).toEqual<NavigationTarget>({
+      organizationId: 'org-1',
+      channelId: 'ch-2',
+      topicId: null,
+      panel: null,
+    })
+    expect(serializeNavigation(nav.get().target!)).toBe('/o/org-1/c/ch-2')
+    controller.close()
+    nav.destroy()
+  })
+
+  it('copyLink runs clipboard write in controller and fences announcement/dialog across navigation and close', async () => {
+    // 1. Success while current -> announces and keeps dialog closed.
+    {
+      const controller = createMessageLink({ listMessages: async () => pageOf([]), channelUnavailable: vi.fn() })
+      const onCopied = vi.fn()
+      const outcome = await controller.copyLink({
+        origin: 'https://chat.example',
+        organizationId: 'org-1',
+        channelId: 'ch-1',
+        messageId: 'm1',
+        createdSeq: 5,
+        onCopied,
+        clipboard: { writeText: async () => {} },
+      })
+      expect(outcome).toBe('copied')
+      expect(onCopied).toHaveBeenCalledTimes(1)
+      expect(controller.getCopyDialog()).toBeNull()
+      controller.close()
+    }
+
+    // 2. Failure while current -> opens fallback dialog with URL and dismissCopyDialog clears it.
+    {
+      const controller = createMessageLink({ listMessages: async () => pageOf([]), channelUnavailable: vi.fn() })
+      const onCopied = vi.fn()
+      const outcome = await controller.copyLink({
+        origin: 'https://chat.example',
+        organizationId: 'org-1',
+        channelId: 'ch-1',
+        messageId: 'm1',
+        createdSeq: 5,
+        onCopied,
+        clipboard: { writeText: async () => { throw new Error('Permissions-Policy blocked') } },
+      })
+      expect(outcome).toBe('fallback')
+      expect(onCopied).not.toHaveBeenCalled()
+      expect(controller.getCopyDialog()?.url).toBe('https://chat.example/o/org-1/c/ch-1?m=m1&s=5')
+      controller.dismissCopyDialog()
+      expect(controller.getCopyDialog()).toBeNull()
+      controller.close()
+    }
+
+    // 3. Navigation change while clipboard write is in flight -> fences both announcement and fallback dialog.
+    {
+      let resolveCopy!: () => void
+      let rejectCopy!: (err: Error) => void
+      let current = true
+      const controller = createMessageLink({ listMessages: async () => pageOf([]), channelUnavailable: vi.fn() })
+      const onCopied = vi.fn()
+
+      const p1 = controller.copyLink({
+        origin: 'https://chat.example',
+        organizationId: 'org-1',
+        channelId: 'ch-1',
+        messageId: 'm1',
+        createdSeq: 5,
+        isCurrent: () => current,
+        onCopied,
+        clipboard: { writeText: () => new Promise<void>(r => { resolveCopy = r }) },
+      })
+      current = false
+      resolveCopy()
+      expect(await p1).toBe('ignored')
+      expect(onCopied).not.toHaveBeenCalled()
+
+      current = true
+      const p2 = controller.copyLink({
+        origin: 'https://chat.example',
+        organizationId: 'org-1',
+        channelId: 'ch-1',
+        messageId: 'm1',
+        createdSeq: 5,
+        isCurrent: () => current,
+        onCopied,
+        clipboard: { writeText: () => new Promise<void>((_, rej) => { rejectCopy = rej }) },
+      })
+      current = false
+      rejectCopy(new Error('blocked'))
+      expect(await p2).toBe('ignored')
+      expect(controller.getCopyDialog()).toBeNull()
+      controller.close()
+    }
+
+    // 4. Organization switch / Session close while clipboard write is in flight -> fences result.
+    {
+      let rejectCopy!: (err: Error) => void
+      const controller = createMessageLink({ listMessages: async () => pageOf([]), channelUnavailable: vi.fn() })
+      const onCopied = vi.fn()
+      const pending = controller.copyLink({
+        origin: 'https://chat.example',
+        organizationId: 'org-1',
+        channelId: 'ch-1',
+        messageId: 'm1',
+        createdSeq: 5,
+        onCopied,
+        clipboard: { writeText: () => new Promise<void>((_, rej) => { rejectCopy = rej }) },
+      })
+      controller.close()
+      rejectCopy(new Error('blocked'))
+      expect(await pending).toBe('ignored')
+      expect(onCopied).not.toHaveBeenCalled()
+      expect(controller.getCopyDialog()).toBeNull()
+    }
   })
 })
 

@@ -62,7 +62,6 @@
   import Panel from './ui/Panel.svelte'
   import ReactionPickerDialog from './ui/ReactionPickerDialog.svelte'
   import ReactorListDialog from './ui/ReactorListDialog.svelte'
-  import { buildMessageLinkUrl, copyTextToClipboard } from './message-link'
   import { canDeleteAnyMessage } from './message-permissions'
   import type { NavigationTarget } from './navigation-url'
 
@@ -189,6 +188,7 @@
   const searchReply = $derived(workspaceSearch.reply)
   const searchLinkReply = $derived(workspaceSearch.linkReply)
   const messageLinkState = $derived(session.messageLink?.state ?? null)
+  const copyLinkDialog = $derived(session.messageLink?.copyDialog ?? null)
   const inMemoryReplyAnchor = $derived(
     replies.resolveInMemory({
       activeReplyMessageId,
@@ -245,7 +245,6 @@
   let paletteReturnFocusTarget = $state<FocusableTarget | null>(null)
   let paletteFocusedMessage = $state<{ channelId: string; message: Message } | null>(null)
   let shortcutListOpen = $state(false)
-  let copyLinkDialog = $state<{ url: string; opener: FocusableTarget | null } | null>(null)
   let reactionPickerTarget = $state<{ channelId: string; messageId: string } | null>(null)
   const reactorListState = $derived(session.reactorList?.state ?? null)
 
@@ -328,9 +327,14 @@
     void organizationUnavailable
     session.reactorList?.close()
     reactionPickerTarget = null
-    copyLinkDialog = null
+    session.messageLink?.dismissCopyDialog()
     session.messageEdit?.onNavigate(selectedChannelId)
     session.messageDelete?.onNavigate(selectedChannelId)
+  })
+
+  $effect(() => {
+    void nav.state.revision
+    session.messageLink?.dismissCopyDialog()
   })
 
   $effect(() => {
@@ -588,13 +592,20 @@
   })
 
   $effect(() => {
-    const target = route?.organizationId === currentOrganizationId ? route : null
+    const navState = nav.state
+    const target = navState.target?.organizationId === currentOrganizationId ? navState.target : null
     if (!session.messageLink || organizationUnavailable) return
-    session.messageLink.sync(target, (result) => {
-      if (!currentOrganizationId || organizationUnavailable) return
-      channels.selectHint(result.channelId)
-      nav.openSearchResult(currentOrganizationId, result, { replace: true })
-    })
+    const startRevision = navState.revision
+    const isCurrentRevision = () => navigation.get().revision === startRevision
+    session.messageLink.sync(
+      target,
+      (result) => {
+        if (!currentOrganizationId || organizationUnavailable || !isCurrentRevision()) return
+        channels.selectHint(result.channelId)
+        nav.openSearchResult(currentOrganizationId, result, { replace: true })
+      },
+      isCurrentRevision,
+    )
   })
 
   workspaceSearch.mountAnchorSync()
@@ -916,15 +927,25 @@
     })
   }
 
-  async function handleCopyMessageLink(channelId: string, message: Message, opener?: HTMLElement | null) {
-    if (!currentOrganizationId || message.deleted) return
+  function handleCopyMessageLink(channelId: string, message: Message, opener?: HTMLElement | null) {
+    if (!currentOrganizationId || !session.messageLink || message.deleted) return
     const origin = typeof window !== 'undefined' ? window.location.origin : ''
-    const url = buildMessageLinkUrl(origin, currentOrganizationId, channelId, message.id, message.created_seq)
-    if (await copyTextToClipboard(url)) {
-      onannounce?.('リンクをコピーしました')
-    } else {
-      copyLinkDialog = { url, opener: opener ?? null }
-    }
+    const startRevision = navigation.get().revision
+    const startOrganizationId = currentOrganizationId
+    void session.messageLink.copyLink({
+      origin,
+      organizationId: startOrganizationId,
+      channelId,
+      messageId: message.id,
+      createdSeq: message.created_seq,
+      deleted: message.deleted,
+      opener: opener ?? null,
+      isCurrent: () =>
+        navigation.get().revision === startRevision &&
+        currentOrganizationId === startOrganizationId &&
+        !organizationUnavailable,
+      onCopied: () => onannounce?.('リンクをコピーしました'),
+    })
   }
 
   function handleNavigateInApp(target: NavigationTarget) {
@@ -1388,7 +1409,7 @@
     open={copyLinkDialog !== null}
     url={copyLinkDialog?.url ?? ''}
     returnFocusFallback={copyLinkDialog?.opener ?? mainComposerRef}
-    onclose={() => { copyLinkDialog = null }}
+    onclose={() => { session.messageLink?.dismissCopyDialog() }}
   />
   {#if session.reactorList && reactorListState}
     <ReactorListDialog

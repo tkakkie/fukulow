@@ -725,20 +725,22 @@ describe('Workspace search integration (#153)', () => {
 
       const composer = main.querySelector('textarea')!
       const rovingRow = main.querySelector('.ui-message-row[data-focusable="true"][tabindex="0"]')!
+      const copyLinkBtn = queryAll(rovingRow, 'button').find((b) => b.textContent?.trim() === 'リンクをコピー')!
       const panelToggle = queryAll(main, 'button').find((b) => /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/.test(b.getAttribute('aria-label') ?? ''))!
       const backButton = queryAll(main, 'button').find((b) => b.textContent.includes('チャンネルへ戻る'))!
       const searchSubmit = queryAll(main, '[role="search"] button').find((b) => b.textContent.trim() === '検索')!
       const searchInput = main.querySelector('[role="search"] input')!
 
       const composerIdx = tabbables.indexOf(composer)
-      expect(composerIdx).toBeGreaterThanOrEqual(5)
-      // Shift+Tab x1 -> roving Message row, x2 -> panel toggle, x3 -> チャンネルへ戻る (matching e2e/topics.spec.ts & e2e/unread.spec.ts)
-      expect(tabbables[composerIdx - 1]).toBe(rovingRow)
-      expect(tabbables[composerIdx - 2]).toBe(panelToggle)
-      expect(tabbables[composerIdx - 3]).toBe(backButton)
+      expect(composerIdx).toBeGreaterThanOrEqual(6)
+      // Shift+Tab x1 -> active row's copy-link action, x2 -> roving Message row, x3 -> panel toggle, x4 -> チャンネルへ戻る (matching e2e/topics.spec.ts & e2e/unread.spec.ts)
+      expect(tabbables[composerIdx - 1]).toBe(copyLinkBtn)
+      expect(tabbables[composerIdx - 2]).toBe(rovingRow)
+      expect(tabbables[composerIdx - 3]).toBe(panelToggle)
+      expect(tabbables[composerIdx - 4]).toBe(backButton)
       // SearchBar controls precede the view header row in DOM and visual order.
-      expect(tabbables[composerIdx - 4]).toBe(searchSubmit)
-      expect(tabbables[composerIdx - 5]).toBe(searchInput)
+      expect(tabbables[composerIdx - 5]).toBe(searchSubmit)
+      expect(tabbables[composerIdx - 6]).toBe(searchInput)
     } finally {
       await ctx.close()
     }
@@ -844,9 +846,11 @@ describe('Workspace search integration (#153)', () => {
       walk(main)
 
       const rovingRow = main.querySelector(`[data-message-id="${topicMsg2.id}"] .ui-message-row`)!
+      const copyLinkBtn = queryAll(rovingRow, 'button').find((b) => b.textContent?.trim() === 'リンクをコピー')!
       expect(rovingRow.getAttribute('tabindex')).toBe('0')
       const composerIdx = tabbables.indexOf(composer)
-      expect(tabbables[composerIdx - 1]).toBe(rovingRow)
+      expect(tabbables[composerIdx - 1]).toBe(copyLinkBtn)
+      expect(tabbables[composerIdx - 2]).toBe(rovingRow)
 
       // Simulate Shift+Tab landing on rovingRow, press 'r' to open Reply panel without clearing draft, then Escape.
       rovingRow.focus()

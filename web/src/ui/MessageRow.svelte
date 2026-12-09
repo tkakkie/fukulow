@@ -336,7 +336,7 @@
             {#if oncopylink}
               <Button
                 variant="quiet"
-                tabindex={-1}
+                tabindex={linkTabindex}
                 bind:buttonRef={copyLinkBtnRef}
                 onclick={() => oncopylink(copyLinkBtnRef)}
               >

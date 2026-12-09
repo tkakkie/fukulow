@@ -19,6 +19,24 @@ export type MessageLinkState = {
   readonly createdSeq?: number
 }
 
+export type CopyLinkDialogState = {
+  readonly url: string
+  readonly opener: HTMLElement | null
+}
+
+export type CopyMessageLinkRequest = {
+  origin: string
+  organizationId: string
+  channelId: string
+  messageId: string
+  createdSeq: number
+  deleted?: boolean
+  opener?: HTMLElement | null
+  isCurrent?: () => boolean
+  onCopied?: () => void
+  clipboard?: Pick<Clipboard, 'writeText'> | null
+}
+
 const idle: MessageLinkState = { status: 'idle' }
 
 export type MessageLinkReads = {
@@ -63,7 +81,8 @@ export async function copyTextToClipboard(
 
 /**
  * Resolves `?m={message_id}&s={created_seq}` Message links via the existing history API
- * (`before_seq={s+1}&limit=1`) and fences late completions across Organization switches and C8/C9/C10.
+ * (`before_seq={s+1}&limit=1`), owns the clipboard copy effect, and fences late completions
+ * across navigation, Organization switches, Session changes, A9, and C8/C9/C10.
  */
 export function createMessageLink(
   reads: MessageLinkReads,
@@ -71,37 +90,97 @@ export function createMessageLink(
   sync?: ReturnType<typeof createSync>,
 ) {
   let state: MessageLinkState = idle
+  let copyDialog: CopyLinkDialogState | null = null
   let generation = 0
+  let copyGeneration = 0
   let key = ''
   let closed = false
   let activeAbort: AbortController | null = null
-  let lastRequest: { channelId: string; link: MessageLinkTarget; onResolved: (target: SearchResultTarget) => void } | null = null
+  let lastRequest: {
+    channelId: string
+    link: MessageLinkTarget
+    onResolved: (target: SearchResultTarget) => void
+    isCurrent?: () => boolean
+  } | null = null
+  let prevSyncState = sync?.get()
+  const channelResetGen = new Map<string, number>()
   const deadlines = createRequestDeadlines()
   const listeners = new Set<() => void>()
+  const notify = () => {
+    listeners.forEach(listener => listener())
+  }
   const publish = (next: MessageLinkState) => {
     state = next
-    listeners.forEach(listener => listener())
+    notify()
   }
   const abortActive = () => {
     activeAbort?.abort()
     activeAbort = null
   }
+  const bumpChannelReset = (channelId: string) => {
+    channelResetGen.set(channelId, (channelResetGen.get(channelId) ?? 0) + 1)
+  }
+  const invalidateToIdle = () => {
+    generation++
+    key = ''
+    abortActive()
+    deadlines.cancel()
+    if (state.status !== 'idle') publish(idle)
+  }
+  const cancelCopy = () => {
+    copyGeneration++
+    if (copyDialog !== null) {
+      copyDialog = null
+      notify()
+    }
+  }
+  const isChannelBlocked = (channelId: string) =>
+    sync?.get().organization === 'unavailable' ||
+    channelAccess?.isBlocked(channelId) === true ||
+    sync?.get().channels[channelId]?.state === 'unavailable'
+
   const stopAccess = channelAccess?.subscribe(change => {
-    if (closed || state.channelId !== change.channelId) return
-    if (change.kind === 'revoke') {
-      generation++
-      abortActive()
-      deadlines.cancel()
-      publish(idle)
+    if (closed) return
+    if (change.kind === 'revoke' && state.channelId === change.channelId) {
+      invalidateToIdle()
+    } else if (change.kind === 'grant' && change.wasRevoked && state.channelId === change.channelId) {
+      key = ''
+    }
+  })
+  const stopInput = sync?.onInput?.(input => {
+    if (closed) return
+    if (input.type === 'channel_reset') {
+      bumpChannelReset(input.channel)
+      if (state.channelId === input.channel) invalidateToIdle()
+    } else if (input.type === 'channel_unavailable') {
+      if (state.channelId === input.channel) invalidateToIdle()
     }
   })
   const stopSync = sync?.subscribe(() => {
+    const next = sync.get()
+    const prev = prevSyncState
+    prevSyncState = next
     if (closed) return
-    if (sync.get().organization === 'unavailable' && state.status !== 'idle') {
-      generation++
-      abortActive()
-      deadlines.cancel()
-      publish(idle)
+    if (next.organization === 'unavailable' || (prev?.running && !next.running)) {
+      cancelCopy()
+      if (state.status !== 'idle' || activeAbort) invalidateToIdle()
+      return
+    }
+    if (prev && next.historyEpoch !== prev.historyEpoch) {
+      if (state.status !== 'idle' || activeAbort) invalidateToIdle()
+      return
+    }
+    const activeChannel = state.channelId
+    if (activeChannel) {
+      const prevCh = prev?.channels[activeChannel]
+      const nextCh = next.channels[activeChannel]
+      const unavailable = nextCh?.state === 'unavailable' || channelAccess?.isBlocked(activeChannel) === true
+      const reset =
+        (prevCh !== undefined && nextCh === undefined) ||
+        (prevCh?.cursor != null && nextCh?.cursor === null) ||
+        (prevCh !== undefined && nextCh !== undefined && prevCh.versionEpoch !== nextCh.versionEpoch)
+      if (reset) bumpChannelReset(activeChannel)
+      if (unavailable || reset) invalidateToIdle()
     }
   })
 
@@ -110,30 +189,45 @@ export function createMessageLink(
     link: MessageLinkTarget,
     onResolved: (target: SearchResultTarget) => void,
     retry = false,
+    isCurrent?: () => boolean,
   ) {
-    const nextKey = `${channelId}:${link.messageId}:${link.createdSeq}`
+    const nextKey = link.invalid
+      ? `${channelId}:invalid:${link.messageId}:${link.createdSeq}`
+      : `${channelId}:${link.messageId}:${link.createdSeq}`
     if (closed || (!retry && nextKey === key)) return
     key = nextKey
-    lastRequest = { channelId, link, onResolved }
+    lastRequest = { channelId, link, onResolved, isCurrent }
     const mine = ++generation
     abortActive()
     deadlines.cancel()
 
-    if (!link.messageId || !Number.isSafeInteger(link.createdSeq) || link.createdSeq < 1) {
-      publish({ status: 'not_found', channelId, messageId: link.messageId, createdSeq: link.createdSeq })
+    if (isChannelBlocked(channelId)) {
+      publish(idle)
       return
     }
-    if (sync?.get().organization === 'unavailable' || channelAccess?.isRevoked(channelId)) {
-      publish(idle)
+    if (
+      link.invalid ||
+      !link.messageId ||
+      /[/\s\u0000-\u001f]/.test(link.messageId) ||
+      !Number.isSafeInteger(link.createdSeq) ||
+      link.createdSeq < 1
+    ) {
+      if (isCurrent && !isCurrent()) return
+      publish({ status: 'not_found', channelId, messageId: link.messageId, createdSeq: link.createdSeq })
       return
     }
 
     const accessGen = channelAccess?.generation(channelId)
+    const startSync = sync?.get()
+    const startRunning = startSync?.running === true
+    const startHistoryEpoch = startSync?.historyEpoch
+    const startChannelVersionEpoch = startSync?.channels[channelId]?.versionEpoch
+    const startChannelResetGen = channelResetGen.get(channelId) ?? 0
     const abort = new AbortController()
     activeAbort = abort
     publish({ status: 'loading', channelId, messageId: link.messageId, createdSeq: link.createdSeq })
 
-    const historyGeneration = sync?.get().historyGeneration
+    const historyGeneration = startSync?.historyGeneration
     const query: ListMessagesQuery = {
       before_seq: link.createdSeq + 1,
       limit: 1,
@@ -145,11 +239,19 @@ export function createMessageLink(
       { timeoutMs: 10_000 },
     )
 
+    const currentSync = sync?.get()
+    const currentChannel = currentSync?.channels[channelId]
     if (
       closed ||
       mine !== generation ||
-      (channelAccess && accessGen !== undefined && !channelAccess.isCurrent(channelId, accessGen)) ||
-      sync?.get().organization === 'unavailable'
+      (isCurrent && !isCurrent()) ||
+      (channelAccess && (channelAccess.isBlocked(channelId) || (accessGen !== undefined && !channelAccess.isCurrent(channelId, accessGen)))) ||
+      currentSync?.organization === 'unavailable' ||
+      (startRunning && currentSync?.running === false) ||
+      (startHistoryEpoch !== undefined && currentSync?.historyEpoch !== startHistoryEpoch) ||
+      currentChannel?.state === 'unavailable' ||
+      (startChannelVersionEpoch !== undefined && currentChannel?.versionEpoch !== startChannelVersionEpoch) ||
+      (channelResetGen.get(channelId) ?? 0) !== startChannelResetGen
     ) {
       return
     }
@@ -184,8 +286,7 @@ export function createMessageLink(
       publish({ status: 'not_found', channelId, messageId: link.messageId, createdSeq: link.createdSeq })
       return
     }
-    const channelState = sync?.get().channels[channelId]
-    const resolved = channelState ? knownMessageState(channelState, undefined, raw) : raw
+    const resolved = currentChannel ? knownMessageState(currentChannel, undefined, raw) : raw
     if (!resolved || resolved.deleted) {
       publish({ status: 'not_found', channelId, messageId: link.messageId, createdSeq: link.createdSeq })
       return
@@ -202,13 +303,53 @@ export function createMessageLink(
     })
   }
 
+  async function copyLink(req: CopyMessageLinkRequest): Promise<'copied' | 'fallback' | 'ignored'> {
+    if (
+      closed ||
+      req.deleted ||
+      !req.organizationId ||
+      !req.channelId ||
+      sync?.get().organization === 'unavailable' ||
+      (req.isCurrent && !req.isCurrent())
+    ) {
+      return 'ignored'
+    }
+    const mine = ++copyGeneration
+    const url = buildMessageLinkUrl(req.origin, req.organizationId, req.channelId, req.messageId, req.createdSeq)
+    const copied = await copyTextToClipboard(url, req.clipboard)
+    if (
+      closed ||
+      mine !== copyGeneration ||
+      sync?.get().organization === 'unavailable' ||
+      (req.isCurrent && !req.isCurrent())
+    ) {
+      return 'ignored'
+    }
+    if (copied) {
+      if (copyDialog !== null) {
+        copyDialog = null
+        notify()
+      }
+      req.onCopied?.()
+      return 'copied'
+    }
+    copyDialog = { url, opener: req.opener ?? null }
+    notify()
+    return 'fallback'
+  }
+
   return {
     get: () => state,
+    getCopyDialog: () => copyDialog,
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
-    sync(target: NavigationTarget | null, onResolved: (result: SearchResultTarget) => void) {
+    sync(
+      target: NavigationTarget | null,
+      onResolved: (result: SearchResultTarget) => void,
+      isCurrent?: () => boolean,
+    ) {
       if (closed) return
       if (!target?.channelId || !target.messageLink) {
         if (key !== '' || state.status !== 'idle') {
@@ -221,13 +362,15 @@ export function createMessageLink(
         }
         return
       }
-      void runResolve(target.channelId, target.messageLink, onResolved)
+      void runResolve(target.channelId, target.messageLink, onResolved, false, isCurrent)
     },
     resolve: runResolve,
     retry() {
       if (closed || !lastRequest) return
-      void runResolve(lastRequest.channelId, lastRequest.link, lastRequest.onResolved, true)
+      void runResolve(lastRequest.channelId, lastRequest.link, lastRequest.onResolved, true, lastRequest.isCurrent)
     },
+    copyLink,
+    dismissCopyDialog: cancelCopy,
     resetHistory() {
       if (closed) return
       const pending = state.status === 'loading' ? lastRequest : null
@@ -236,16 +379,20 @@ export function createMessageLink(
       abortActive()
       deadlines.cancel()
       publish(idle)
-      if (pending) void runResolve(pending.channelId, pending.link, pending.onResolved, true)
+      if (pending) void runResolve(pending.channelId, pending.link, pending.onResolved, true, pending.isCurrent)
     },
     close() {
       closed = true
       generation++
+      copyGeneration++
       key = ''
       lastRequest = null
+      state = idle
+      copyDialog = null
       abortActive()
       deadlines.cancel()
       stopAccess?.()
+      stopInput?.()
       stopSync?.()
       listeners.clear()
     },

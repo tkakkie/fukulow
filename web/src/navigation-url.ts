@@ -3,6 +3,7 @@ export type PanelTarget = PanelTab | `reply:${string}`
 export type MessageLinkTarget = {
   messageId: string
   createdSeq: number
+  invalid?: true
 }
 export type NavigationTarget = {
   organizationId: string
@@ -32,11 +33,15 @@ export function parseNavigation(url: string): NavigationTarget | null {
     if (ids.some(id => id !== null && (!id || /[/\u0000-\u001f]/.test(id)))) return null
     const panel = searchParams.get('panel')
     const validPanel = panel === 'topics' || panel === 'overview' || panel === 'members' || /^reply:[^/\s]+$/.test(panel ?? '')
+    const hasMessageLinkIntent = searchParams.has('m') || searchParams.has('s')
     const rawMessageId = searchParams.get('m')
     const createdSeq = parseCreatedSeq(searchParams.get('s'))
-    const messageLink = ids[1] && isValidMessageId(rawMessageId) && createdSeq !== null
-      ? { messageId: rawMessageId, createdSeq }
-      : undefined
+    const messageLink: MessageLinkTarget | undefined =
+      ids[1] && isValidMessageId(rawMessageId) && createdSeq !== null
+        ? { messageId: rawMessageId, createdSeq }
+        : ids[1] && hasMessageLinkIntent
+          ? { messageId: rawMessageId ?? '', createdSeq: createdSeq ?? 0, invalid: true }
+          : undefined
     return {
       organizationId: ids[0]!,
       channelId: ids[1] ?? null,
@@ -54,7 +59,11 @@ export function parseInAppUrl(href: string, currentOrigin: string): NavigationTa
     const parsed = new URL(href)
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
     if (parsed.origin !== currentOrigin) return null
-    return parseNavigation(parsed.href)
+    const target = parseNavigation(parsed.href)
+    if (!target) return null
+    if (target.messageLink?.invalid) return null
+    if (!target.channelId && (parsed.searchParams.has('m') || parsed.searchParams.has('s'))) return null
+    return target
   } catch { return null }
 }
 
@@ -67,7 +76,7 @@ export function serializeNavigation(target: NavigationTarget): string {
   if (target.panel) {
     queryParts.push(`panel=${target.panel.startsWith('reply:') ? `reply:${encodeURIComponent(target.panel.slice(6))}` : target.panel}`)
   }
-  if (target.messageLink && isValidMessageId(target.messageLink.messageId) &&
+  if (target.messageLink && !target.messageLink.invalid && isValidMessageId(target.messageLink.messageId) &&
       Number.isSafeInteger(target.messageLink.createdSeq) && target.messageLink.createdSeq >= 1) {
     queryParts.push(`m=${encodeURIComponent(target.messageLink.messageId)}`)
     queryParts.push(`s=${target.messageLink.createdSeq}`)

@@ -37,7 +37,7 @@ describe('navigation URLs', () => {
     for (const path of ['/', '/o/a/c/b/extra', '/o/%/c/b', '/o/a/c/%2F']) expect(parseNavigation(path)).toBeNull()
     expect(parseNavigation('/o/foreign/c/private?panel=unknown')).toEqual({ organizationId: 'foreign', channelId: 'private', topicId: null, panel: null })
   })
-  it('round trips message link m/s query parameters and ignores malformed values', () => {
+  it('round trips message link m/s query parameters and marks malformed channel links invalid', () => {
     const withLink: NavigationTarget = {
       ...base,
       messageLink: { messageId: 'msg-123', createdSeq: 42 },
@@ -62,12 +62,14 @@ describe('navigation URLs', () => {
       '/o/org/c/channel?m=msg-123&s=1.5',
       '/o/org/c/channel?m=bad/id&s=42',
       '/o/org/c/channel?m=bad%20id&s=42',
-      '/o/org?m=msg-123&s=42',
     ]) {
-      expect(parseNavigation(malformed)?.messageLink, malformed).toBeUndefined()
+      const parsed = parseNavigation(malformed)
+      expect(parsed?.messageLink?.invalid, malformed).toBe(true)
+      expect(serializeNavigation(parsed!), malformed).toBe('/o/org/c/channel')
     }
+    expect(parseNavigation('/o/org?m=msg-123&s=42')?.messageLink).toBeUndefined()
   })
-  it('parseInAppUrl accepts only same-origin valid app URLs', () => {
+  it('parseInAppUrl accepts only same-origin valid app URLs and rejects malformed message links', () => {
     const origin = 'https://chat.example.com'
     expect(parseInAppUrl('https://chat.example.com/o/org/c/ch?m=m1&s=7', origin)).toEqual({
       organizationId: 'org',
@@ -89,6 +91,11 @@ describe('navigation URLs', () => {
       'https://chat.example.com/invite/token',
       'https://chat.example.com/',
       'mailto:user@example.com',
+      'https://chat.example.com/o/org/c/ch?m=m1',
+      'https://chat.example.com/o/org/c/ch?s=7',
+      'https://chat.example.com/o/org/c/ch?m=m1&s=0',
+      'https://chat.example.com/o/org/c/ch?m=bad/id&s=7',
+      'https://chat.example.com/o/org?m=m1&s=7',
     ]) {
       expect(parseInAppUrl(externalOrNonApp, origin), externalOrNonApp).toBeNull()
     }

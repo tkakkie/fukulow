@@ -1,8 +1,8 @@
 import { expect, test } from '@playwright/test'
+import type { components } from '../src/api-schema.d.ts'
 import { createChannel, secretSafe, signInOwner } from './helpers.ts'
 
-test('copying a Topic Message link, moving the chain, and opening the link lands in the new Topic with highlight', async ({ page, context }) => {
-  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+test('copying a Topic Message link, moving the chain, and opening the link lands in the new Topic with highlight', async ({ page }) => {
   const org = await signInOwner(page.request)
   const channel = await createChannel(page.request, org, `リンク1552-${crypto.randomUUID()}`)
   const sourceTopic = `移動元-${crypto.randomUUID().slice(0, 8)}`
@@ -17,15 +17,21 @@ test('copying a Topic Message link, moving the chain, and opening the link lands
     },
   }))
   expect(sendRes.status()).toBe(201)
-  const msg = await secretSafe(() => sendRes.json()) as { id: string; created_seq: number; topic_id: string; version: number }
+  const msg = await secretSafe(() => sendRes.json()) as components['schemas']['Message']
 
-  // Open the Topic view and copy the Message link.
+  // Open the Topic view and copy the Message link via the fallback dialog (Permissions-Policy blocks clipboard-write).
   await page.goto(`/o/${org}/c/${channel.id}/t/${msg.topic_id}`)
   const row = page.locator('article.ui-message-row', { hasText: '移動前トピックのメッセージ' })
   await expect(row).toBeVisible()
   await row.getByRole('button', { name: 'リンクをコピー', exact: true }).click()
-  const copiedUrl = await page.evaluate(() => navigator.clipboard.readText())
+  const dialog = page.getByRole('dialog', { name: 'メッセージへのリンク' })
+  await expect(dialog).toBeVisible()
+  const urlInput = dialog.getByLabel('メッセージへのリンク', { exact: true })
+  await expect(urlInput).toHaveAttribute('readonly', '')
+  const copiedUrl = await urlInput.inputValue()
   expect(copiedUrl).toContain(`/o/${org}/c/${channel.id}?m=${msg.id}&s=${msg.created_seq}`)
+  await dialog.getByRole('button', { name: '閉じる', exact: true }).click()
+  await expect(dialog).toBeHidden()
 
   // Move the chain to destTopic.
   const moveRes = await secretSafe(() => page.request.post(`/api/v1/orgs/${org}/channels/${channel.id}/messages/${msg.id}/move`, {
@@ -54,7 +60,7 @@ test('private-Channel non-member and Guest without grant see channel unavailable
     data: { name: `非公開1552-${crypto.randomUUID()}`, visibility: 'private' },
   }))
   expect(privateRes.status()).toBe(201)
-  const privateChannel = await secretSafe(() => privateRes.json()) as { id: string }
+  const privateChannel = await secretSafe(() => privateRes.json()) as components['schemas']['Channel']
 
   const publicChannel = await createChannel(page.request, org, `公開1552-${crypto.randomUUID()}`)
 
@@ -62,24 +68,24 @@ test('private-Channel non-member and Guest without grant see channel unavailable
     data: { client_message_id: crypto.randomUUID(), body: '非公開の秘密メッセージ' },
   }))
   expect(privMsgRes.status()).toBe(201)
-  const privMsg = await secretSafe(() => privMsgRes.json()) as { id: string; created_seq: number }
+  const privMsg = await secretSafe(() => privMsgRes.json()) as components['schemas']['Message']
 
   const pubMsgRes = await secretSafe(() => page.request.post(`${base}/channels/${publicChannel.id}/messages`, {
     data: { client_message_id: crypto.randomUUID(), body: '公開チャンネルのメッセージ' },
   }))
   expect(pubMsgRes.status()).toBe(201)
-  const pubMsg = await secretSafe(() => pubMsgRes.json()) as { id: string; created_seq: number }
+  const pubMsg = await secretSafe(() => pubMsgRes.json()) as components['schemas']['Message']
 
   // Invite a regular Member (not added to the private Channel) and a Guest (no grant on public Channel).
   const memberEmail = `member1552-${crypto.randomUUID()}@example.invalid`
   const memberInviteRes = await secretSafe(() => page.request.post(`${base}/invites`, { data: { email: memberEmail, role: 'member' } }))
   expect(memberInviteRes.ok()).toBe(true)
-  const memberInvite = await secretSafe(() => memberInviteRes.json()) as { token: string }
+  const memberInvite = await secretSafe(() => memberInviteRes.json()) as components['schemas']['InviteResponse']
 
   const guestEmail = `guest1552-${crypto.randomUUID()}@example.invalid`
   const guestInviteRes = await secretSafe(() => page.request.post(`${base}/invites`, { data: { email: guestEmail, role: 'guest' } }))
   expect(guestInviteRes.ok()).toBe(true)
-  const guestInvite = await secretSafe(() => guestInviteRes.json()) as { token: string }
+  const guestInvite = await secretSafe(() => guestInviteRes.json()) as components['schemas']['InviteResponse']
 
   const memberContext = await browser.newContext()
   const guestContext = await browser.newContext()
