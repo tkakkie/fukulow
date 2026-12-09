@@ -4,10 +4,15 @@ use sqlx::{
 };
 use std::{env, time::Duration};
 
+mod split;
+pub use split::AppPools;
+use split::PoolSplit;
+
 /// Application pool configuration; one-shot owner commands use a separate pool.
 pub struct PoolConfig {
     max_connections: u32,
     acquire_timeout: Duration,
+    split: PoolSplit,
 }
 
 impl PoolConfig {
@@ -19,9 +24,12 @@ impl PoolConfig {
                 Err(env::VarError::NotUnicode(_)) => Err(format!("{name} must be valid UTF-8")),
             }
         }
-        Self::configured(
+        Self::configured_split(
             optional("FUKULOW_DB_MAX_CONNECTIONS")?.as_deref(),
             optional("FUKULOW_DB_ACQUIRE_TIMEOUT_MS")?.as_deref(),
+            optional("FUKULOW_DB_SEND_CONNECTIONS")?.as_deref(),
+            optional("FUKULOW_DB_SEND_PREFLIGHT_CONNECTIONS")?.as_deref(),
+            optional("FUKULOW_CHANNEL_LIST_CONCURRENCY")?.as_deref(),
         )
         .map_err(Into::into)
     }
@@ -29,6 +37,16 @@ impl PoolConfig {
     pub fn configured(
         max_connections: Option<&str>,
         acquire_timeout_ms: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        Self::configured_split(max_connections, acquire_timeout_ms, None, None, None)
+    }
+
+    fn configured_split(
+        max_connections: Option<&str>,
+        acquire_timeout_ms: Option<&str>,
+        send: Option<&str>,
+        preflight: Option<&str>,
+        channel_list_concurrency: Option<&str>,
     ) -> Result<Self, &'static str> {
         let max_connections = match max_connections {
             None => 20,
@@ -49,45 +67,70 @@ impl PoolConfig {
         Ok(Self {
             max_connections,
             acquire_timeout: Duration::from_millis(acquire_timeout_ms),
+            split: PoolSplit::configured(
+                max_connections,
+                send,
+                preflight,
+                channel_list_concurrency,
+            )?,
         })
     }
 
     /// Crate-only: app pools are built with `connect`/`connect_with` so their
     /// connections carry the session startup parameters.
-    pub(crate) fn options(self) -> PgPoolOptions {
+    pub(super) fn options(&self) -> PgPoolOptions {
         PgPoolOptions::new()
             .max_connections(self.max_connections)
             .acquire_timeout(self.acquire_timeout)
     }
 
+    pub async fn connect_app_pools(&self, url: &str) -> Result<AppPools, sqlx::Error> {
+        self.connect_split_with(url.parse()?).await
+    }
+
+    pub async fn connect_receipt_purger(&self, url: &str) -> Result<PgPool, sqlx::Error> {
+        self.options()
+            .max_connections(1)
+            .connect_with(session(url.parse()?))
+            .await
+    }
+
+    /// Single-pool setup for connection diagnostics.
     pub async fn connect(self, url: &str) -> Result<PgPool, sqlx::Error> {
         self.connect_with(url.parse()?).await
     }
 
-    /// Builds an application pool. Every app pool must be built here so its
-    /// connections carry the session startup parameters.
     pub async fn connect_with(self, options: PgConnectOptions) -> Result<PgPool, sqlx::Error> {
         self.options().connect_with(session(options)).await
     }
 
     pub async fn validate_app_role(pool: &PgPool) -> Result<(), Box<dyn std::error::Error>> {
-        let mut connection = super::acquire(pool).await.map_err(|_| APP_ROLE_ERROR)?;
+        Self::validate_role_on(pool, super::PoolKind::General).await
+    }
+
+    async fn validate_role_on(
+        pool: &PgPool,
+        kind: super::PoolKind,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut connection = super::acquire_from(pool, kind)
+            .await
+            .map_err(|_| APP_ROLE_ERROR)?;
         validate_app_role(&mut connection).await.map_err(Into::into)
     }
 
     /// Startup check: fails unless app connections carry the session settings.
     pub async fn validate_session(pool: &PgPool) -> Result<(), Box<dyn std::error::Error>> {
-        validate_session_settings(pool).await
+        validate_session_settings(pool, super::PoolKind::General).await
     }
 }
 
 const APP_ROLE_ERROR: &str = "App database role must be a non-superuser without BYPASSRLS, \
-    CREATEROLE, CREATEDB, ownership of relations in public, or role memberships in either direction";
+    CREATEROLE, CREATEDB, REPLICATION, ownership of relations in public, or role memberships in either direction";
 
 async fn validate_app_role(connection: &mut PgConnection) -> Result<(), &'static str> {
     // The current database owner is an implicit member of pg_database_owner.
     let restricted: bool = sqlx::query_scalar(
-        "SELECT NOT (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb)
+        "SELECT NOT (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication)
             AND NOT EXISTS (
                 SELECT FROM pg_catalog.pg_class c
                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -123,11 +166,14 @@ pub(super) fn session(options: PgConnectOptions) -> PgConnectOptions {
 
 /// Fails startup unless app connections actually carry the session settings,
 /// so a misconfigured connection cannot run unbounded statements.
-async fn validate_session_settings(pool: &PgPool) -> Result<(), Box<dyn std::error::Error>> {
+async fn validate_session_settings(
+    pool: &PgPool,
+    kind: super::PoolKind,
+) -> Result<(), Box<dyn std::error::Error>> {
     let settings: (String, String) =
         sqlx::query_as("SELECT current_setting('statement_timeout'), current_setting('jit')")
             .fetch_one(
-                &mut *super::acquire(pool)
+                &mut *super::acquire_from(pool, kind)
                     .await
                     .map_err(|_| "Cannot acquire session settings connection")?,
             )

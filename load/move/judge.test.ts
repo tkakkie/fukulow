@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { infrastructureFailure, judge, laneProblems, limitDecision, type Measurement, type Result, type Verdict } from './judge.ts';
-import { formalSizes, plan, steps, moveLimits, moveInterval, tombstones, type Arm, type Cell, type Part } from './plan.ts';
+import { armInvalid, firstArmInvalid as movedFirstArmInvalid, infrastructureFailure, judge, laneProblems, limitDecision,
+  rehearsalChecks as movedRehearsalChecks, statusFlags as movedStatusFlags, verdictInvalid as movedVerdictInvalid,
+  type Measurement, type Result, type Verdict } from './judge.ts';
+import { formalSizes, plan, rehearsalPlan, stepId, steps, moveLimits, moveInterval, tombstones, type Arm, type Cell, type Part, type Plan } from './plan.ts';
 import type { Lane } from './metrics.ts';
 import { canRerun, checkImageRevision } from './run.ts';
 
@@ -44,6 +46,118 @@ function step(r: Result[], part: Part, size: number, arm: Arm = 'move', round = 
   return r.find(row => row.part === part && row.size === size && row.arm === arm && row.round === round)!;
 }
 const measurement = (r: Result[], part: Part, size: number, arm?: Arm, round?: number) => step(r, part, size, arm, round).attempts[0].measurement!;
+
+// #1239 reference implementations from run.ts before the move.
+export function firstArmInvalid(p: Plan, diagnostic: boolean, row: Result) {
+  return diagnostic ? [] : armInvalid(p, row, row.attempts.at(-1));
+}
+
+export function rehearsalChecks(p: Plan, results: Result[]) {
+  const arms = results.map(row => ({ step: stepId(row), problems: armInvalid(p, row, row.attempts.at(-1)) }));
+  const rehearsed = (part: string, size: number, round: number) => results.some(row => row.part === part && row.size === size && row.round === round);
+  const functional = judge(p, results, true).rows.flatMap(row => row.rounds
+    .filter(round => rehearsed(row.part, row.size, round.round) && round.functional.status !== 'PASS')
+    .map(round => ({ step: `${row.part}-${row.size}-r${round.round}-functional`,
+      problems: round.functional.reasons.length ? round.functional.reasons : [round.functional.status] })));
+  return [...arms, ...functional];
+}
+
+export function verdictInvalid(p: Plan, results: Result[], verdict: ReturnType<typeof judge>) {
+  return !(['PASS', 'FAIL'] as string[]).includes(verdict.overall)
+    || verdict.rows.some(row => row.rounds.some(round => round.status === 'INVALID' || round.functional.status === 'INVALID'))
+    || results.some(row => armInvalid(p, row, row.attempts.at(-1)).length > 0);
+}
+
+export function statusFlags(o: { passed: boolean; finished: boolean; cleanupIssues: number; stoppedEarly: boolean; armProblem: boolean;
+  diagnostic?: boolean; diagnosticIncomplete: boolean; judged?: { p: Plan; results: Result[]; verdict: ReturnType<typeof judge> } }) {
+  const incomplete = !o.finished || o.cleanupIssues > 0 || o.stoppedEarly || o.diagnosticIncomplete;
+  return { failed: !o.passed || incomplete || o.armProblem,
+    invalidEvidence: incomplete || o.diagnostic === true || (o.judged !== undefined && verdictInvalid(o.judged.p, o.judged.results, o.judged.verdict)) };
+}
+
+test('firstArmInvalid matches the original on the same first arms', () => {
+  const all = results();
+  const valid = step(all, 'A', 1);
+  const unjudged = step(all, 'D', 100, 'baseline');
+  const invalid = { ...valid, attempts: [{ problem: 'fixture failed' }] };
+  assert.equal(selected(judge(formal, all, true), 'A', 1).rounds[0].status, 'PASS');
+  assert.equal(selected(judge(formal, [unjudged], true), 'D', 100).rounds[0].status, 'NOT EVALUATED');
+  assert.equal(selected(judge(formal, [invalid], true), 'A', 1).rounds[0].status, 'INVALID');
+  for (const row of [valid, unjudged, invalid, { ...valid, attempts: [] }]) {
+    for (const diagnostic of [false, true]) {
+      assert.deepEqual(movedFirstArmInvalid(formal, diagnostic, row), firstArmInvalid(formal, diagnostic, row));
+    }
+  }
+});
+
+test('rehearsalChecks matches the original on the same rehearsed arms', () => {
+  const p = rehearsalPlan();
+  const all = results(p);
+  const baseline = step(all, 'D', 100, 'baseline');
+  const move = step(all, 'D', 100);
+  const invalid = { ...move, attempts: [{ problem: 'fixture failed' }] };
+  const failed = { ...move, attempts: [{ measurement: { ...move.attempts[0].measurement!, moveVerified: false } }] };
+  const cases = [
+    { rows: [baseline, move], functional: 'PASS' },
+    { rows: [baseline, failed], functional: 'FAIL' },
+    { rows: [baseline, invalid], functional: 'INVALID' },
+    { rows: [baseline], functional: 'NOT EVALUATED' },
+  ];
+  for (const { rows, functional } of cases) {
+    const round = selected(judge(p, rows, true), 'D', 100).rounds[0];
+    assert.equal(round.functional.status, functional);
+    assert.equal(round.status, 'NOT EVALUATED');
+    assert.deepEqual(movedRehearsalChecks(p, rows), rehearsalChecks(p, rows), functional);
+  }
+});
+
+function validityCases() {
+  const pass = results();
+  const fail = results();
+  measurement(fail, 'D', 100).moveVerified = false;
+  const invalid = results();
+  measurement(invalid, 'D', 100, 'baseline').lanes.reader!.droppedIterations = 1;
+  const mixedRounds = results();
+  measurement(mixedRounds, 'D', 100).moveVerified = false;
+  measurement(mixedRounds, 'D', 100, 'baseline', 2).lanes.reader!.droppedIterations = 1;
+  const mixedArms = results();
+  measurement(mixedArms, 'D', 100).moveVerified = false;
+  measurement(mixedArms, 'D', 100, 'baseline').lanes.reader!.droppedIterations = 1;
+  return [
+    { name: 'valid PASS', rows: pass, complete: true, overall: 'PASS', invalidEvidence: false },
+    { name: 'valid FAIL', rows: fail, complete: true, overall: 'FAIL', invalidEvidence: false },
+    { name: 'INVALID', rows: invalid, complete: true, overall: 'INVALID', invalidEvidence: true },
+    { name: 'NOT EVALUATED', rows: pass, complete: false, overall: 'NOT EVALUATED', invalidEvidence: true },
+    { name: 'FAIL with an INVALID round', rows: mixedRounds, complete: true, overall: 'FAIL', invalidEvidence: true },
+    { name: 'FAIL with an INVALID arm in the same round', rows: mixedArms, complete: true, overall: 'FAIL', invalidEvidence: true },
+  ];
+}
+
+test('verdictInvalid matches the original on the same results and verdicts', () => {
+  for (const { name, rows, complete, overall, invalidEvidence } of validityCases()) {
+    const verdict = judge(formal, rows, complete);
+    assert.equal(verdict.overall, overall, name);
+    const original = verdictInvalid(formal, rows, verdict);
+    assert.equal(original, invalidEvidence, name);
+    assert.equal(movedVerdictInvalid(formal, rows, verdict), original, name);
+  }
+});
+
+test('statusFlags matches the original on the same validity and run inputs', () => {
+  const finished = { finished: true, cleanupIssues: 0, stoppedEarly: false, armProblem: false, diagnosticIncomplete: false };
+  for (const { name, rows, complete, overall, invalidEvidence } of validityCases()) {
+    const verdict = judge(formal, rows, complete);
+    const input = { ...finished, passed: overall === 'PASS', judged: { p: formal, results: rows, verdict } };
+    const original = statusFlags(input);
+    assert.deepEqual(original, { failed: !input.passed, invalidEvidence }, name);
+    assert.deepEqual(movedStatusFlags(input), original, name);
+  }
+  const passed = { ...finished, passed: true };
+  for (const input of [passed, { ...passed, finished: false }, { ...passed, cleanupIssues: 1 }, { ...passed, stoppedEarly: true },
+    { ...passed, armProblem: true }, { ...passed, diagnostic: true }, { ...passed, diagnostic: true, diagnosticIncomplete: true }]) {
+    assert.deepEqual(movedStatusFlags(input), statusFlags(input));
+  }
+});
 
 test('formal fixture dimensions, Move frequencies, and three alternating rounds are fixed', () => {
   assert.equal(formal.members, 4000);

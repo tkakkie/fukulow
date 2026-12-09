@@ -1,18 +1,5 @@
-use fukulow_server::AppState;
-use sqlx::PgPool;
+use fukulow_server::{AppState, database::AppPools};
 
-pub fn app_state(pool: PgPool) -> AppState {
-    AppState {
-        pool,
-        shutdown: Default::default(),
-        cookie_secure: true,
-        setup_token: "setup-token-test-only".into(),
-        sign_in_throttle: Default::default(),
-        account_security_throttle: Default::default(),
-        message_delivery: Default::default(),
-        session_changes: Default::default(),
-        session_cleanup: Default::default(),
-        ws_allowed_origins: Default::default(),
-        socket_gate: Default::default(),
-    }
+pub fn app_state(pools: AppPools) -> AppState {
+    AppState::new(pools, "setup-token-test-only".into(), Default::default())
 }

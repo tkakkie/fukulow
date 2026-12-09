@@ -5,7 +5,7 @@ import { containerCpuArgs } from '../harness-core/frequency-container-args.ts';
 import { measurementSlice, sets796 } from '../harness-core/frequency-layout.ts';
 import type { OnOutput, RunChild } from './child.ts';
 import { placementGateCommand, placementGateFile, placementGateMount } from './placement-gate.ts';
-import { docker, sleep } from './stack.ts';
+import { command, docker, sleep } from './stack.ts';
 import { workloadLabelArgs } from './ubuntu-options.ts';
 
 type Role = 'server' | 'client';
@@ -13,6 +13,7 @@ export type Placement = { name: string; role: Role; expected: number[]; configur
 export type VerifyPlacement = (name: string, role: Role) => void;
 
 export const composePlacement = { cgroup_parent: measurementSlice, cpuset: cpuList(sets796.server) };
+export const placementInspectFormat = '[{{.State.Pid}},{{json .HostConfig.CpusetCpus}},{{json .HostConfig.CgroupParent}},{{json .Id}}]';
 export class PlacementError extends Error {}
 
 export function placementProblem(entry: Placement) {
@@ -27,8 +28,7 @@ export function verifyContainer(name: string, role: Role, save: (entry: Placemen
   inspect = docker, read = (path: string) => readFileSync(path, 'utf8')) {
   const entry: Placement = { name, role, expected: sets796[role] };
   try {
-    const [pid, configured, parent, id] = JSON.parse(inspect('inspect', '--format',
-      '[{{.State.Pid}},{{json .HostConfig.CpusetCpus}},{{json .HostConfig.CgroupParent}},{{json .Id}}]', name));
+    const [pid, configured, parent, id] = JSON.parse(inspect('inspect', '--format', placementInspectFormat, name));
     entry.parent = parent;
     if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('container is not running');
     entry.configured = parseCpuList(configured);
@@ -42,19 +42,20 @@ export function verifyContainer(name: string, role: Role, save: (entry: Placemen
   }
   save(entry);
   if (entry.problem) throw new PlacementError(`INVALID placement for ${name || role}: ${entry.problem}`);
+  return entry;
 }
 
 // Keep the container's initial process in place until the host reads back its effective masks.
 // The verified shell replaces itself with the workload, preserving its process affinity.
 export async function runPlacedClient(o: { name: string; dir: string; options: string[]; image: string; argv: string[];
-  run: RunChild; verify: VerifyPlacement; timeoutMs: number; onOutput?: OnOutput }) {
+  run: RunChild; verify: VerifyPlacement; timeoutMs: number; onOutput?: OnOutput; createEnv?: NodeJS.ProcessEnv }) {
   const gate = join(o.dir, placementGateFile);
   let started: ReturnType<RunChild> | undefined;
   let stopped = false;
   try {
-    docker('create', '--name', o.name, '--pull', 'never', ...workloadLabelArgs, ...containerCpuArgs('client'),
+    command('docker', ['create', '--name', o.name, '--pull', 'never', ...workloadLabelArgs, ...containerCpuArgs('client'),
       '-v', `${o.dir}:${placementGateMount}:ro`, ...o.options, '--entrypoint', '/bin/sh', o.image,
-      '-c', placementGateCommand, 'slice5-client', ...o.argv);
+      '-c', placementGateCommand, 'slice5-client', ...o.argv], undefined, o.createEnv);
     started = o.run('docker', ['start', '--attach', o.name], { name: o.name, timeoutMs: o.timeoutMs, onOutput: o.onOutput })
       .finally(() => { stopped = true; });
     void started.catch(() => {});

@@ -59,25 +59,74 @@ async fn replay_hydration_work_is_bounded_by_page_positions(pool: PgPool) {
     let authorized = crate::database::organization_statement_sql(&log::authorized_page_sql());
     let gap = crate::database::organization_statement_sql(&log::replay_page_sql());
     let mut failures = Vec::new();
-    for (id, size) in channels {
-        let tip = 2 * size;
-        for (depth, after) in [("deep", tip / 2), ("recent", tip - 60)] {
-            for mode in ["force_generic_plan", "force_custom_plan"] {
-                for (path, sql, limit) in [
-                    ("HTTP", &authorized, REPLAY_PAGE_SIZE + 1),
-                    ("subscribe", &authorized, REPLAY_PAGE_SIZE),
-                    ("gap", &gap, REPLAY_PAGE_SIZE),
-                ] {
-                    let scope = if path == "gap" {
-                        format!("'{org}','{id}'")
-                    } else {
-                        format!("'{org}','{sender}',0,'{id}'")
-                    };
-                    let plan =
-                        explain_replay(&app, mode, sql, &format!("{scope},{after},{tip},{limit}"))
-                            .await;
-                    let case = format!("{tip} Messages {depth} {mode} {path}");
-                    check_page_work(&plan[0]["Plan"], &case, limit, &mut failures);
+    for kind in ["move", "edit/delete", "reaction", "overlap", "sparse"] {
+        if kind == "edit/delete" {
+            sqlx::query("UPDATE channel_log SET kind=CASE WHEN event_seq % 3 = 1 THEN 'delete' ELSE 'edit' END, destination_topic_id=NULL WHERE organization_id=$1")
+                .bind(org).execute(&pool).await.unwrap();
+            sqlx::query(
+                "UPDATE messages SET version=seq+1, deleted=(seq % 3 = 0) WHERE organization_id=$1",
+            )
+            .bind(org)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        if kind == "reaction" {
+            sqlx::query("UPDATE channel_log SET kind='reaction', destination_topic_id=NULL, emoji='👍', present=true WHERE organization_id=$1")
+                .bind(org).execute(&pool).await.unwrap();
+            sqlx::query("UPDATE messages SET reactions_version=seq+1 WHERE organization_id=$1")
+                .bind(org)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO message_reaction_counts (organization_id,message_id,emoji,count) SELECT $1,id,'👍',CASE WHEN seq % 4 = 1 THEN 200 ELSE 20000 END FROM messages WHERE organization_id=$1")
+                .bind(org).execute(&pool).await.unwrap();
+            sqlx::query("ANALYZE messages, channel_log, message_reaction_counts")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        if kind == "overlap" {
+            // Keep dense-Reaction statistics while most Create summaries now
+            // need the fallback and only a few Reaction positions remain.
+            sqlx::query("UPDATE channel_log SET kind='move', destination_topic_id=gen_random_uuid(), emoji=NULL, present=NULL WHERE organization_id=$1 AND event_seq % 16 <> 0")
+                .bind(org).execute(&pool).await.unwrap();
+        }
+        if kind == "sparse" {
+            sqlx::query("UPDATE messages SET reactions_version=0 WHERE organization_id=$1 AND (seq+1) % 16 <> 0")
+                .bind(org).execute(&pool).await.unwrap();
+            sqlx::query("DELETE FROM message_reaction_counts c USING messages m WHERE c.organization_id=$1 AND m.organization_id=c.organization_id AND m.id=c.message_id AND m.reactions_version=0")
+                .bind(org).execute(&pool).await.unwrap();
+            sqlx::query("ANALYZE messages, channel_log, message_reaction_counts")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        for (id, size) in channels {
+            let tip = 2 * size;
+            for (depth, after) in [("deep", tip / 2), ("recent", tip - 60)] {
+                for mode in ["force_generic_plan", "force_custom_plan"] {
+                    for (path, sql, limit) in [
+                        ("HTTP default", &authorized, REPLAY_PAGE_SIZE + 1),
+                        ("HTTP maximum", &authorized, 201),
+                        ("subscribe", &authorized, REPLAY_PAGE_SIZE),
+                        ("gap", &gap, REPLAY_PAGE_SIZE),
+                    ] {
+                        let scope = if path == "gap" {
+                            format!("'{org}','{id}'")
+                        } else {
+                            format!("'{org}','{sender}',0,'{id}'")
+                        };
+                        let plan = explain_replay(
+                            &app,
+                            mode,
+                            sql,
+                            &format!("{scope},{after},{tip},{limit}"),
+                        )
+                        .await;
+                        let case = format!("{tip} positions {depth} {mode} {path} {kind}");
+                        check_page_work(&plan[0]["Plan"], &case, limit, kind, &mut failures);
+                    }
                 }
             }
         }
@@ -88,16 +137,17 @@ async fn replay_hydration_work_is_bounded_by_page_positions(pool: PgPool) {
 
 pub(super) async fn explain_replay(app: &PgPool, mode: &str, sql: &str, args: &str) -> Value {
     let mut conn = app.acquire().await.unwrap();
-    let context: (bool, bool, bool, bool, bool, bool, bool) = sqlx::query_as(
+    let context: (bool, bool, bool, bool, bool, bool, bool, bool) = sqlx::query_as(
         "SELECT rolsuper, rolbypassrls, row_security_active('messages'), \
                 row_security_active('channel_log'), row_security_active('message_mentions'), \
-                row_security_active('users'), current_setting('fukulow.organization_id', true) IS NULL \
+                row_security_active('users'), row_security_active('message_reaction_counts'), \
+                current_setting('fukulow.organization_id', true) IS NULL \
          FROM pg_roles WHERE rolname = current_user",
     )
     .fetch_one(&mut *conn)
     .await
     .unwrap();
-    assert_eq!(context, (false, false, true, true, true, true, true));
+    assert_eq!(context, (false, false, true, true, true, true, true, true));
     sqlx::raw_sql(&format!("SET jit=off; SET plan_cache_mode={mode}"))
         .execute(&mut *conn)
         .await
@@ -140,13 +190,37 @@ pub(super) fn relation_nodes<'a>(node: &'a Value, relation: &str, nodes: &mut Ve
     }
 }
 
-fn check_page_work(root: &Value, case: &str, limit: i64, failures: &mut Vec<String>) {
+fn check_page_work(root: &Value, case: &str, limit: i64, kind: &str, failures: &mut Vec<String>) {
+    check_reaction_attachment(root, case, failures);
     let mut log = Vec::new();
     let mut messages = Vec::new();
     let mut mentions = Vec::new();
     relation_nodes(root, "channel_log", &mut log);
     relation_nodes(root, "messages", &mut messages);
     relation_nodes(root, "message_mentions", &mut mentions);
+    let (mutation, messages): (Vec<_>, Vec<_>) = messages
+        .into_iter()
+        .partition(|node| node["Alias"] == "mutation_message");
+    let [mutation] = mutation.as_slice() else {
+        failures.push(format!(
+            "{case}: missing correlated Edit/Delete lookup: {root}"
+        ));
+        return;
+    };
+    let mutation_loops = mutation["Actual Loops"].as_i64().unwrap();
+    let mutation_key = mutation["Index Cond"].as_str().unwrap_or_default();
+    if !["organization_id = ", "(id = "]
+        .iter()
+        .all(|key| mutation_key.contains(key))
+        || mutation["Rows Removed by Filter"].as_f64().unwrap_or(0.0) != 0.0
+        || mutation["Actual Rows"].as_f64().unwrap() > 1.0
+        || (kind == "edit/delete" && !(1..=(limit + 1) / 2).contains(&mutation_loops))
+        || (kind != "edit/delete" && mutation_loops != 0)
+    {
+        failures.push(format!(
+            "{case}: unexpected Edit/Delete probe work: {mutation}"
+        ));
+    }
     if mentions.is_empty() {
         failures.push(format!("{case}: expected a message_mentions scan: {root}"));
     }
@@ -159,13 +233,80 @@ fn check_page_work(root: &Value, case: &str, limit: i64, failures: &mut Vec<Stri
             ));
         }
     }
-    let ([log], [first, second]) = (log.as_slice(), messages.as_slice()) else {
+    let (reaction_state, others): (Vec<_>, Vec<_>) = messages.into_iter().partition(|node| {
+        node["Index Cond"]
+            .as_str()
+            .is_some_and(|condition| condition.contains("(id = "))
+    });
+    let ([log], [first, second], [reaction_state]) =
+        (log.as_slice(), others.as_slice(), reaction_state.as_slice())
+    else {
         failures.push(format!(
-            "{case}: expected two range scans plus one hydration probe: {root}"
+            "{case}: expected two range scans plus bounded Message and Reaction hydration: {root}"
         ));
         return;
     };
     let index = |node: &Value| node["Index Cond"].as_str().unwrap_or_default().to_owned();
+    let mut counts = Vec::new();
+    let mut reactors = Vec::new();
+    relation_nodes(root, "message_reaction_counts", &mut counts);
+    relation_nodes(root, "message_reactions", &mut reactors);
+    if !reactors.is_empty() {
+        failures.push(format!(
+            "{case}: replay must never visit reactors: {reactors:?}"
+        ));
+    }
+    let state_loops = reaction_state["Actual Loops"].as_i64().unwrap();
+    let (batch, fallback): (Vec<_>, Vec<_>) = counts
+        .iter()
+        .copied()
+        .partition(|node| node["Alias"] == "batch_counts");
+    let ([batch], [fallback]) = (batch.as_slice(), fallback.as_slice()) else {
+        failures.push(format!(
+            "{case}: expected batch and fallback count scans: {counts:?}"
+        ));
+        return;
+    };
+    let batch_loops = batch["Actual Loops"].as_i64().unwrap();
+    let fallback_loops = fallback["Actual Loops"].as_i64().unwrap();
+    // The scan's loop count excludes rows skipped by the one-time filter. In the
+    // dense Reaction fixture, only a trailing Create can lack its paired Reaction.
+    if kind == "reaction" && fallback_loops > 1 {
+        failures.push(format!(
+            "{case}: expected at most one Create fallback count scan, got {fallback_loops}: {fallback}"
+        ));
+    }
+    let batch_index = if batch["Node Type"] == "Bitmap Heap Scan" {
+        index(&batch["Plans"][0])
+    } else {
+        index(batch)
+    };
+    if ["organization_id = ", "(id = "]
+        .iter()
+        .any(|key| !index(reaction_state).contains(key))
+        || !batch_index.contains("organization_id = ")
+        || !batch_index.contains("message_id = ANY")
+        || !index(fallback).contains("organization_id = ")
+        || !index(fallback).contains("message_id = ")
+        || counts.iter().any(|node| {
+            node["Rows Removed by Filter"].as_f64().unwrap_or(0.0) != 0.0
+                || node["Rows Removed by Index Recheck"]
+                    .as_f64()
+                    .unwrap_or(0.0)
+                    != 0.0
+        })
+        || batch_loops > 1
+        || batch["Actual Rows"].as_f64().unwrap() > (state_loops * 20) as f64
+        || fallback["Actual Rows"].as_f64().unwrap() > 20.0
+        || state_loops + fallback_loops > limit
+        || (matches!(kind, "reaction" | "overlap" | "sparse") && state_loops == 0)
+        || (kind == "overlap" && fallback_loops == 0)
+        || (matches!(kind, "move" | "edit/delete") && (state_loops != 0 || fallback_loops != 0))
+    {
+        failures.push(format!(
+            "{case}: unbounded/missing Reaction probes: {reaction_state}, {counts:?}"
+        ));
+    }
     let (create, state) = if index(first).contains("seq > ") {
         (first, second)
     } else {
@@ -226,6 +367,18 @@ fn check_page_work(root: &Value, case: &str, limit: i64, failures: &mut Vec<Stri
             .filter(|(passed, _)| !passed)
             .map(|(_, detail)| format!("{case}: {detail}")),
     );
+}
+
+fn check_reaction_attachment(node: &Value, case: &str, failures: &mut Vec<String>) {
+    let cte = node["CTE Name"].as_str().unwrap_or_default();
+    if matches!(cte, "reaction_states" | "reaction_counts")
+        && node["Actual Loops"].as_i64().is_some_and(|loops| loops > 1)
+    {
+        failures.push(format!("{case}: repeated scan of {cte}: {node}"));
+    }
+    for child in node["Plans"].as_array().into_iter().flatten() {
+        check_reaction_attachment(child, case, failures);
+    }
 }
 
 #[fukulow_test::test]

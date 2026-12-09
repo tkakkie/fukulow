@@ -2112,3 +2112,285 @@ FCP p50, ms. Only the cells that matter for T2 are listed; all other FCP cells a
 
 ### Maintainer decision (chat, 2026-11-30), added after the verbatim record above
 Quoted from [#955 comment 7264659608](https://github.com/tkakkie/fukulow/issues/955#issuecomment-7264659608): "正式計測結果を承認します。正式判定は INCONCLUSIVE のまま記録し、判定基準は変更しないでください。FCP の残存リスクは、タイムラインの大幅な高速化を踏まえ、メンテナー判断として受容します。追加計測およびロールバックは不要です。現行の `/startup` 実装を維持してください。計測結果と例外受容の理由を所定のドキュメントに記録してください。遅延・失敗時の検証は #1173 で継続してください。Option B には着手しないでください。以上を記録したうえで #955 をクローズしてください。" This supersedes the "#955 stays OPEN" note in the record above, which is kept verbatim.
+
+## Lazy Topic read positions (#403, 2026-11-28, Mac)
+
+Report-only: #403 set no threshold. The formal run was started once on the maintainer's go ("go", chat, 2026-11-28), after a clean full-size rehearsal at the same commit. Harness: #445, with #723 and #1108 (lazy reads inherit grant-time Topic ordinals at read time, maintainer option a).
+
+**Run.** `node load/unread-init/run.ts --full` at `0d6ce046` (`main` with #1108, clean worktree), Node v26.13.1, exit 0. All 24 matrix points ran: 144 runs, eager and lazy, 3 repeats each. One throwaway PostgreSQL container per run, with a fresh database for each repeat and variant. Run under the idle-host rule.
+
+**Correctness.** All equality checks passed: Channel baselines, Unread/Mention counts and Topic projections, before and after sparse Topic marks. The lock-file check covered 288 files (144 oracle, 144 locks) with no problems.
+
+**Write side, median ms (lazy vs eager):**
+
+| Operation | Topics × Members | Eager | Lazy | Position writes E/L |
+|---|---|---:|---:|---:|
+| private-grant | 10 × 1 | 3.5 | 2.3 | 11 / 1 |
+| public | 10 × 1,000 | 226.1 | 23.1 | 11,000 / 1,000 |
+| public | 1,000 × 100 | 2,176 | 4.8 | 100,100 / 100 |
+| public | 10,000 × 1,000 | 248,664 | 22.9 | 10,001,000 / 1,000 |
+| reactivate / join | 10,000 × 1 | 2,225 / 2,170 | 3.9 / 4.0 | 100,010 / 10 |
+| regrant | 10,000 × 1 | 229.9 | 5.3 | 20,002 / 10,002 |
+
+**Read side.** Unread/Mention counts got much slower with lazy rows. At 10,000 Topics after reactivate, sparse counts took 534 → 12,085 ms with custom plans and 494 → 1,754 ms with generic plans. Projection reads grew from 0.7–0.9 ms to 1.4–5.3 ms. One eager outlier: join/10,000/baseline/counts/custom had a median of 505 ms but a p95 of 33,367 ms. With 3 repeats, p95 is the maximum, so this is one slow repeat.
+
+**Conditions and limits.**
+- DB only: no HTTP, auth or fan-out cost, and no production capacity claim. Mac results are not production evidence (#431).
+- Warm caches. The p95 from 3 repeats is coarse.
+- The lazy overlay is measurement-only.
+- Revoke → regrant was measured inside one transaction. A concurrent revoke and regrant committed separately is not covered.
+- Full tables were in the run's `summary.md` and `results.json`, outside Git. R2 is not set up.
+
+**Decision (maintainer, chat, 2026-12-02).** Eager stays, and lazy is not adopted. The write savings are real, but a regression in everyday Unread/Mention counts is not acceptable. The grant-time Channel `initial_seq` rule stays, and the production persistence method does not change. Reducing eager write amplification without slowing reads is #1330.
+
+## Channel log full run reference (#160, moved 2026-12-02)
+
+Moved verbatim from `docs/measurements.md` (#403 record PR, doc budget).
+
+From the INVALID full run for the [Channel log decision](../docs/spec/realtime.md#measurement-status). A cold recent 50-entry deleted-range page at 1M positions used 235/34,126/209 shared buffers across baseline/events-ids/log-ids. At 1M Messages, log-ids cutover blocked for about 3.7 s (455 MiB WAL, +153 MiB storage). Run `load/log-compare/run.ts --full` at `1662d5d`. Timing spread exceeded the rule. [Full command](#160-log-comparison-smoke-validation-2026-11-15) · [Settled WAL](#160-log-comparison-wal-variance-diagnose-2026-11-17-jst) · [Replay and migration](#160-log-comparison-replay-and-migration-reference-2026-11-17)
+
+## Receipt reclaim (#883, 2026-12-03 Mac)
+
+**Result: PASS** (PREREG-883; maintainer approved the result, chat, 2026-12-03). R1 PASS, R2 PASS, and the N0 negative control FAIL, as required.
+
+| Cell | N / active k | Rate | Result |
+|---|---|---|---|
+| R1 few busy | 2,000 / 4, 20,000-row initial backlog in one | 500/s | PASS: 8 complete sweeps, 0 late; R1-D reach 7.007 s, completion 8.006 s (threshold 272 s) |
+| R2 many active | 2,000 / 200 | 500/s | PASS: 8 complete sweeps, 0 late |
+| N0 negative control | 50 / 1 | 15,000/s | FAIL as required: 114 complete sweeps, 0 late; total and tagged-Organization backlog grew from sweep 6 |
+
+**Criteria (fixed before the run).**
+- The D6 rule from #629 applies to the phase-aligned sample, with margin M = 2 s.
+- Sweep 1 is the baseline. Every later complete sweep must have backlog rows and oldest expired age no higher than the sweep before, per Organization and in total.
+- PASS needs at least 3 complete sweeps.
+- R1 also needs R1-D: the initial 20,000 rows deleted within 272 s.
+- Overall PASS needs R1 PASS, R2 PASS and N0 FAIL. If N0 passes, or any cell is INVALID, the whole run is INVALID.
+
+**Environment.**
+- Run `883-mac-20261203T014952`, commit `bdf77824`, image `sha256:280299a6…`.
+- Harness `load/receipt-reclaim` at that commit; file hashes are in the run's `provenance.json`.
+- Mac with Docker Desktop VM and no CPU pinning, Node 26.13.1, AC power.
+- Three idle checks; HOST-BUSY held.
+- Recorded once and never rerun. The rehearsal PASS of 2026-12-01 had validated the same commit and image.
+
+**Command.** `node load/receipt-reclaim/run.ts --recorded --host mac --image <image> --out <dir>`
+
+**Limits.**
+- 272 s is this measurement's threshold, derived from the purge schedule (⌈N/32⌉ + ⌈N/10⌉ ticks plus margin). It is **not a product guarantee** and not a `docs/spec.md` bound.
+- Existing receipt and send budgets are unchanged.
+- The live writes are direct inserts, not API writes, because there is no Reaction API on `main` (#629).
+- A single shared Mac host, not production evidence (#431).
+- The R2 live log has one Docker client line (`use of closed network connection`). R2's sweeps are complete.
+- Raw output stayed outside Git.
+
+[Issue result](https://github.com/tkakkie/fukulow/issues/883#issuecomment-7361911554)
+
+## Wasm size line (#491, moved 2026-12-03)
+
+Moved verbatim from `docs/measurements.md` (#883/#489 record PR, doc budget).
+
+#491 Wasm vs. `55cba1a8` measured 573,681 → 573,507 B raw, 165,034 → 164,717 B gzip-6 (cap 196,608 B), and 125,194 → 124,788 B Brotli-11. Clean `--release` build median (3 each) 50.71 → 46.11 s on a shared M5 Mac. [#1128 commands](../load/measurements-archive.md#release-wasm-size-1128)
+
+## Wasm memory re-measurement (#489, 2026-12-03 Mac)
+
+**Result** (plan rev 2; maintainer approved the record, chat, 2026-12-03):
+- Steady memory **MISSED**.
+- Peak memory, `step()`, sustained latency, max sustainable rate and bulk receipt **MET**.
+- Growth slope **PASS**.
+
+The current Rust/Wasm design stays. No extra memory optimisation Issue is opened now.
+
+| Metric | B (`main` `873dd438`) | W (`wasm` `5e039503`) | R (TS core `117e75a1`) | Target (baseline) | Verdict |
+|---|---|---|---|---|---|
+| `step()` p50 / p95 / p99 (µs) | 16.67 / 229.25 / 797.21 | 15.96 / 197.58 / 808.21 | 4.79 / 23.88 / 33.83 | p50, p95 ≤ +10% (B) | MET |
+| Sustained 100 msg/s p95 (ms) | 1.58 | 1.55, queue 0 | 1.38 | ≤ +10%, queue 0 (B) | MET |
+| Max sustainable rate (msg/s) | 8000 | 8000 | 8000 | ≥ 500 | MET |
+| Bulk receipt p50 (ms): 8×50, 2×200, catch-up 250, 1000 | 2.51, 2.35, 1.88, 8.53 | 2.16, 1.97, 1.67, 7.73 | 0.19, 0.12, 0.16, 1.02 | ≤ +10% (B) | MET |
+| Steady memory (MiB) | 16.05 | 15.74 (Wasm linear 1408 KiB) | 11.47 | ≤ +10% (R) | **MISSED +37.2%** (CI +37.2 to +37.3%) |
+| Peak memory (MiB) | 48.13 | 47.48 (22 pages) | 44.38 | ≤ +20% (R) | MET +7.0% |
+| Growth slope (B/msg; pages added) | −40.10; 0 | −39.02; 0 every round | 2.41; 0 | ≤ 64 and 0 pages (W) | PASS |
+
+**PR 1273 effect** (W − B, production values; reported without a verdict):
+- Steady −0.30 MiB (−1.9%); peak −0.65 MiB (−1.3%).
+- The Issue's estimate of up to −3.5 MiB was not a target, and it was not reached.
+
+**Diagnostic heap snapshots (PR 1273, before this run; DIAGNOSTIC / NOT EVIDENCE).** These come from heap snapshots taken while writing PR 1273, not from this run, and no verdict above uses them:
+- The historical 1.92 MiB JS heap gap came from Node's Undici, not from Message state. The wasm loader's `Request`/`Response` checks initialised it; its source alone was 831,345 B. Bypassing those checks for in-memory wasm bytes removed 1.88 MiB from a 10,000-Message sample. This is a test-environment effect, so the loader was not changed.
+- Message bodies were held twice: at 250 retained Messages, 104,850 B of UTF-8 body text sat in both the Wasm state and the JS view cache. PR 1273 passes body references across the bridge; in the same sample Wasm linear memory fell from 27 to 22 pages.
+- The recorded run's PR 1273 effect is the W − B line above (−0.30 MiB steady), not these snapshot numbers.
+
+**Cross-harness limit.**
+- R is the TS core at `117e75a1`, measured with its own script. Steady and peak count the whole JS heap.
+- W against R therefore includes JS-side controller drift since `117e75a1` (about +1,700/−1,200 lines in `sync`, `topics`, `replies`, `unread` and `topic-sync`), not only the core.
+- Of W's 4.27 MiB excess over R, 1.38 MiB is Wasm linear memory. The run does not separate the rest between core and drift.
+- The steady verdict is labelled cross-harness for this reason.
+
+**Rule.**
+- `evaluateMetric()`: the median of paired per-round deltas against the threshold.
+- INCONCLUSIVE if the baseline is noisy (spread over 10% and over 0.5 MiB) or if the 95% bias-corrected bootstrap CI straddles the threshold. Neither happened.
+- Baseline choice (Option A, R) and thresholds were fixed before the run.
+
+**Environment.**
+- Harness `6dc6330b`. Four files were copied byte-identical into B and W; their SHA-256 values are in the run log.
+- Mac, Node 26.13.1, AC power, three idle checks (load5 below 2), HOST-BUSY held.
+- The rehearsal PASS of 2026-12-01 preceded the run.
+- 5 rounds in a cyclic Latin square, all 15 arm-rounds exit 0, no retries.
+
+**Command** (plan rev 2; `--arm` is always passed, each arm writes to its own directory):
+1. B and W, per round, each from its own checkout: `node --expose-gc web/scripts/measure-wasm-core.ts --core wasm --values prod --arm <B|W> --round <n> --out <run>/<arm>`.
+2. R, per round, from the `117e75a1` checkout with its own script: `node --expose-gc web/scripts/measure-wasm-core.ts --core ts --arm R --round <n> --out <run>/R`.
+3. Once after all rounds, from W's checkout: `node web/scripts/measure-wasm-core.ts --aggregate --memory-baseline R --out <run>`.
+
+Raw output stayed outside Git. [Issue result](https://github.com/tkakkie/fukulow/issues/489#issuecomment-7361923522)
+
+## Slow or failing `/startup` (#1173, 2026-12-04, Mac)
+
+Mac-relative. Formal attempt 3, started once on the maintainer's go. Criteria: [plan rev 3](https://github.com/tkakkie/fukulow/issues/1173#issuecomment-7282804278) ([approved](https://github.com/tkakkie/fukulow/issues/1173#issuecomment-7318636016) 2026-12-02), run with the [rev 4 harness](https://github.com/tkakkie/fukulow/issues/1173#issuecomment-7367793301) ([approved](https://github.com/tkakkie/fukulow/issues/1173#issuecomment-7367987030) 2026-12-03; settle before each cell, no scoring change). Attempts 1 and 2 (2026-12-03) were INVALID on the host guard and are not evidence. No criterion was changed after the results. The text below is copied verbatim from the [Issue result](https://github.com/tkakkie/fukulow/issues/1173#issuecomment-7396000163), from its heading to the end of "Load stabilisation", with heading levels adjusted.
+
+**#1173 formal attempt 3 (Mac, 2026-12-04 02:00–05:33 JST): COMPLETE; C1, C2, C4, C5 MET in every cell; C3 NOT MET in 16 of 20 cells**
+
+**Go (chat, 2026-12-04):** 「mac での計測始めて」, after the rev 4 rehearsal passed its gate.
+
+**Setup:** plan rev 3 criteria with the rev 4 harness (`startupFaultRevision` 4, harness `9d05cbbe`). Arm A `d1b834cf` (image `sha256:0441d9a6…`), arm B `6b425ae9` (image `sha256:d489a254…`), seed `2327957313`, 44 cells, 3 formal rounds, 5 scored navigations and 12 warm-ups per cell per round. One attempt under `load/launch.ts` with HOST-BUSY held, no rerun.
+
+### Validity
+- **Launcher:** exit 0 (job started 02:00:55, ended 05:32:47; HOST-BUSY released 05:33:18). Containers left: 0.
+- **`matrix.json`:** mode `--formal`, outcome `COMPLETE`, no failure.
+- **Rounds:** 3 of 3 ran. Void rounds: 0. Host failures: 0. Void cells: 0. Make-up cell rounds: 0 (limit 4).
+- **Navigations:** every cell has 15 of 15 valid navigations (660 in total). Void navigations and replacements: 0.
+- **Gate:**
+  - Before the run, the matrix checked the rev 4 rehearsal with `first-paint-startup-gate.sh --reh <rehearsal> --expect 44`; a standalone rerun now exits 0.
+  - The same command on the formal output exits **1** with `Expected a rev 4 rehearsal matrix`. The gate accepts only `mode: --rehearsal`, so it does not apply to a formal directory. Each formal cell report passed the harness's own report check (`checkStartupFaultReport`) during the run.
+- **Censoring:** no navigation reached the 20 s cap, in A or in B. No percentile is a lower bound. B reached the Timeline in 15/15 navigations in all four B cells.
+- **Independent check:** p50/p95 (nearest rank over 15) and C1–C5 were recomputed from the raw navigations. They match `summary.json` in every cell.
+
+### Verdict per criterion (plan rev 3 rules, unchanged)
+| Criterion | Cells | MET | NOT MET |
+|---|---|---:|---:|
+| C1 reach (15/15) | all 40 A cells | 40 | 0 |
+| C2 fast failures (p50 and p95 ≤ B × 1.10) | E1–E4, 16 cells | 16 | 0 |
+| C3 slow `/startup` (p50 ≤ B × 1.10) | D1–D4, T1, 20 cells | 4 | **16** |
+| C4 screen (no `error`/`signed-out`, no `blank` > 500 ms after FCP) | all 40 A cells | 40 | 0 |
+| C5 control (F0 p50 ≤ B × 1.10) | F0, 4 cells | 4 | 0 |
+
+No cell is NOT EVALUATED.
+
+### Timeline visible: A p50 in ms (A/B p50 ratio)
+B p50: root 128 / 1,668 ms, channel 130 / 1,638 ms (unthrottled / throttled).
+
+| Condition | root, unthrottled | root, throttled | channel, unthrottled | channel, throttled | Criterion |
+|---|---:|---:|---:|---:|---|
+| F0 | 102 (0.80) | 934 (0.56) | 102 (0.78) | 933 (0.57) | C5 MET ×4 |
+| D1 250 ms | 376 (2.94) | 1,042 (0.62) | 376 (2.90) | 1,047 (0.64) | C3 NOT MET ×2 (unthrottled) |
+| D2 1 s | 1,124 (8.77) | 1,789 (1.07) | 1,124 (8.67) | 1,796 (1.10) | C3 NOT MET ×2 (unthrottled) |
+| D3 3 s | 3,127 (24.4) | 3,797 (2.28) | 3,123 (24.1) | 3,793 (2.32) | C3 NOT MET ×4 |
+| D4 9 s | 9,123 (71.2) | 9,793 (5.87) | 9,123 (70.4) | 9,796 (5.98) | C3 NOT MET ×4 |
+| T1 hang | 10,149 (79.2) | 11,417 (6.84) | 10,146 (78.3) | 11,376 (6.94) | C3 NOT MET ×4 |
+| E1 500 | 135 (1.05) | 1,580 (0.95) | 133 (1.03) | 1,544 (0.94) | C2 MET ×4 |
+| E2 503 | 130 (1.01) | 1,578 (0.95) | 134 (1.03) | 1,548 (0.95) | C2 MET ×4 |
+| E3 reset | 129 (1.01) | 1,567 (0.94) | 134 (1.03) | 1,527 (0.93) | C2 MET ×4 |
+| E4 invalid | 132 (1.03) | 1,579 (0.95) | 129 (0.99) | 1,534 (0.94) | C2 MET ×4 |
+
+- **C2 p95 ratios:** 0.82–1.04. The highest is E3 channel unthrottled (140 vs 135 ms).
+- **Closest MET:** C3 D2 channel throttled, p50 ratio 1.096 (1,796 vs 1,638 ms).
+- **C3 NOT MET beyond the expected misses:** the plan expected C3 to miss for D3, D4 and T1. D1 and D2 also miss on the unthrottled profile, where B's baseline is about 130 ms.
+
+### Reported without a criterion
+- **Paths:**
+  - F0 and D1–D4: `startup` in 15/15 navigations of every cell. No D4 navigation crossed the 10 s deadline (D4 `/startup` received at p50 9.74 s throttled).
+  - E1–E4: `fallback-after-error` 15/15.
+  - T1: `fallback-after-deadline` 15/15.
+  - B: `no-fallback:no-startup` 15/15, as designed.
+- **Fault vs F0, Timeline p50 ratio:**
+  - E1–E4: 1.27–1.32 unthrottled, 1.64–1.69 throttled.
+  - D1: 3.7 unthrottled, 1.12 throttled. D4: about 90 unthrottled, 10.5 throttled. T1: about 100 unthrottled, 12.2 throttled.
+- **FCP:** unaffected by the fault. For example, D4 channel throttled is 240 ms against 236 ms for B and for A-F0.
+- **Screens:** no `error` or `signed-out` state was shown in any navigation. Screenshot failures: 0. HTTP failures on the individual reads: 0.
+
+### Load stabilisation (rev 4 diagnostics, no pass/fail rule)
+All 132 cell records (44 × 3 rounds) carry the fields.
+
+| Field | min | median | max |
+|---|---:|---:|---:|
+| `settleWaitSeconds` | 15.0 | 15.0 | 150.0 |
+| `load1AtStart` | 0.87 | 1.46 | 2.91 |
+| `inCellLoad1Max` | 1.12 | 1.71 | 8.17 |
+
+- **Waits over 15 s:** 3 cells.
+  - `A-D1-channel-unthrottled` (round 1): 30 s.
+  - `A-E2-root-unthrottled` (round 2): 150 s.
+  - `A-T1-root-throttled` (round 3): 90 s.
+- **In-cell load1 over 3:** 3 cells. Under rev 4 none of them voids.
+  - `A-F0-root-throttled` (round 1): 3.37.
+  - `A-D1-channel-throttled` (round 2): 4.00.
+  - `A-E2-channel-unthrottled` (round 3): 8.17.
+- **Host load1:** 1.71 before the run and 1.28 after it.
+
+**Command** (harness `9d05cbbe`, under `node load/launch.ts --queue <queue.json>` with HOST-BUSY held): `node web/scripts/first-paint-startup-matrix.ts <config.json> --formal <rev 4 rehearsal dir>`. The config names the output directory, seed `2327957313`, the #955 Mac host guard and the A/B images.
+
+**Limits** (plan rev 3 §8):
+- Mac-relative; warm profiles only.
+- One fault per navigation, on `/startup` only. Several fallback reads failing together is not covered.
+- A is `main` at `d1b834cf`.
+- Every cell goes through the harness proxy, so absolute times include its small cost and are not directly comparable with #955.
+- Raw output stayed outside Git.
+
+**Follow-up:** the 16 C3 NOT MET cells are filed as defect #1367 (#1173 Done-when 4). Changing the 10 s deadline or the fallback is a later maintainer product decision, not part of #1173.
+
+## PGroonga M1 summary (#153, moved 2026-12-08)
+
+Moved verbatim from `docs/measurements.md`:
+
+2026-11-20 JST at `31118ce`, Mac. **No material impact** in `many` or `hot` under #153 criteria. All three pairs sustained 50–250/s. Median A/B send p95 ratio ≤ 1.13 (+0.26 ms). At 250/s, WAL/send rose 26–29 %, DB growth ~2.5× and peak DB CPU ~1.8×. App CPU stayed flat. Limiter raised in both arms. F1 input only, outside #431. Search latency unmeasured. Adoption on hold. [Full record](../load/measurements-archive.md#pgroonga-message-send-write-cost-153-m1-2026-11-20-jst-mac)
+
+Overnight on an idle Mac with Node 26.13.1 run `node load/search-m1.ts --out <new-absolute-dir>` and `node load/search-m1-report.ts <dir>`. Smoke mode is unjudged.
+
+## Subscription burst (#530, 2026-12-08 JST, Ubuntu)
+
+One recorded run (R1), evidence only: no capacity or latency threshold, no pass or fail, and no claim about production performance.
+
+**Conditions:**
+- Server and harness `7e87e7d9526055986921ebb31f87ec6136cd571b`, clean build. Production watermark limits and Account socket cap, and the default connection pools (no override).
+- 512 sockets, 32 Channels, 4 of them popular. Half the sockets went to the popular Channels and half across all 32. 32 sockets per Account, 32 concurrent handshakes, 65 s hold before the burst, 30 s outcome timeout, 65,536 file limit.
+- Ubuntu 26.04.1, AMD Ryzen AI 7 350 (16 logical CPUs, 4 for Docker), Docker 29.10.0, Node 26.13.1, k6 2.4.0, PostgreSQL 18.6. The generator joined the project network directly (no proxy or TLS).
+- HOST-BUSY held after three idle minutes; no other containers. A 64-socket check passed first. Started 2026-12-07 16:09:56Z.
+
+**Validity:** the five P1 criteria and the R1 readiness check all hold. Every socket has an outcome, and complete aggregates bracket the burst. Eight CPU samples per container fall inside the burst, with gaps up to 101.5 ms (limit 150), clock uncertainty 2.7 ms (limit 10) and no telemetry issue.
+
+| Result | Value |
+|---|---|
+| Sockets subscribed | 512 of 512 (256 popular, 256 spread) |
+| 1011 or other Closes, errors, upgrade failures | 0 |
+| Watermark rejections (per Channel, global) | 0, 0 |
+| All frames sent within | 11 ms |
+| All outcomes settled, from the first send | 863 ms |
+| Subscribe to `subscribed`, min/p50/p90/p95/p99/max | 621/815/845/848/849/851 ms |
+| WebSocket handshake, min/p50/p90/p95/p99/max | 3/10/21/29/42/50 ms |
+| General pool, peak connections in use | 14 |
+| General pool, peak acquisitions in flight | 512 |
+| Pool acquisitions, over 1 s, timeouts | 4,098, 0, 0 |
+| CPU cores in the burst, about 100 ms intervals: database | 2.1–3.4 |
+| Same: app, generator | 0.3–0.9, up to 0.4 |
+
+Watermark stages completed in the covering second, 512 each, as histogram upper bounds:
+
+| Stage | First read, p50 / p99 | Confirmation, p50 / p99 |
+|---|---:|---:|
+| Per-Channel admission wait | 500 / 500 ms | 100 / 500 ms |
+| Global admission wait | 100 / 500 ms | 5 / 100 ms |
+| Pool acquisition | 5 / 500 ms | 0.5 / 5 ms |
+| SQL work | 5 / 10 ms | 1 / 5 ms |
+
+The stage percentiles cannot be added up. Most of the time was spent waiting for admission, not in SQL.
+
+**Limits:**
+- One run on one host, warm, with no sends during the burst.
+- The pool peaks come from the server's one-second statistics (#1302) around the burst (84 ms before to 52 ms after), so they are upper bounds for the burst itself.
+
+**Command:** `LOAD_DIRECT_NETWORK=1 make load-subscriptions` (`load/record.ts` with `load/subscriptions.ts`, default inputs). Raw output stayed outside Git: `results.json` SHA-256 `255772a7b936ef9a92e56f2e88f360ec5b2c026047d19f05261d70c04ba6c962`.
+
+## Channel log replay diagnostics (#515, moved 2026-12-08)
+
+Replay SQL (2026-11-22 JST) put A's page statement +0.38–0.53 ms p50 over B. App path (2026-11-23 JST) put A − B HTTP p50 at 0.48–0.58 ms, almost all in the component sum.
+
+INVALID full run, reference only: [record](#channel-log-full-run-reference-160-moved-2026-12-02)

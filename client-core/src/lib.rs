@@ -5,9 +5,11 @@ pub mod activity_routing;
 #[cfg(any(feature = "wasm", test))]
 mod boundary_delta;
 pub mod detached_sends;
+pub mod dm_fence;
 mod engine;
 mod history_generation;
 mod merge;
+mod reactions;
 pub mod reply_counts;
 mod responses;
 mod retention;

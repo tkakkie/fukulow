@@ -1,11 +1,16 @@
 use super::super::search::{SearchEngine, SearchQuery, d3r::D3rEngine, search};
+use super::support::assert_error_code as error;
+use super::support::message_id as id;
 use super::*;
 use crate::test_support::{Gates, TestPools};
 use axum::Extension;
 
 mod bounded_merge;
 mod concurrency;
+mod cursor_failure;
 mod denials;
+mod driving_term;
+mod edit_terms;
 mod limits;
 mod maintenance;
 mod oracle;
@@ -131,12 +136,6 @@ async fn page(
     value
 }
 
-async fn error(response: Response, status: StatusCode, code: &str) {
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    assert_eq!(response.status(), status);
-    assert_eq!(body(response).await, json!({"error":code}));
-}
-
 fn ids(page: &Value) -> Vec<Uuid> {
     page["hits"]
         .as_array()
@@ -149,10 +148,6 @@ fn ids(page: &Value) -> Vec<Uuid> {
         .collect()
 }
 
-fn id(message: &Value) -> Uuid {
-    serde_json::from_value(message["id"].clone()).unwrap()
-}
-
 async fn bulk(
     f: &Fixture,
     channel: Uuid,
@@ -162,6 +157,8 @@ async fn bulk(
     deleted: bool,
 ) {
     crate::database::organization(&f.pools.app, f.org, async |tx: &mut sqlx::PgConnection| {
+        // Bulk fixture setup can take longer than an application statement.
+        sqlx::query("SET LOCAL statement_timeout = 0").execute(&mut *tx).await?;
         let messages = sqlx::query_scalar(
             "INSERT INTO messages (organization_id, channel_id, sender, seq, id, client_message_id, body, created_at, deleted)
              SELECT $1, $2, $3, n, gen_random_uuid(), gen_random_uuid(), $6, $9::text::timestamptz - $7::text::interval, $8

@@ -14,7 +14,7 @@ const receipt = (move_seq: number | null = 21): MoveChainResponse => ({
 const http = (status: number, error: string): Result<never> => ({ ok: false, kind: 'http', status, error })
 const anchor = reply(3)
 const chainPage = (chain_version: number) => ok({
-  history_generation, as_of_seq: chain_version, root_id: 'id1', messages: [root(), anchor], has_more: true, chain_version,
+  history_generation, as_of_seq: chain_version, observed_seq: chain_version, root_id: 'id1', messages: [root(), anchor], has_more: true, chain_version,
 })
 
 afterEach(() => vi.useRealTimers())
@@ -79,7 +79,7 @@ it('moves at the applied live Reply version once the gap after the chain page cl
     expect(c.sync.get().channels.A.cursor).toBe(1)
     expect(c.replies.get('A').chainVersion).toBe(liveReply.version)
     c.listReplyChain.mockResolvedValueOnce(ok({
-      history_generation, as_of_seq: 20, chain_version: 20, root_id: 'id1', messages: [reply(20)], has_more: false,
+      history_generation, as_of_seq: 20, observed_seq: 20, chain_version: 20, root_id: 'id1', messages: [reply(20)], has_more: false,
     }))
     await c.replies.loadMore('A')
     expect(c.listReplyChain).toHaveBeenLastCalledWith('A', root().id, {
@@ -98,7 +98,7 @@ it('moves at the applied live Reply version once the gap after the chain page cl
 it('keeps the Move baseline until a buffered Reply enters the retained window', async () => {
   const c = await client(false)
   const page = {
-    history_generation, as_of_seq: REPLY_MESSAGE_LIMIT, chain_version: REPLY_MESSAGE_LIMIT, root_id: 'id1', has_more: false,
+    history_generation, as_of_seq: REPLY_MESSAGE_LIMIT, observed_seq: REPLY_MESSAGE_LIMIT, chain_version: REPLY_MESSAGE_LIMIT, root_id: 'id1', has_more: false,
     messages: [root(), ...Array.from({ length: REPLY_MESSAGE_LIMIT - 1 }, (_, i) => reply(i + 2))],
   }
   const liveReply = reply(REPLY_MESSAGE_LIMIT + 1)
@@ -123,7 +123,7 @@ it.each([
   ['Move', false], ['Move', true], ['loadOlder', false], ['loadOlder', true],
 ] as const)('keeps the page version when %s drops a Reply during restart (evicted: %s)', async (route, evicted) => {
   const c = await client(false)
-  const page = { history_generation, as_of_seq: 3, chain_version: 3, root_id: 'id1', messages: [root(), reply(2)], has_more: true }
+  const page = { history_generation, as_of_seq: 3, observed_seq: 3, chain_version: 3, root_id: 'id1', messages: [root(), reply(2)], has_more: true }
   const restartPage = deferred<Result<ReplyChainPage>>()
   try {
     c.event(reply(2))
@@ -172,12 +172,12 @@ it('does not count a bounded Channel bootstrap as events after the Reply page', 
     const watching = c.sync.watch('A')
     expect(c.sync.get().channels.A.cursor).toBeNull()
     c.listReplyChain.mockResolvedValueOnce(ok({
-      history_generation, as_of_seq: 10, chain_version: 5, root_id: 'id1', messages: [root(), reply(5)], has_more: false,
+      history_generation, as_of_seq: 10, observed_seq: 10, chain_version: 5, root_id: 'id1', messages: [root(), reply(5)], has_more: false,
     }))
     await c.replies.open('A', root())
     expect(c.replies.get('A').chainVersion).toBe(5)
 
-    latest.resolve(ok({ history_generation, as_of_seq: 20, messages: [record(20)], has_more: true }))
+    latest.resolve(ok({ history_generation, as_of_seq: 20, observed_seq: 20, messages: [record(20)], has_more: true }))
     await watching
     await flush()
     c.handlers[0].onEvent({ type: 'subscribed', channel_id: 'A', caught_up_seq: 20, history_generation })
@@ -195,7 +195,7 @@ it('keeps the page version after a missed buffered Reply and its newer badge are
   const c = await client(false)
   const w = REPLY_MESSAGE_LIMIT
   const page = {
-    history_generation, as_of_seq: w, chain_version: w, root_id: 'id1', has_more: false,
+    history_generation, as_of_seq: w, observed_seq: w, chain_version: w, root_id: 'id1', has_more: false,
     messages: [root(), ...Array.from({ length: w - 1 }, (_, i) => reply(i + 2))],
   }
   try {
@@ -249,7 +249,8 @@ it.each([
   try {
     c.event(message)
     if (!message.deleted) c.handlers[0].onEvent({ type: 'message', kind: 'edit', seq: 22, message })
-    expect(c.replies.get('A').messages.at(-1)).toMatchObject({ id: message.id, version: message.version, deleted: message.deleted })
+    if (message.deleted) expect(c.replies.get('A').messages.some(m => m.id === message.id)).toBe(false)
+    else expect(c.replies.get('A').messages.at(-1)).toMatchObject({ id: message.id, version: message.version, deleted: false })
     expect(c.replies.get('A').chainVersion).toBe(20)
   } finally {
     view.mockRestore()
@@ -261,7 +262,7 @@ it('ignores a conflicting chain version on a fixed-W continuation', async () => 
   const c = await client()
   try {
     c.listReplyChain.mockResolvedValueOnce(ok({
-      history_generation, as_of_seq: 20, chain_version: 21, root_id: 'id1', messages: [reply(20)], has_more: false,
+      history_generation, as_of_seq: 20, observed_seq: 20, chain_version: 21, root_id: 'id1', messages: [reply(20)], has_more: false,
     }))
     await c.replies.loadMore('A')
     expect(c.listReplyChain).toHaveBeenLastCalledWith('A', anchor.id, { history_generation, as_of_seq: 20, after_seq: 3 })
@@ -329,7 +330,7 @@ it.each([{ topicId: 'T' }, { topicName: 'Release' }])(
     c.transport.mockResolvedValueOnce({ ok: false, kind: 'network' })
       .mockResolvedValueOnce(ok(replay))
     c.listReplyChain.mockResolvedValueOnce(ok({
-      history_generation, as_of_seq: 22, root_id: 'id1', chain_version: 22, has_more: false,
+      history_generation, as_of_seq: 22, observed_seq: 22, root_id: 'id1', chain_version: 22, has_more: false,
       messages: [{ ...root('C'), version: 22 }, { ...anchor, topic_id: 'C', version: 22 }],
     }))
     try {
@@ -361,7 +362,7 @@ it('allocates a fresh Move after a different destination is confirmed for the sa
   async function reopenAt(topicId: string, version: number) {
     c.replies.dismiss('A')
     c.listReplyChain.mockResolvedValueOnce(ok({
-      history_generation, as_of_seq: version, root_id: 'id1', chain_version: version, has_more: false,
+      history_generation, as_of_seq: version, observed_seq: version, root_id: 'id1', chain_version: version, has_more: false,
       messages: [{ ...root(topicId), version }, { ...anchor, topic_id: topicId, version }],
     }))
     await c.replies.open('A', anchor)
@@ -396,7 +397,7 @@ it('posts a fresh Move in the recovered history generation', async () => {
     await expect(c.move('A', anchor.id, { topicId: 'T' })).resolves.toMatchObject({ kind: 'unknown' })
 
     c.listMessages.mockResolvedValue(ok({
-      history_generation: nextGeneration, as_of_seq: 1, messages: [recoveredRoot], has_more: false,
+      history_generation: nextGeneration, as_of_seq: 1, observed_seq: 1, messages: [recoveredRoot], has_more: false,
     }))
     c.sync.observeHistoryGeneration(nextGeneration)
     await flush()
@@ -406,7 +407,7 @@ it('posts a fresh Move in the recovered history generation', async () => {
     })
     await flush()
     c.listReplyChain.mockResolvedValueOnce(ok({
-      history_generation: nextGeneration, as_of_seq: 7, root_id: recoveredRoot.id, chain_version: 7,
+      history_generation: nextGeneration, as_of_seq: 7, observed_seq: 7, root_id: recoveredRoot.id, chain_version: 7,
       messages: [recoveredRoot, recoveredAnchor], has_more: false,
     }))
     await c.replies.open('A', recoveredAnchor)

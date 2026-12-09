@@ -1,4 +1,4 @@
-import { stepDmList, type DmListState } from '../web/src/dm-list.ts';
+import { stepDmList, type DmListState } from './dms-list-reference.ts';
 import { heldCohorts, type MixedScenario } from './dms-formal-scenarios.ts';
 export const retainedAssignment=(index:number,scenario:MixedScenario='main')=>{const cohorts=heldCohorts(scenario);return cohorts[index%cohorts.length]!;};
 export function demandFormalMix(state:DmListState,peer:string):DmListState {

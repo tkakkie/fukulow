@@ -1,5 +1,8 @@
 use super::*;
-use crate::auth::activity::hook_decorator::{Decorator, RecheckHooks};
+use crate::{
+    auth::activity::hook_decorator::{Decorator, RecheckHooks},
+    test_support::http::bearer_json_request,
+};
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -25,6 +28,7 @@ mod name_length;
 mod name_nonempty;
 mod name_whitespace;
 mod names;
+mod rest_access;
 mod role_changes;
 mod visibility;
 
@@ -76,18 +80,7 @@ pub(crate) async fn request(
     input: Value,
 ) -> Response {
     let path = scoped_path(path, token);
-    app.clone()
-        .oneshot(
-            Request::builder()
-                .method(method)
-                .uri(&path)
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .body(Body::from(input.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap()
+    bearer_json_request(app, method, &path, token, input).await
 }
 
 pub(crate) async fn organization(pool: &PgPool) -> Uuid {

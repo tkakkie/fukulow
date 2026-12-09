@@ -194,6 +194,7 @@ fn only_current_unsettled_send_attempts_can_detach_across_same_key_retries() {
     step(
         &mut core,
         Input::SettleHistory {
+            observed_seq: None,
             channel,
             messages: vec![serde_json::from_value(confirmed).unwrap()],
         },

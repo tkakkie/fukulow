@@ -307,10 +307,10 @@ describe('Guest Workspace member panels and author resolution', () => {
     for (const outcome of ['active', 'deactivated', 'omitted', 'failed', 'view changed'] as const) {
       vi.useFakeTimers()
       const net = fakeNetwork()
-      net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, has_more: false, items: [
+      net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 1, observed_seq: 1, has_more: false, items: [
         { kind: 'message', message: { ...record(1, 'c1'), sender: 'known' } },
       ] })
-      net.timelines.c2 = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, has_more: false, items: [] })
+      net.timelines.c2 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, observed_seq: 0, has_more: false, items: [] })
       const rawSession = createSession({ selfId: 'me', organizationId: 'org-1', onEnded: vi.fn(), ...net.options('me') })
       const sessionModel = {
         channels: channelsAdapter(rawSession.channels), sync: syncAdapter(rawSession.sync),
@@ -410,15 +410,15 @@ describe('Guest Workspace member panels and author resolution', () => {
     const latest = { ...record(9, 'c1'), sender: 'known', body: '最新トピック本文', topic_id: 't-1' }
     const recent = { ...record(10, 'c1'), sender: 'known', body: '最新チャンネル本文' }
     const summary = { mention_unread_count: 0, id: 't-1', name: '相談', first_seq: 3, last_seq: 9, message_count: 2, latest_message: latest, read_seq: 9, unread_count: 0 }
-    net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, has_more: true, items: [
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, observed_seq: 10, has_more: true, items: [
       { kind: 'topic', topic: summary }, { kind: 'message', message: recent },
     ] })
-    net.topicSummaries['c1:t-1'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, topic: summary })
-    net.replyChains[`c1:${root.id}`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([root]).at(-1)?.created_seq ?? 0,  root_id: root.id, messages: [root], has_more: true }))
-    net.replyChains[`c1:${root.id}:1`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply]).at(-1)?.created_seq ?? 0,  root_id: root.id, messages: [reply], has_more: false }))
+    net.topicSummaries['c1:t-1'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, observed_seq: 10, topic: summary })
+    net.replyChains[`c1:${root.id}`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([root]).at(-1)?.created_seq ?? 0, observed_seq: ([root]).at(-1)?.created_seq ?? 0,  root_id: root.id, messages: [root], has_more: true }))
+    net.replyChains[`c1:${root.id}:1`] = ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply]).at(-1)?.created_seq ?? 0, observed_seq: ([reply]).at(-1)?.created_seq ?? 0,  root_id: root.id, messages: [reply], has_more: false }))
     const base = net.options('me')
     const topicReads = vi.fn(async (_channel: string, _topic: string, query?: { before_seq?: number }) =>
-      query?.before_seq ? ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([older]).at(-1)?.created_seq ?? 0,  messages: [older], has_more: false }) : ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([latest]).at(-1)?.created_seq ?? 0,  messages: [latest], has_more: true }))
+      query?.before_seq ? ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([older]).at(-1)?.created_seq ?? 0, observed_seq: ([older]).at(-1)?.created_seq ?? 0,  messages: [older], has_more: false }) : ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([latest]).at(-1)?.created_seq ?? 0, observed_seq: ([latest]).at(-1)?.created_seq ?? 0,  messages: [latest], has_more: true }))
     const rawSession = createSession({ selfId: 'me', organizationId: 'org-1', onEnded: vi.fn(), ...base,
       topicsApi: { ...base.topicsApi!, listTopicMessages: topicReads },
     })

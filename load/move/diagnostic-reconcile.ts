@@ -1,7 +1,8 @@
-import { diagnosticScope, requiredReadPhases, sendTimingProblems, type Statement, type Window } from './diagnostic-evidence.ts';
+import { diagnosticScope, reportOnlyPhases, requiredReadPhases, sendTimingProblems, type Statement, type Window } from './diagnostic-evidence.ts';
 import { diagnosticIntegrity, expectedDiagnosticLanes, laneScenarios, laneSeconds, usablePhase,
-  type DiagnosticLane, type DiagnosticSelection, type DiagnosticSummary } from './diagnostic-integrity.ts';
+  type DiagnosticLane, type ExplainedReadFailures, type DiagnosticSelection, type DiagnosticSummary } from './diagnostic-integrity.ts';
 import type { captureDiagnostic } from './diagnostic.ts';
+import type { Chain, CommittedMove } from './fixture.ts';
 import { stepId, type Plan, type Step } from './plan.ts';
 import { reconcileRequests, requestLane, requestScenario, type ClientOutcome, type Dispatch, type ServerOutcome } from './diagnostic-requests.ts';
 import { channelUtilisation, sendTimeoutState } from './diagnostic-timeouts.ts';
@@ -39,6 +40,45 @@ export function statementProblems(groups: string[], statements: Statement[]) {
 const clockAllowanceMs = 100;
 const inside = (at: number, window: Window) => Number.isFinite(at) &&
   at >= window.start - clockAllowanceMs && at <= window.end + clockAllowanceMs;
+
+function requestClockTolerance(clock: Capture['clock'] | undefined) {
+  // Measured host vs Docker VM uncertainty, plus k6's and the server's millisecond rounding.
+  const tolerance = Math.max(...(['start', 'end'] as const).map(boundary => {
+    const reading = clock?.[boundary];
+    return reading ? Math.abs(reading.offsetMs) + reading.roundTripMs / 2 + 1 : 0;
+  }));
+  return Number.isFinite(tolerance) ? tolerance : 0;
+}
+
+export function verifyDiagnosticMoves(committedOperations: readonly CommittedMove[], chain: Pick<Chain, 'channel' | 'root'>, summary: DiagnosticSummary,
+  capture?: Pick<Capture, 'app' | 'k6' | 'clock'>) {
+  const clients = capture?.k6?.requestOutcomes.filter(request => request.scenario === 'move') ?? [];
+  const requests = reconcileRequests(capture?.k6?.requestDispatches.filter(request => request.scenario === 'move') ?? [],
+    clients, capture?.app?.requests.filter(request => requestScenario(request.id) === 'move') ?? [],
+    requestClockTolerance(capture?.clock), summary.requestTimeoutMs);
+  const unmatched = new Set(requests.exceptions.map(request => request.id));
+  return verifyMoveOutcomes(committedOperations, chain, summary, clients.filter(client => !unmatched.has(client.id)));
+}
+
+export function verifyMoveOutcomes(committedOperations: readonly CommittedMove[], chain: Pick<Chain, 'channel' | 'root'>,
+  summary: DiagnosticSummary, clients: readonly ClientOutcome[]) {
+  const accepted = new Map<string, string>();
+  const timedOut = new Map<string, string>();
+  for (const client of clients) {
+    if (!client.move) continue;
+    const { operationId, destinationTopicId } = client.move;
+    if (client.move.accepted) accepted.set(operationId, destinationTopicId);
+    if (client.terminal === 'timeout') timedOut.set(operationId, destinationTopicId);
+  }
+  const committed = new Set(committedOperations.map(move => move.operationId));
+  const committedTimedOutMoves = [...timedOut.keys()].filter(id => committed.has(id) && !accepted.has(id)).length;
+  const committedMoves = committedOperations.length;
+  const moveVerified = committedMoves > 0 && committedMoves === committed.size && accepted.size === summary.lanes.move?.accepted &&
+    committedMoves === accepted.size + committedTimedOutMoves && [...accepted.keys()].every(id => committed.has(id) && !timedOut.has(id)) &&
+    committedOperations.every(move => move.channelId === chain.channel && move.messageId === chain.root &&
+      move.destinationTopicId === (accepted.get(move.operationId) ?? timedOut.get(move.operationId)));
+  return { committedMoves, committedTimedOutMoves, moveVerified };
+}
 
 function clientRequestProblems(name: string, http: Record<string, number>, clients: ClientOutcome[],
   dispatches: Dispatch[], byId: ReadonlyMap<string, Dispatch>, drained: Window, window: Window) {
@@ -82,7 +122,7 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
     checks.push({ metric, status: reasons.length ? 'NOT EVALUATED' : 'EVALUATED', reasons });
   };
   const lanes = expectedDiagnosticLanes(step, selection.readLanes);
-  const explainedRead503: Partial<Record<DiagnosticLane, number>> = {};
+  const explainedRead: Partial<Record<DiagnosticLane, ExplainedReadFailures>> = {};
   const { app, k6, window, clock, postgres, containers } = capture ?? {};
   const clockProblems = !window || !clock || !Number.isFinite(clock.driftMs) || clock.wallMs <= 0 ||
     Math.abs(clock.driftMs) > clockAllowanceMs ? ['wall-clock vs monotonic elapsed drift or missing clock record'] : [];
@@ -108,7 +148,7 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
   const dispatches = k6?.requestDispatches ?? [];
   const clients = k6?.requestOutcomes ?? [];
   const servers = app?.requests ?? [];
-  const reconciliation = reconcileRequests(dispatches, clients, servers);
+  const reconciliation = reconcileRequests(dispatches, clients, servers, requestClockTolerance(clock), summary?.requestTimeoutMs);
   const prefix = `${stepId(step)}-`;
   const dispatchById = new Map(dispatches.map(record => [record.id, record]));
   const failures: Partial<Record<DiagnosticLane, string[]>> = {};
@@ -162,7 +202,8 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
       row[rank] === null || Math.abs(row[rank] - clientLatency[rank]) > 4 * Number.EPSILON * Math.max(1, clientLatency[rank])))
       problems.push('summary and stream latency percentiles disagree');
     if (app && !legacyReads && !problems.length)
-      explainedRead503[lane] = reconciliation.queueFullByLane[lane] ?? 0;
+      explainedRead[lane] = { rejected503: reconciliation.explained503ByLane[lane] ?? 0,
+        clientTimeouts: reconciliation.explainedTimeoutsByLane[lane] ?? 0 };
     if (app?.timing.some(point => point.lane === lane && !inside(point.at, scenarioWindow))) problems.push('app timings outside the lane window');
     failures[lane] = problems;
   }
@@ -181,19 +222,22 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
   if (unexpectedServer) appProblems.push('server request ID belongs to an unexpected arm or lane');
 
   const completionProblem = (lane: DiagnosticLane) => `app request outcomes disagree with k6 for ${diagnosticLaneLabels[lane]}`;
+  const timeouts = clients.filter(client => client.scenario === 'send' && client.terminal === 'timeout');
+  const laneTimeouts = (lane: DiagnosticLane) =>
+    clients.filter(client => requestLane(client.scenario) === lane && client.terminal === 'timeout').length;
   for (const lane of lanes) {
     if (lateLanes.has(lane)) {
       failures[lane]?.push('app request outcomes outside the lane window');
-      delete explainedRead503[lane];
+      delete explainedRead[lane];
     }
     if (misplacedLanes.has(lane)) failures[lane]?.push('app request IDs for another lane');
     if (reconciliation.exceptions.some(row => row.lane === lane) || misplacedLanes.has(lane) ||
-        clients.some(client => client.status === 0 && requestLane(client.scenario) === lane)) {
+        laneTimeouts(lane) !== summary?.lanes[lane]?.clientTimeouts ||
+        clients.some(client => client.status === 0 && requestLane(client.scenario) === lane && client.terminal !== 'timeout')) {
       failures[lane]?.push(completionProblem(lane));
-      delete explainedRead503[lane];
+      delete explainedRead[lane];
     }
   }
-  const timeouts = clients.filter(client => client.scenario === 'send' && client.terminal === 'timeout');
   const duplicateIds = new Set(reconciliation.exceptions.filter(row => row.classification === 'duplicate ID').map(row => row.id));
   const sendNonTimeoutCompletionMismatch = timeouts.length !== summary?.lanes.send?.clientTimeouts ||
     reconciliation.exceptions.some(row => row.lane === 'send' &&
@@ -224,7 +268,7 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
 
   const integrity = diagnosticIntegrity(p, step, selection.readLanes, summary, k6?.stream,
     movePhases.every(phase => usablePhase(app?.byLane.move.phasesUs[phase])) &&
-      (app?.byLane.move.phasesUs.move_apply?.count ?? 0) >= (summary?.committedMoves ?? Infinity), explainedRead503);
+      (app?.byLane.move.phasesUs.move_apply?.count ?? 0) >= (summary?.committedMoves ?? Infinity), explainedRead);
   check('Workload integrity', integrity);
   check('Collector integrity', [...clockProblems, ...streamProblems, ...appProblems, ...(capture?.failures ?? [])]);
   for (const lane of lanes) {
@@ -234,7 +278,7 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
     check(`${label} client latency, outcomes, offers and drops`, laneProblems);
     const phases = app?.byLane[lane].phasesUs ?? {};
     const required = requiredPhases(lane, selection);
-    for (const phase of new Set([...required, ...Object.keys(phases)])) {
+    for (const phase of new Set([...required, ...Object.keys(phases).filter(phase => !reportOnlyPhases.includes(phase))])) {
       const missing = !usablePhase(phases[phase]) ||
         (phase === 'send_unattributed' && sendTimingProblems(app).length > 0);
       const metric = phase === 'send_topic_record' ? 'send_topic_record no-op hook on the main timeline' : phase;
@@ -255,7 +299,7 @@ export function reconcileDiagnostic(p: Plan, step: Step, selection: DiagnosticSe
   check('Container CPU and memory', [...clockProblems, ...(!containers ? ['missing cgroup samples'] :
     Object.entries(containers.summary).filter(([, sample]) => sample.samples < minimumCgroupSamples)
       .map(([name, sample]) => `insufficient ${name} cgroup samples (${sample.samples} of ${minimumCgroupSamples} required)`))]);
-  // Report-only. The original completion mismatch still participates in every completeness check above.
+  // Report-only. Unmatched send timeouts still fail the completeness checks above.
   const reportedTimeouts = summary?.lanes.send?.clientTimeouts;
   const sendTimeout = sendTimeoutState({
     clientTimeouts: reportedTimeouts !== undefined && Number.isSafeInteger(reportedTimeouts) && reportedTimeouts >= 0 ? reportedTimeouts : null,

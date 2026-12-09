@@ -9,11 +9,15 @@ import { acmeFixture, buildRenewalPebble, certificate, challengeResponses, check
 import { fileURLToPath } from 'node:url'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-import { checkAssetCompression } from './asset-compression.ts'
+import { bundleTransfer, checkAssetCompression } from './asset-compression.ts'
 
 const cwd = fileURLToPath(new URL('..', import.meta.url))
 const project = process.env.CHECK_COMPOSE_PROJECT || `fukulow-security-${randomUUID().slice(0, 8)}`
 assert.match(project, /^fukulow-(?:security|e2e)-[a-z0-9][a-z0-9_-]+$/)
+const transferOut = process.env.CHECK_COMPOSE_TRANSFER_OUT
+if (transferOut && (!process.env.CHECK_COMPOSE_IMAGE || process.env.CHECK_COMPOSE_PROFILE)) {
+  throw new Error('Transfer capture requires one prebuilt image and both proxy profiles')
+}
 const directory = mkdtempSync(join(process.env.CHECK_COMPOSE_WORK_DIR || tmpdir(), project))
 const override = join(directory, 'compose.yml')
 const image = process.env.CHECK_COMPOSE_IMAGE || `${project}-app`
@@ -36,7 +40,8 @@ const run = (args: string[], input?: string) => {
   return (result.stdout + (args[0] === 'logs' ? result.stderr : '')).trim()
 }
 const dc = (...args: string[]) => run([...compose, ...args])
-const lifecycle = process.env.CHECK_COMPOSE_ACCEPTANCE === '1' || process.env.CHECK_COMPOSE_RENEWAL === '1'
+const transfers: Record<string, ReturnType<typeof bundleTransfer>> = {}
+const lifecycle = !transferOut && (process.env.CHECK_COMPOSE_ACCEPTANCE === '1' || process.env.CHECK_COMPOSE_RENEWAL === '1')
 // Only the renewal check depends on Pebble never reusing an authorization (#939).
 let ca = pebbleImage
 const owner = { email: 'owner@example.com', password: 'correct horse battery' }
@@ -78,6 +83,16 @@ async function check(profile: string) {
       return { status: Number(response.slice(boundary + 1)), body: response.slice(0, boundary) }
     }
     await poll('HTTPS health', () => request('/api/v1/health'), value => value.status === 200)
+    const compression = () => checkAssetCompression((path, encoding) => {
+      const headers = join(directory, 'asset-headers')
+      const body = execFileSync('curl', [...resolveHost, '-skS', '--max-time', '15', '-D', headers,
+        ...(encoding === undefined ? [] : ['-H', `Accept-Encoding: ${encoding}`]), url + path], { maxBuffer: 8 * 1024 * 1024 })
+      return { headers: readFileSync(headers, 'utf8'), body }
+    })
+    if (transferOut) {
+      transfers[profile] = bundleTransfer(curl(['-sk', url + '/']), compression())
+      return
+    }
     function checkBrowserHeaders(output: string, path: string) {
       for (const [name, value] of [['permissions-policy', permissionsPolicy], ['cross-origin-opener-policy', 'same-origin']]) {
         const values = output.split(/\r?\n/).filter(line => line.toLowerCase().startsWith(`${name}:`)).map(line => line.slice(line.indexOf(':') + 1).trim())
@@ -199,13 +214,7 @@ async function check(profile: string) {
       assert.match(headers, /cache-control: public, max-age=31536000, immutable/i)
       if (path.endsWith('.wasm')) assert.match(headers, /content-type: application\/wasm/i)
     }
-    const compression = checkAssetCompression((path, encoding) => {
-      const headers = join(directory, 'asset-headers')
-      const body = execFileSync('curl', [...resolveHost, '-skS', '--max-time', '15', '-D', headers,
-        ...(encoding === undefined ? [] : ['-H', `Accept-Encoding: ${encoding}`]), url + path])
-      return { headers: readFileSync(headers, 'utf8'), body }
-    })
-    console.log(`PASS ${profile}: Brotli/identity negotiation, exact decoded bytes, MIME/cache and Vary for every discovered bundle asset ${JSON.stringify(compression)}`)
+    console.log(`PASS ${profile}: Brotli/identity negotiation, exact decoded bytes, MIME/cache and Vary for every discovered bundle asset ${JSON.stringify(compression())}`)
     run(['exec', app, 'fukulow-server', 'probe'])
     const [state] = JSON.parse(run(['inspect', app]))
     for (const container of [app, proxy('ps', '-aq', 'migrate')]) {
@@ -339,7 +348,7 @@ try {
     console.log('Building disposable security-check image...')
     execFileSync('docker', [...compose, 'build', 'app'], { cwd, env, stdio: 'inherit' })
   }
-  for (const token of [undefined, '', ' \t', '\u2003', 'setup-token-local-test-only', ' setup-token-local-test-only ']) {
+  if (!transferOut) for (const token of [undefined, '', ' \t', '\u2003', 'setup-token-local-test-only', ' setup-token-local-test-only ']) {
     const result = spawnSync('docker', ['run', '--rm', '--network', 'none', '-e', 'FUKULOW_COOKIE_SECURE=false',
       ...(token === undefined ? [] : ['-e', `FUKULOW_SETUP_TOKEN=${token}`]), image], { cwd, env, encoding: 'utf8' })
     assert.equal(result.status, 1)
@@ -351,6 +360,7 @@ try {
     assert.ok(['caddy', 'nginx'].includes(profile))
     await check(profile)
   }
+  if (transferOut) writeFileSync(transferOut, JSON.stringify({ image, proxies: transfers }, null, 2) + '\n', { flag: 'wx' })
 } finally {
   if (!process.env.CHECK_COMPOSE_IMAGE) run(['image', 'rm', image])
   rmSync(directory, { recursive: true, force: true })

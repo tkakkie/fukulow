@@ -62,8 +62,9 @@ describe('Unread badges, enter/leave lifecycle and recovery', () => {
       unread_count: 0,
     }
 
-    net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 6,
+      observed_seq: 6,
       has_more: false,
       items: [
         { kind: 'topic', topic: t1Summary },
@@ -72,11 +73,12 @@ describe('Unread badges, enter/leave lifecycle and recovery', () => {
     })
     net.topicLists.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 6,
+      observed_seq: 6,
       has_more: false,
       topics: [t1Summary, t2Summary],
     })
-    net.topicSummaries['c1:t1'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, topic: t1Summary })
-    net.topicSummaries['c1:t2'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, topic: t2Summary })
+    net.topicSummaries['c1:t1'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, observed_seq: 6, topic: t1Summary })
+    net.topicSummaries['c1:t2'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, observed_seq: 6, topic: t2Summary })
     net.topicSummaries['c1:t3'] = { ok: false, kind: 'http', status: 500 }
 
     net.lists[0].resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [channel('c1', 'general'), channel('c2', 'random')] }))
@@ -232,18 +234,19 @@ describe('Unread badges, enter/leave lifecycle and recovery', () => {
       unread_count: 1,
     }
 
-    net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 3,
+      observed_seq: 3,
       has_more: false,
       items: [
         { kind: 'topic', topic: t1Summary },
         { kind: 'topic', topic: t2Summary },
       ],
     })
-    net.topicSummaries['c1:t1'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, topic: t1Summary })
-    net.topicSummaries['c1:t2'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, topic: t2Summary })
-    net.topicMessages['c1:t1'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([t1m1, t1m2]).at(-1)?.created_seq ?? 0,  messages: [t1m1, t1m2], has_more: false })
-    net.topicMessages['c1:t2'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([t2m1]).at(-1)?.created_seq ?? 0,  messages: [t2m1], has_more: false })
+    net.topicSummaries['c1:t1'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, observed_seq: 3, topic: t1Summary })
+    net.topicSummaries['c1:t2'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, observed_seq: 3, topic: t2Summary })
+    net.topicMessages['c1:t1'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([t1m1, t1m2]).at(-1)?.created_seq ?? 0, observed_seq: ([t1m1, t1m2]).at(-1)?.created_seq ?? 0,  messages: [t1m1, t1m2], has_more: false })
+    net.topicMessages['c1:t2'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([t2m1]).at(-1)?.created_seq ?? 0, observed_seq: ([t2m1]).at(-1)?.created_seq ?? 0,  messages: [t2m1], has_more: false })
     net.unreadChannels.c1 = { history_generation: '00000000-0000-4000-8000-000000000515',
       mention_unread_count: 0, main_mention_unread_count: 0,
       ...channel('c1', 'general'),
@@ -418,17 +421,18 @@ describe('Unread badges, enter/leave lifecycle and recovery', () => {
       unread_count: 1,
     }
 
-    net.pages.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([m1, t1m1]).at(-1)?.created_seq ?? 0,  messages: [m1, t1m1], has_more: false })
-    net.timelines.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515',
+    net.pages.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([m1, t1m1]).at(-1)?.created_seq ?? 0, observed_seq: ([m1, t1m1]).at(-1)?.created_seq ?? 0,  messages: [m1, t1m1], has_more: false })
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 2,
+      observed_seq: 2,
       has_more: false,
       items: [
         { kind: 'message', message: m1 },
         { kind: 'topic', topic: t1Summary },
       ],
     })
-    net.topicSummaries['c1:t1'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 2, topic: t1Summary })
-    net.topicMessages['c1:t1'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([t1m1]).at(-1)?.created_seq ?? 0,  messages: [t1m1], has_more: false })
+    net.topicSummaries['c1:t1'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 2, observed_seq: 2, topic: t1Summary })
+    net.topicMessages['c1:t1'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([t1m1]).at(-1)?.created_seq ?? 0, observed_seq: ([t1m1]).at(-1)?.created_seq ?? 0,  messages: [t1m1], has_more: false })
     net.unreadChannels.c1 = { history_generation: '00000000-0000-4000-8000-000000000515',
       mention_unread_count: 0, main_mention_unread_count: 0,
       ...channel('c1', 'general'),
@@ -639,8 +643,8 @@ describe('Unread badges, enter/leave lifecycle and recovery', () => {
       close: rawSession.close,
     }
     net.socket.onReady()
-    net.pages.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(1, 'c1')]).at(-1)?.created_seq ?? 0,  messages: [record(1, 'c1')], has_more: false })
-    net.pages.c2 = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(1, 'c2')]).at(-1)?.created_seq ?? 0,  messages: [record(1, 'c2')], has_more: false })
+    net.pages.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(1, 'c1')]).at(-1)?.created_seq ?? 0, observed_seq: ([record(1, 'c1')]).at(-1)?.created_seq ?? 0,  messages: [record(1, 'c1')], has_more: false })
+    net.pages.c2 = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([record(1, 'c2')]).at(-1)?.created_seq ?? 0, observed_seq: ([record(1, 'c2')]).at(-1)?.created_seq ?? 0,  messages: [record(1, 'c2')], has_more: false })
     net.unreadChannels.c1 = { history_generation: '00000000-0000-4000-8000-000000000515',
       mention_unread_count: 0, main_mention_unread_count: 0,
       ...channel('c1', 'general'),
@@ -749,10 +753,12 @@ describe('Unread badges, enter/leave lifecycle and recovery', () => {
       sender: 'other',
       body: `メッセージ${seq}`,
     }))
-    net.pages.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, messages: msgs, has_more: false })
+    net.pages.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, observed_seq: 6, messages: msgs, has_more: false })
     net.timelines.c1 = ok({
+      authors: { identities: [] },
       history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 6,
+      observed_seq: 6,
       has_more: false,
       items: msgs.map((message) => ({ kind: 'message' as const, message })),
     })
@@ -899,19 +905,21 @@ describe('Unread badges, enter/leave lifecycle and recovery', () => {
       unread_count: 4,
     }
 
-    net.pages.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 12, messages: [...mainMsgs, ...topicMsgs], has_more: false })
+    net.pages.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 12, observed_seq: 12, messages: [...mainMsgs, ...topicMsgs], has_more: false })
     net.timelines.c1 = ok({
+      authors: { identities: [] },
       history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 12,
+      observed_seq: 12,
       has_more: false,
       items: [
         ...mainMsgs.map((message) => ({ kind: 'message' as const, message })),
         { kind: 'topic' as const, topic: t1Summary },
       ],
     })
-    net.topicLists.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 12, has_more: false, topics: [t1Summary] })
-    net.topicSummaries['c1:t1'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 12, topic: t1Summary })
-    net.topicMessages['c1:t1'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 12, messages: topicMsgs, has_more: false })
+    net.topicLists.c1 = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 12, observed_seq: 12, has_more: false, topics: [t1Summary] })
+    net.topicSummaries['c1:t1'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 12, observed_seq: 12, topic: t1Summary })
+    net.topicMessages['c1:t1'] = ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 12, observed_seq: 12, messages: topicMsgs, has_more: false })
     net.unreadChannels.c1 = {
       history_generation: '00000000-0000-4000-8000-000000000515',
       mention_unread_count: 0,

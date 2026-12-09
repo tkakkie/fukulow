@@ -222,7 +222,7 @@ test('rehearsal figures come only from a complete one-round record of the frozen
 });
 
 const backfillRecord = (messages: number) => ({durationMs: 1, walBytes: 1000, tableBytes: 2000, termRows: messages * 4,
-  inserted: messages * 4, indexes: {message_search_terms_lookup: 3000, message_search_terms_maintenance: 1000},
+  inserted: messages * 4, indexes: {message_search_terms_lookup: 3000},
   verification: {checked: messages, expectedTermRows: messages * 4, mismatches: 0, equal: true, durationMs: 1}});
 function backfill(bytes = 60 * GiB) {
   const manifestHash = 'm';

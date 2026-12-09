@@ -18,7 +18,7 @@ export function scaledLoad(factor='1/1') {
 }
 export const localLimits={appCpu:2,appMemory:'2g',dbCpu:2,dbMemory:'4g',generatorCpu:1,generatorMemory:'1g'};
 export type LocalLimits=typeof localLimits;
-export const localIdentity=()=>({machine:hostname(),kernel:`${platform()} ${release()} ${arch()}`,cpu:cpus().map(c=>c.model),memory:totalmem()});
+export const localIdentity=(os=platform())=>({machine:hostname(),kernel:`${os} ${release()} ${arch()}`,cpu:cpus().map(c=>c.model),memory:totalmem()});
 // GNU du -sb reports apparent bytes, counts directory/symlink inodes, and counts
 // a hard-linked inode only once. No traversal through symbolic links.
 export function apparentBytes(path:string,seen=new Set<string>()):number {
@@ -44,12 +44,12 @@ function once(source:string,anchor:string,replacement:string,what:string) {
   if(source.split(anchor).length!==2)throw new Error(`Caddyfile: expected exactly one ${what}`);
   return source.replace(anchor,()=>replacement);
 }
-export function harnessCaddyfile(source:string,local:boolean) {
+export function harnessCaddyfile(source:string,local:boolean,port?:number) {
   // Anchor on the HTTPS site block itself: an inner directive anchor (formerly @static, removed by #546) can vanish silently.
   const tls=once(source,siteBlock,siteBlock+'\ttls internal\n','HTTPS site block');
   if(!local)return tls;
   const http=once(tls,httpBlock,`\n${localNames.map(n=>'http://'+n).join(', ')} {\n`,'HTTP site block');
-  return once(http,localRedirect,'\t\tredir https://{host}{uri} 308','FUKULOW_DOMAIN redirect');
+  return once(http,localRedirect,`\t\tredir https://{host}${port ? ':'+port : ''}{uri} 308`,'FUKULOW_DOMAIN redirect');
 }
 export function dockerfileBases(dockerfile:string) {
   const stages=new Set<string>(),bases:string[]=[];

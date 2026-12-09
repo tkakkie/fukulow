@@ -5,19 +5,21 @@
 
   let {
     body,
+    bodyId,
     mentions = [],
     resolveMentionName,
     pending = false,
     linkTabindex = -1,
   }: {
     body: string
+    bodyId: string
     mentions?: Message['mentions']
     resolveMentionName?: MentionName
     pending?: boolean
     linkTabindex?: 0 | -1
   } = $props()
 
-  const blocks = $derived(tokenizeMessageBody(body, mentions, pending))
+  const blocks = $derived(tokenizeMessageBody(body, mentions, pending, bodyId))
   const acceptedNames = $derived(
     new Map((mentions ?? []).map((target) => [target.member_id, target.name])),
   )

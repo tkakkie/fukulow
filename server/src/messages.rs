@@ -19,10 +19,14 @@ use crate::{
 };
 
 mod admission;
+#[cfg(test)]
+pub(crate) use admission::probe as admission_probe;
 pub mod authors;
 mod commit;
+mod delete;
 mod delivery;
 pub mod dms;
+mod edit;
 mod error;
 pub use error::MessageError;
 #[cfg(test)]
@@ -36,6 +40,8 @@ mod limiter;
 pub(crate) mod list;
 pub use list::list_messages;
 pub(crate) mod log;
+pub(crate) mod mutation_handlers;
+mod mutation_target;
 pub(crate) use log::ChannelEvent;
 pub use log::list_channel_events;
 mod mentions;
@@ -47,7 +53,7 @@ pub mod reactions;
 pub mod receipts;
 mod response;
 pub use fukulow_api::{ListMessagesQuery, Mention, Message, MessagePage, SendMessageRequest};
-pub use limiter::SendLimit;
+pub use limiter::{ReactionLimit, SendLimit};
 use response::no_store_json;
 pub(crate) mod replies;
 pub use replies::counts::{ReplyCount, ReplyCountPage, ReplyCountRequest, reply_counts};
@@ -55,6 +61,7 @@ pub use replies::{ReplyChainPage, ReplyChainQuery, reply_chain};
 mod row;
 use row::message_from_row;
 pub mod search;
+pub mod search_terms;
 pub(crate) mod send;
 pub use send::send_message;
 pub mod startup;
@@ -62,6 +69,7 @@ pub mod startup;
 use send::{ValidateSendMessage, committed, existing, persist};
 pub(crate) mod topics;
 pub(crate) mod unread;
+pub use unread::snapshot_gc::run as run_unread_snapshot_gc;
 mod watermark;
 #[cfg(test)]
 pub(crate) use commit::{ambiguous_commit, pause_commit};
@@ -109,3 +117,5 @@ pub(crate) use log::{authorized_replay_page, replay_page};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::{enable_snapshot_fixture, pause_snapshot_mark, set_snapshot_visibility};

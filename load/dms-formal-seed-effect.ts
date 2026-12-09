@@ -6,10 +6,12 @@
 // its status is never `compared`. A rehearsal arm and a full arm are never compared.
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
+import { ubuntuRelative } from './dms-formal-platform.ts';
 import { imageIdPattern } from './dms-formal-images.ts';
+import { validPlacementConditions } from './dms-formal-placement.ts';
 
 type Batches = { medianMs: number | null; batches: number; medianBatches: number };
-type ArmSummary = { arm?: string; rehearsal?: boolean; infrastructureFailure?: boolean; seedStop?: unknown; collectionFailures?: string[];
+type ArmSummary = { label?: string; arm?: string; rehearsal?: boolean; infrastructureFailure?: boolean; seedStop?: unknown; collectionFailures?: string[];
   conditions?: Record<string, unknown>; overhead?: { seedSeconds?: number; batches?: Batches | null } };
 // The archive digest is retained for provenance. Its bytes can differ between runs on the same source.
 export const matchedConditions = ['sha', 'imageDigest', 'machine', 'load', 'limits', 'scenario', 'mode', 'postgres', 'shape'] as const;
@@ -29,12 +31,22 @@ export function compareSeedArms(instrumented: ArmSummary | undefined, baseline: 
     if (rehearsal && summary.rehearsal !== true) reasons.push(`${name} arm is not a rehearsal`);
     if (summary.infrastructureFailure !== false || summary.seedStop || (summary.collectionFailures ?? ['missing']).length)
       reasons.push(`${name} arm did not complete its seed and collection`);
+    if ((typeof summary.label === 'string' && summary.label.startsWith(ubuntuRelative)) || summary.conditions?.ubuntuMachine !== undefined) {
+      const machine = summary.conditions?.ubuntuMachine;
+      const expectedLabel = ubuntuRelative + (rehearsal ? ' DIAGNOSTIC REHEARSAL' : ' DIAGNOSTIC');
+      if (summary.label !== expectedLabel || summary.conditions?.label !== expectedLabel ||
+          typeof machine !== 'string' || !/^[a-f0-9]{64}$/.test(machine)) reasons.push(`${name} arm has invalid Ubuntu provenance`);
+      const placement = summary.conditions?.placement as Record<string,unknown> | undefined;
+      if(!['app','db','caddy','migrate'].every(role=>validPlacementConditions(placement?.[role],'server')))
+        reasons.push(`${name} arm has missing or invalid Ubuntu CPU placement`);
+    }
     const imageId = summary.conditions?.imageDigest;
     if (summary.conditions && (typeof imageId !== 'string' || !imageIdPattern.test(imageId))) reasons.push(`${name} arm has no verified image ID`);
     if (typeof summary.overhead?.seedSeconds !== 'number' || typeof summary.overhead?.batches?.medianMs !== 'number') reasons.push(`${name} arm has no seed timing`);
   }
   if (instrumented?.conditions && baseline?.conditions) {
-    for (const key of matchedConditions) if (!isDeepStrictEqual(instrumented.conditions[key], baseline.conditions[key])) reasons.push(`conditions differ: ${key}`);
+    const ubuntu = instrumented.conditions.ubuntuMachine !== undefined || baseline.conditions.ubuntuMachine !== undefined;
+    for (const key of [...matchedConditions, 'ubuntuMachine', 'label', ...(ubuntu?['placement']:[])]) if (!isDeepStrictEqual(instrumented.conditions[key], baseline.conditions[key])) reasons.push(`conditions differ: ${key}`);
   } else if (instrumented && baseline) reasons.push('run conditions missing');
   if (instrumented && baseline && (instrumented.rehearsal === true) !== (baseline.rehearsal === true)) reasons.push('a rehearsal arm and a full-size arm are never compared');
   const figures = { instrumented: instrumented ? armFigures(instrumented) : null, baseline: baseline ? armFigures(baseline) : null };

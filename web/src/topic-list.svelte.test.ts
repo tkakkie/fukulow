@@ -27,8 +27,9 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
 
     const m1 = { ...record(1, 'c1'), id: 'm-1', sender: 'other', body: 'タイムライン既知トピック', topic_id: 't-known' }
     const m2 = { ...record(2, 'c1'), id: 'm-2', sender: 'other', body: '一覧で取得される古いトピック', topic_id: 't-older' }
-    net.timelines.c1 = ok({ history_generation: HISTORY_GENERATION,
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION,
       as_of_seq: 2,
+      observed_seq: 2,
       has_more: true,
       items: [
         { kind: 'topic', topic: topicSummaryItem('t-known', '既知トピック', m1) },
@@ -67,6 +68,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
 
     net.topicLists.c1 = ok({ history_generation: HISTORY_GENERATION,
       as_of_seq: 2,
+      observed_seq: 2,
       has_more: false,
       topics: [
         topicSummaryItem('t-older', '古いトピック', m2, { firstSeq: 1, lastSeq: 1 }),
@@ -105,6 +107,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
             const latest = { ...record(2, channelId), id: 'm-2', sender: 'other', body: '本文', topic_id: 't-retry' }
             return ok({ history_generation: HISTORY_GENERATION,
               as_of_seq: 2,
+              observed_seq: 2,
               topic: topicSummaryItem('t-retry', '再取得成功トピック', latest),
             })
           }
@@ -115,8 +118,8 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     const sessionModel = createTopicWorkspaceSession(rawSession)
 
     const m1 = { ...record(1, 'c1'), id: 'm-1', sender: 'other', body: 'root', topic_id: null }
-    net.timelines.c1 = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 1, has_more: false, items: [{ kind: 'message', message: m1 }] })
-    net.topicLists.c1 = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 1, has_more: false, topics: [] })
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION, as_of_seq: 1, observed_seq: 1, has_more: false, items: [{ kind: 'message', message: m1 }] })
+    net.topicLists.c1 = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 1, observed_seq: 1, has_more: false, topics: [] })
 
     net.socket.onReady()
     net.lists[0].resolve(ok({ history_generation: HISTORY_GENERATION, channels: [channel('c1', 'general')] }))
@@ -184,6 +187,7 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
             const latest = { ...record(2, channelId), id: 'm-2', sender: 'other', body: '一時障害本文', topic_id: 't-503' }
             return ok({ history_generation: HISTORY_GENERATION,
               as_of_seq: 2,
+              observed_seq: 2,
               topic: topicSummaryItem('t-503', '手動再試行トピック', latest),
             })
           }
@@ -198,8 +202,8 @@ describe('Topic summary lines, TopicList and TopicView states', () => {
     const sessionModel = createTopicWorkspaceSession(rawSession)
 
     const m1 = { ...record(1, 'c1'), id: 'm-1', sender: 'other', body: 'root', topic_id: null }
-    net.timelines.c1 = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 1, has_more: false, items: [{ kind: 'message', message: m1 }] })
-    net.topicLists.c1 = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 1, has_more: false, topics: [] })
+    net.timelines.c1 = ok({ authors: { identities: [] }, history_generation: HISTORY_GENERATION, as_of_seq: 1, observed_seq: 1, has_more: false, items: [{ kind: 'message', message: m1 }] })
+    net.topicLists.c1 = ok({ history_generation: HISTORY_GENERATION, as_of_seq: 1, observed_seq: 1, has_more: false, topics: [] })
 
     net.socket.onReady()
     net.lists[0].resolve(ok({ history_generation: HISTORY_GENERATION, channels: [channel('c1', 'general')] }))

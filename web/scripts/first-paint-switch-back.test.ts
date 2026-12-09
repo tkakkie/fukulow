@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import type { MiniDocument } from '../src/svelte-dom-test-helpers.ts'
-import { installFirstPaintProbe, parseNetworkProfiles } from './first-paint.ts'
+import { installFirstPaintProbe } from './first-paint-probe.ts'
+import { parseNetworkProfiles } from './first-paint.ts'
 import { measureSwitchBackRun, verifySwitchBackExpectedRowCount } from './first-paint-scenarios.ts'
 import {
   HOT_CHANNEL_ID,
@@ -31,7 +32,7 @@ describe('first-paint switch-back readiness and runner (#1183)', () => {
     const mockApi50 = {
       get: vi.fn(async () => ({
         status: () => 200,
-        json: async () => ({ items: Array.from({ length: 50 }, (_, i) => ({ kind: 'message', id: `m-${i}` })) }),
+        json: async () => ({ authors: { identities: [] }, items: Array.from({ length: 50 }, (_, i) => ({ kind: 'message', id: `m-${i}` })) }),
       })),
     }
     const fixed50 = await verifySwitchBackExpectedRowCount(mockApi50 as never)
@@ -48,7 +49,7 @@ describe('first-paint switch-back readiness and runner (#1183)', () => {
     const mockApi12 = {
       get: vi.fn(async () => ({
         status: () => 200,
-        json: async () => ({ items: Array.from({ length: 12 }, (_, i) => ({ kind: 'message', id: `m-${i}` })) }),
+        json: async () => ({ authors: { identities: [] }, items: Array.from({ length: 12 }, (_, i) => ({ kind: 'message', id: `m-${i}` })) }),
       })),
     }
     const fixed12 = await verifySwitchBackExpectedRowCount(mockApi12 as never, {

@@ -39,6 +39,7 @@ function channelAdapter(sync: Sync, channel: string) {
       },
       setDraft: (draft: string) => tc.setDraft(draft),
       submit: (topicName: string) => tc.submit(topicName),
+      submitObserved: tc.submitObserved,
       restore: (clientMessageId: string) => tc.restore(clientMessageId),
     }
   }
@@ -52,6 +53,7 @@ function channelAdapter(sync: Sync, channel: string) {
       },
       setDraft: (draft: string) => rc.setDraft(draft),
       submit: (replyTo?: string) => rc.submit(replyTo),
+      submitObserved: rc.submitObserved,
       retry: (clientMessageId: string) => rc.retry(clientMessageId),
       restore: (clientMessageId: string) => rc.restore(clientMessageId),
       migrateDraftFrom: (fromReplyRootId: string, fromTopicId?: string | null) =>
@@ -73,11 +75,17 @@ function channelAdapter(sync: Sync, channel: string) {
       subscribe()
       return sync.get().channels[channel]?.subscription?.confirmed === true
     },
+    get revoked(): boolean {
+      subscribe()
+      return sync.channelAccess.isRevoked(channel)
+    },
     loadLatest: () => timeline.loadLatest(),
     loadOlder: () => timeline.loadOlder(),
     setDraft: (draft: string) => timeline.setDraft(draft),
     setTopicDraft: (topicDraft: string) => timeline.setTopicDraft(topicDraft),
     submit: () => timeline.submit(),
+    submitObserved: timeline.submitObserved,
+    observeViewport: timeline.observeViewport,
     send: (body: string, target?: Pick<SendMessageRequest, 'topic_name' | 'reply_to'>) => timeline.send(body, target),
     retry: (clientMessageId: string) => timeline.retry(clientMessageId),
     restore: (clientMessageId: string) => timeline.restore(clientMessageId),

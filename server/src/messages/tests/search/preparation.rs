@@ -24,7 +24,7 @@ async fn assert_no_send(f: &Fixture, key: Uuid) {
 async fn search_preparation_holds_only_its_send_lane(pool: PgPool) {
     let f = Fixture::new(pool).await;
     let delivery = &f.state.message_delivery;
-    let admission = delivery.admission(&f.pools.app);
+    let admission = delivery.admission();
     let available = admission.available_permits();
     let key = Uuid::new_v4();
     let pause = pause_preparation(key);
@@ -85,7 +85,7 @@ async fn search_preparation_rechecks_history_generation_after_rotation(pool: PgP
     let key = Uuid::new_v4();
     let value = input(key, "expiredneedle");
     let before =
-        crate::auth::history::generation(&mut f.pools.admin.acquire().await.unwrap(), f.org)
+        crate::auth::organizations::generation(&mut f.pools.admin.acquire().await.unwrap(), f.org)
             .await
             .unwrap();
     let mut stale = value.clone();
@@ -141,7 +141,7 @@ async fn search_preparation_expiry_is_retryable_without_free_credit_or_late_writ
         body(pending).await,
         json!({"error":"send admission unavailable"})
     );
-    assert_eq!(delivery.admission(&f.pools.app).queued_sends(), 1);
+    assert_eq!(delivery.admission().queued_sends(), 1);
     assert_no_send(&f, key).await;
 
     pause.release();
@@ -149,7 +149,7 @@ async fn search_preparation_expiry_is_retryable_without_free_credit_or_late_writ
         .await
         .unwrap();
     assert_no_send(&f, key).await;
-    assert_eq!(delivery.admission(&f.pools.app).queued_sends(), 0);
+    assert_eq!(delivery.admission().queued_sends(), 0);
     let throttled = send(&f.app, &f.token, f.public, value.clone()).await;
     assert_eq!(throttled.status(), StatusCode::TOO_MANY_REQUESTS);
     delivery.send_limiter.advance(Duration::from_secs(1));
@@ -198,7 +198,7 @@ async fn shutdown_drains_expired_search_preparation_before_closing_pool(pool: Pg
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(delivery.admission(&f.pools.app).queued_sends(), 1);
+    assert_eq!(delivery.admission().queued_sends(), 1);
     assert!(!f.pools.app.is_closed());
     assert!(!serving.is_finished());
     pause.release();
@@ -210,7 +210,7 @@ async fn shutdown_drains_expired_search_preparation_before_closing_pool(pool: Pg
             .unwrap()
     );
     assert!(f.pools.app.is_closed());
-    assert_eq!(delivery.admission(&f.pools.app).queued_sends(), 0);
+    assert_eq!(delivery.admission().queued_sends(), 0);
     assert!(
         crate::messages::send::existing(&f.pools.admin, f.org, f.author, key)
             .await

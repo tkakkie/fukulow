@@ -112,3 +112,34 @@ test('host log covers the run window with a minute of margin and records a failu
   await saveHostLog(async command => { timeout = command.timeout!; return { code: 0, stdout: 'x' }; }, join(dir, 'bounded.log'), start, end, redact, { timeoutMs: 5_000 });
   assert.equal(timeout, 5_000, 'the runner bounds it by the deadline budget');
 });
+
+test('Ubuntu samples procfs without macOS tools and records missing counters', async t => {
+  const dir = mkdtempSync(join(tmpdir(),'ubuntu-host-sampler-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const programs: string[] = [];
+  const path=join(dir,'host.jsonl');
+  const stop = startHostSampler(async ({program,args}) => {
+    programs.push(program+' '+args.join(' '));
+    return args[0]==='/proc/diskstats'?{code:0,stdout:'sda 42'}:{code:1,stdout:''};
+  },path,1000,()=>42,true);
+  assert.equal((await stop()).complete,false);
+  assert.deepEqual(programs,['cat /proc/diskstats','cat /proc/vmstat']);
+  assert.deepEqual(JSON.parse(readFileSync(path,'utf8')),{atMs:42,durationMs:0,diskstats:'sda 42',vmstat:null});
+});
+
+test('Ubuntu captures and redacts its system journal, failing on unreadable evidence', async t => {
+  const dir = mkdtempSync(join(tmpdir(),'ubuntu-host-journal-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const path=join(dir,'host.log');
+  const record = await saveHostLog(async ({program,args,timeout})=>{
+    assert.equal(program,'journalctl');
+    assert.deepEqual(args,['--system','--quiet','--no-pager','--output=short-iso-precise','--since','@140','--until','@361']);
+    assert.equal(timeout,9000);
+    return {code:0,stdout:`dockerd: token=${secret}`};
+  },path,200000,300100,redact,{ubuntu:true,timeoutMs:9000});
+  assert.equal(record.status,'complete');
+  assert.equal(readFileSync(path,'utf8'),'dockerd: token=[redacted]\n');
+  for (const result of [{code:0,stdout:''},{code:0,stdout:'-- No entries --'},{code:1,stdout:''}]) {
+    assert.equal((await saveHostLog(async()=>result,path,200000,300100,redact,{ubuntu:true})).status,'failed');
+  }
+});

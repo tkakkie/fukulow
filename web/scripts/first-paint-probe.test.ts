@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { installFirstPaintProbe } from './first-paint.ts'
+import { installFirstPaintProbe } from './first-paint-probe.ts'
 import { extractPhaseMetricsInPage } from './first-paint-scenarios.ts'
 import {
   CHANNEL_FIRST_VISIT_ID,

@@ -52,6 +52,7 @@ function makeWorkspace(options: {
   const organizationId = options.organizationId ?? 'org-1'
   const net = fakeNetwork()
   const self: Member = { id: 'me', name: '自分', role: options.role ?? 'member' }
+  const seedAuthors = (identities: DisplayIdentity[]) => memberController.authors.seed(identities)
   if (options.timelines) {
     Object.assign(net.timelines, options.timelines)
   }
@@ -60,6 +61,7 @@ function makeWorkspace(options: {
     organizationId,
     initialRole: self.role,
     onEnded: vi.fn(),
+    onTimelineAuthors: seedAuthors,
     ...net.options(self.id),
   })
   const listMembersFn = options.listMembers ?? vi.fn<typeof listMembers>(async () => ok({ members: [self] }))
@@ -139,6 +141,45 @@ function makeWorkspace(options: {
 }
 
 describe('First-display bodies before author names (#1181)', () => {
+  it('uses first-visit Timeline authors without a lookup and looks up later senders', async () => {
+    vi.useFakeTimers()
+    const listMembers = vi.fn<typeof api.listMembers>(() => new Promise(() => {}))
+    const lookup = vi.fn<typeof lookupAuthors>(async () => ok({
+      identities: [{ id: 'later', name: 'キャロル', deactivated: false }],
+    }))
+    const message = { ...record(1, 'c1'), sender: 'former' }
+    const w = makeWorkspace({
+      timelines: {
+        c1: ok({
+          history_generation: historyGeneration,
+          as_of_seq: 1,
+          observed_seq: 1,
+          has_more: false,
+          items: [{ kind: 'message', message }],
+          authors: { identities: [{ id: 'former', name: 'アリス', deactivated: true }] },
+        }),
+      },
+      listMembers,
+      lookupAuthors: lookup,
+    })
+    const names = () => queryAll(w.host, '.timeline-list .ui-message-row__sender').map(el => el.textContent)
+    try {
+      w.net.socket.onReady()
+      w.net.lists[0].resolve(ok({ history_generation: historyGeneration, channels: [channel('c1', 'general')] }))
+      await settle()
+      w.net.subscribed('c1', 1)
+      await settle()
+      expect(names()).toEqual(['アリス（無効）'])
+      expect(lookup).not.toHaveBeenCalled()
+
+      const later = { ...record(2, 'c1'), sender: 'later' }
+      w.net.event({ type: 'message', kind: 'create', seq: 2, message: later })
+      await settle()
+      expect(lookup.mock.calls.map(([, request]) => request.ids)).toEqual([['later']])
+      expect(names()).toEqual(['アリス（無効）', 'キャロル'])
+    } finally { await w.cleanup() }
+  })
+
   it('updates sender labels in place after the short first-display wait without remounting rows, moving focus or emitting relabel announcements', async () => {
     vi.useFakeTimers()
     const finishes: Array<(result: Result<{ identities: DisplayIdentity[] }>) => void> = []
@@ -150,8 +191,10 @@ describe('First-display bodies before author names (#1181)', () => {
     const w = makeWorkspace({
       timelines: {
         c1: ok({
+          authors: { identities: [] },
           history_generation: historyGeneration,
           as_of_seq: 2,
+          observed_seq: 2,
           has_more: false,
           items: [
             { kind: 'message', message: msg1 },
@@ -240,8 +283,10 @@ describe('First-display bodies before author names (#1181)', () => {
     const w = makeWorkspace({
       timelines: {
         c1: ok({
+          authors: { identities: [] },
           history_generation: historyGeneration,
           as_of_seq: 1,
+          observed_seq: 1,
           has_more: false,
           items: [{ kind: 'message', message: { ...record(1, 'c1'), sender: 'alice', body: '期限維持テスト' } }],
         }),
@@ -313,14 +358,18 @@ describe('First-display bodies before author names (#1181)', () => {
     const w = makeWorkspace({
       timelines: {
         c1: ok({
+          authors: { identities: [] },
           history_generation: historyGeneration,
           as_of_seq: 1,
+          observed_seq: 1,
           has_more: false,
           items: [{ kind: 'message', message: { ...record(1, 'c1'), sender: 'alice', body: '非公開本文' } }],
         }),
         c2: ok({
+          authors: { identities: [] },
           history_generation: historyGeneration,
           as_of_seq: 1,
+          observed_seq: 1,
           has_more: false,
           items: [{ kind: 'message', message: { ...record(1, 'c2'), sender: 'alice', body: '別チャンネル' } }],
         }),
@@ -366,8 +415,10 @@ describe('First-display bodies before author names (#1181)', () => {
     const w = makeWorkspace({
       timelines: {
         c1: ok({
+          authors: { identities: [] },
           history_generation: historyGeneration,
           as_of_seq: 1,
+          observed_seq: 1,
           has_more: false,
           items: [{ kind: 'message', message: { ...record(1, 'c1'), sender: 'alice', body: '再付与テスト' } }],
         }),
@@ -422,8 +473,10 @@ describe('First-display bodies before author names (#1181)', () => {
       role: 'guest',
       timelines: {
         c1: ok({
+          authors: { identities: [] },
           history_generation: historyGeneration,
           as_of_seq: 3,
+          observed_seq: 3,
           has_more: false,
           items: [
             { kind: 'message', message: { ...record(1, 'c1'), sender: 'alice', body: '共有メンバー' } },
@@ -514,8 +567,10 @@ describe('First-display bodies before author names (#1181)', () => {
       openSession(selfId, onEnded, organizationId, _drafts, _onIdentity, initialRole, accountSignal, _canCreate, initialChannels, initialSelection) {
         const net = fakeNetwork()
         net.timelines.c1 = ok({
+          authors: { identities: [] },
           history_generation: historyGeneration,
           as_of_seq: 1,
+          observed_seq: 1,
           has_more: false,
           items: [{ kind: 'message', message: { ...record(1, 'c1'), sender: 'alice', body: organizationId === 'org-a' ? '組織A' : '組織B' } }],
         })

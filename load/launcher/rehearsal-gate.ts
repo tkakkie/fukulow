@@ -29,7 +29,7 @@ function invocation(job: Job, label: string) {
     if (basename(node) !== 'node') throw new Error('expected node for load/move/run.ts');
     const { values, tokens } = parseRunArgs(args);
     const optionTokens = tokens.filter(t => t.kind === 'option');
-    const { out, rehearsal, sizes: _sizes, round: _round, ...options } = values;
+    const { out, rehearsal, sizes: _sizes, round: _round, 'send-rate': _sendRate, ...options } = values;
     if (!out || optionTokens.filter(t => t.name === 'out').length !== 1) throw new Error('expected exactly one --out');
     if (optionTokens.filter(t => t.name === 'rehearsal').length > 1) throw new Error('duplicate --rehearsal');
     if (resolve(job.worktree, out) !== resolve(job.out)) throw new Error('--out does not match its queue output');
@@ -41,7 +41,7 @@ function invocation(job: Job, label: string) {
     const { orderedSteps } = rehearsal ? selectRun({ ...values, rehearsal: false }) : run;
     const stages = orderedSteps.map(stepId);
     const shape = { ...options, diagnostic: Boolean(selection), smoke: mode === 'smoke',
-      commit: selection?.commit ?? values.commit, 'read-lanes': selection?.readLanes, stages };
+      commit: selection?.commit ?? values.commit, 'read-lanes': selection?.readLanes, 'send-rate': selection?.sendRate, stages };
     return { mode, shape };
   } catch (error) {
     throw new Error(`${label}: ${error instanceof Error ? error.message : 'invalid Move command'}`);

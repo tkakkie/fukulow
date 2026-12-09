@@ -1,4 +1,4 @@
-use super::{ApiError, members};
+use super::super::{ApiError, organizations};
 use sqlx::{PgConnection, PgPool};
 use std::{future::Future, time::Duration};
 use uuid::Uuid;
@@ -47,7 +47,7 @@ pub(super) async fn lock_batch(tx: &mut PgConnection, org: Uuid) -> Result<(), A
     )
     .execute(&mut *tx)
     .await?;
-    members::lock_organization(tx, org).await
+    organizations::lock_organization(tx, org).await
 }
 
 pub(super) async fn delete_batch(tx: &mut PgConnection, org: Uuid) -> Result<u64, sqlx::Error> {
@@ -72,7 +72,7 @@ async fn sweep(pool: &PgPool) {
     loop {
         let org = match tokio::time::timeout(
             DEADLINE,
-            members::next_maintenance_organization(pool, after),
+            organizations::next_maintenance_organization(pool, after),
         )
         .await
         {

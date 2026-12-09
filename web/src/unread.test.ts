@@ -18,7 +18,7 @@ it('batched Topic snapshots equal independent scope counts with read progress ow
   await c.topics.loadTopic('A', 'T'); await c.topics.loadTopic('A', 'U')
   const live = [msg(4, 'T'), msg(5, 'U'), msg(6, 'V', 'me'), msg(7, 'T'), msg(8, 'U'), msg(9), msg(10, 'T', 'me'), msg(11, 'U')]
   for (const m of [...live, live[0], live[3], live[7]]) c.event(m)
-  c.topicsApi.listTopics.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, has_more: false,
+  c.topicsApi.listTopics.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, observed_seq: 6, has_more: false,
     topics: [summary('T', 4, 2, 1), summary('U', 5, 3, 1), summary('V', 6, 0, 0)] }))
   await c.topics.loadList('A'); await c.present([4, 7], 'T')
   const snapshot = c.unread.get('A'), records = [...c.history, ...live, live[0], live[3], live[7]]
@@ -195,7 +195,7 @@ it('leaves live-only Topics unresolved until their W-relative summary is loaded'
   expect(c.unread.get('A').topics.New).toBeUndefined()
   expect(c.unread.get('A').unreadCount).toBe(4)
   c.summaries.set('New', summary('New', 4, 0, 1))
-  c.unreadApi.getTopicSummary.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 4, topic: summary('New', 4, 0, 1) }))
+  c.unreadApi.getTopicSummary.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 4, observed_seq: 4, topic: summary('New', 4, 0, 1) }))
   await c.topics.loadSummary('A', 'New'); await flush()
   expect(c.unread.get('A').topics.New.unreadCount).toBe(1)
   expect(c.unreadApi.markRead).not.toHaveBeenCalled()
@@ -207,15 +207,15 @@ it('recovers a Topic baseline below the bootstrap base after leaving fences its 
   const old = deferred<Result<TopicSummaryResponse>>(), fresh = deferred<Result<TopicSummaryResponse>>()
   c.unreadApi.getTopicSummary.mockClear()
   c.unreadApi.getTopicSummary.mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise)
-  c.topicsApi.listTopics.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 2, has_more: false, topics: [summary('V', 2)] }))
+  c.topicsApi.listTopics.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 2, observed_seq: 2, has_more: false, topics: [summary('V', 2)] }))
   await c.topics.loadList('A'); await flush()
   expect(c.unread.get('A').topics.V).toMatchObject({ position: 0, unreadCount: null, error: false })
   expect(c.unreadApi.getTopicSummary).toHaveBeenCalledTimes(1)
   c.unread.leave(id); await flush()
   expect(c.unreadApi.getTopicSummary).toHaveBeenCalledTimes(2)
-  old.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, topic: summary('V', 3, 0, 2) })); await flush()
+  old.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, observed_seq: 3, topic: summary('V', 3, 0, 2) })); await flush()
   expect(c.unread.get('A').topics.V.unreadCount).toBeNull()
-  fresh.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, topic: summary('V', 3, 0, 1) })); await flush()
+  fresh.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, observed_seq: 3, topic: summary('V', 3, 0, 1) })); await flush()
   expect(c.unread.get('A').topics.V).toMatchObject({ position: 0, unreadCount: 1, error: false })
   await vi.advanceTimersByTimeAsync(30_000)
   expect(c.unreadApi.getTopicSummary).toHaveBeenCalledTimes(2)
@@ -227,8 +227,8 @@ it('retries a first Topic summary below the trusted bootstrap base until a curre
   expect(c.unread.get('A').topics.T).toBeUndefined()
   c.unreadApi.getTopicSummary.mockClear()
   const fresh = deferred<Result<TopicSummaryResponse>>()
-  c.unreadApi.getTopicSummary.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 2, topic: summary('T', 2) }))
-    .mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 2, topic: summary('T', 2) })).mockReturnValueOnce(fresh.promise)
+  c.unreadApi.getTopicSummary.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 2, observed_seq: 2, topic: summary('T', 2) }))
+    .mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 2, observed_seq: 2, topic: summary('T', 2) })).mockReturnValueOnce(fresh.promise)
   await c.enter('T')
   expect(c.unread.get('A').topics.T.unreadCount).toBeNull()
   expect(c.unread.get('A').entry?.boundary).toBeNull()
@@ -244,7 +244,7 @@ it('retries a first Topic summary below the trusted bootstrap base until a curre
   expect(c.unreadApi.getTopicSummary).toHaveBeenCalledTimes(3)
   expect(c.unread.get('A').topics.T.unreadCount).toBeNull()
   expect(c.unreadApi.markRead).not.toHaveBeenCalled()
-  fresh.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, topic: summary('T', 2) })); await flush()
+  fresh.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, observed_seq: 3, topic: summary('T', 2) })); await flush()
   expect(c.unread.get('A').topics.T).toMatchObject({ position: 0, unreadCount: 1, error: false, stopped: false })
   expect(c.unread.get('A').entry).toMatchObject({ boundary: 0, unreadAtEntry: 1 })
   await vi.advanceTimersByTimeAsync(1000)
@@ -265,7 +265,7 @@ it.each([null, 'T'])('replays confirmed presentations buffered before the %s bas
   expect(c.unreadApi.markRead).not.toHaveBeenCalled()
   const position = topicId === null ? 1 : 2
   if (topicId === null) baseline.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', channels: [row({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 4, read_seq: position, main_unread_count: 1 })] }))
-  else topic.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 4, topic: summary(topicId, 4, position, 1) }))
+  else topic.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 4, observed_seq: 4, topic: summary(topicId, 4, position, 1) }))
   await flush()
   expect(c.unread.get('A').entry).toMatchObject({ boundary: position, unreadAtEntry: 1 })
   expect(c.unreadApi.markRead).toHaveBeenCalledExactlyOnceWith({ channel: 'A', topicId }, { history_generation: '00000000-0000-4000-8000-000000000515', read_seq: 4 })
@@ -287,7 +287,7 @@ it.each(['visibility', 'navigation', 'unwatch', 'C9', 'Account replacement', 'Or
   if (reason === 'C9') await c.sync.channelUnavailable('A')
   if (reason === 'Account replacement') await c.sync.replaceSession('next')
   if (reason === 'Organization switch') await c.sync.close()
-  fresh.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, topic: summary('T', 2) })); await flush()
+  fresh.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, observed_seq: 3, topic: summary('T', 2) })); await flush()
   await vi.advanceTimersByTimeAsync(500)
   expect(c.unreadApi.markRead).not.toHaveBeenCalled()
   if (reason === 'visibility') {
@@ -298,7 +298,7 @@ it.each(['visibility', 'navigation', 'unwatch', 'C9', 'Account replacement', 'Or
 })
 it('collects Topic-list baselines outside the loaded main timeline without marking or entering them', async () => {
   const c = unreadClient()
-  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, has_more: true,
+  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, observed_seq: 3, has_more: true,
     items: [{ kind: 'topic', topic: summary('U', 3) }] }))
   await c.boot()
   expect(c.unread.get('A').topics.T).toBeUndefined()
@@ -385,7 +385,7 @@ it('queues a fresh Topic summary behind reconnect and stays unresolved until its
   const mark = deferred<Result<ReadPosition>>(), old = deferred<Result<TopicSummaryResponse>>(), fresh = deferred<Result<TopicSummaryResponse>>()
   c.unreadApi.markRead.mockReturnValueOnce(mark.promise)
   await c.present([2], 'T')
-  c.unreadApi.getTopicSummary.mockReturnValueOnce(old.promise).mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, topic: summary('U', 3) }))
+  c.unreadApi.getTopicSummary.mockReturnValueOnce(old.promise).mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, observed_seq: 3, topic: summary('U', 3) }))
     .mockReturnValueOnce(fresh.promise)
   c.handlers[0].onClose(1006); await vi.advanceTimersByTimeAsync(250); c.handlers.at(-1)!.onReady(); await flush()
   const n = c.unreadApi.getTopicSummary.mock.calls.length
@@ -394,14 +394,14 @@ it('queues a fresh Topic summary behind reconnect and stays unresolved until its
   expect(c.unreadApi.getTopicSummary).toHaveBeenCalledTimes(n)
   const observed: (number | null)[] = []
   const release = c.unread.subscribe(() => { observed.push(c.unread.get('A').topics.T.unreadCount) })
-  old.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 20, topic: summary('T', 20, 1, 18) })); await flush()
+  old.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 20, observed_seq: 20, topic: summary('T', 20, 1, 18) })); await flush()
   expect(c.unreadApi.getTopicSummary).toHaveBeenCalledTimes(n + 1)
   expect(c.unreadApi.getTopicSummary).toHaveBeenLastCalledWith('A', 'T')
   expect(c.unread.get('A').topics.T.unreadCount).toBeNull()
-  fresh.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 20, topic: summary('T', 20, 2, 18) })); await flush()
+  fresh.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 20, observed_seq: 20, topic: summary('T', 20, 2, 18) })); await flush()
   expect(c.unread.get('A').topics.T.unreadCount).toBeNull()
   expect(observed.every(count => count === null)).toBe(true)
-  c.unreadApi.getTopicSummary.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 20, topic: summary('T', 20, 20, 0) }))
+  c.unreadApi.getTopicSummary.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 20, observed_seq: 20, topic: summary('T', 20, 20, 0) }))
   await vi.advanceTimersByTimeAsync(500); await flush()
   expect(c.unread.get('A').topics.T).toMatchObject({ position: 20, unreadCount: 0, error: false })
   release(); await c.sync.close()
@@ -613,8 +613,8 @@ it('submits presented reads once stale-list recovery succeeds even after latest 
   c.history.splice(0, c.history.length, msg(5), msg(6))
   c.rows[0] = row({ as_of_seq: 6, read_seq: 0, main_unread_count: 6, unread_count: 6 })
   c.topicsApi.listTimeline
-    .mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, has_more: false, items: [msg(1), msg(2), msg(3), msg(4)].map(message => ({ kind: 'message' as const, message })) }))
-    .mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, has_more: true, items: [msg(5), msg(6)].map(message => ({ kind: 'message' as const, message })) }))
+    .mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, observed_seq: 6, has_more: false, items: [msg(1), msg(2), msg(3), msg(4)].map(message => ({ kind: 'message' as const, message })) }))
+    .mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, observed_seq: 6, has_more: true, items: [msg(5), msg(6)].map(message => ({ kind: 'message' as const, message })) }))
   await c.sync.start(); c.handlers[0].onReady(); await c.sync.watch('A'); await flush()
   c.handlers[0].onEvent({ history_generation: '00000000-0000-4000-8000-000000000515', type: 'subscribed', channel_id: 'A', caught_up_seq: 6 }); await flush()
   const id = await c.enter()
@@ -650,8 +650,8 @@ it('stops recovered main-scope read at the row before an unseen row in the retai
   c.history.splice(0, c.history.length, msg(5), msg(6))
   c.rows[0] = row({ as_of_seq: 6, read_seq: 0, main_unread_count: 6, unread_count: 6 })
   c.topicsApi.listTimeline
-    .mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, has_more: false, items: [msg(1), msg(2), msg(3), msg(4)].map(message => ({ kind: 'message' as const, message })) }))
-    .mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, has_more: true, items: [msg(5), msg(6)].map(message => ({ kind: 'message' as const, message })) }))
+    .mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, observed_seq: 6, has_more: false, items: [msg(1), msg(2), msg(3), msg(4)].map(message => ({ kind: 'message' as const, message })) }))
+    .mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 6, observed_seq: 6, has_more: true, items: [msg(5), msg(6)].map(message => ({ kind: 'message' as const, message })) }))
   await c.sync.start(); c.handlers[0].onReady(); await c.sync.watch('A'); await flush()
   c.handlers[0].onEvent({ history_generation: '00000000-0000-4000-8000-000000000515', type: 'subscribed', channel_id: 'A', caught_up_seq: 6 }); await flush()
   const id = await c.enter()
@@ -929,7 +929,7 @@ it('does not trigger a mark when a Topic visit leaves recovery without a fresh p
 })
 it('requires older projection coverage for first Unread and never marks across a window gap', async () => {
   const c = unreadClient()
-  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, has_more: true, items: [{ kind: 'message', message: msg(3) }] }))
+  c.topicsApi.listTimeline.mockResolvedValueOnce(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, observed_seq: 3, has_more: true, items: [{ kind: 'message', message: msg(3) }] }))
   await c.boot(); const id = await c.enter()
   expect(c.unread.get('A').entry?.needsOlder).toBe(true)
   c.unread.presented(id, [3]); await flush(); expect(c.unreadApi.markRead).not.toHaveBeenCalled()
@@ -978,7 +978,7 @@ it('holds the old aggregate live suffix through Topic confirmation until a post-
 it('C8 resets positions and counts and automatically bootstraps the restored history generation', async () => {
   const c = unreadClient(); await c.boot(); await c.present([1])
   c.rows[0] = row({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, read_seq: 0, main_unread_count: 0, unread_count: 0 })
-  c.topicsApi.listTimeline.mockResolvedValue(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, has_more: false, items: [] }))
+  c.topicsApi.listTimeline.mockResolvedValue(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, observed_seq: 0, has_more: false, items: [] }))
   c.handlers[0].onClose(1006); await vi.advanceTimersByTimeAsync(500); c.handlers.at(-1)!.onReady(); await flush()
   c.handlers.at(-1)!.onEvent({ history_generation: '00000000-0000-4000-8000-000000000515', type: 'subscribed', channel_id: 'A', caught_up_seq: 0 }); await flush()
   expect(c.unread.get('A').main.position).toBe(0); expect(c.unread.get('A').unreadCount).toBe(0)
@@ -994,7 +994,7 @@ it('re-grant replaces old Topic positions with a fresh access baseline automatic
   c.rows[0] = row({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, read_seq: 10, main_unread_count: 0, unread_count: 0 })
   await c.sync.watch('A'); await flush()
   expect(c.unread.get('A').topics.T.unreadCount).toBeNull()
-  fresh.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, topic: summary('T', 10, 10, 0) })); await flush()
+  fresh.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, observed_seq: 10, topic: summary('T', 10, 10, 0) })); await flush()
   expect(c.unread.get('A').topics.T.position).toBe(10); expect(c.unread.get('A').topics.T.unreadCount).toBe(0)
   await c.sync.close()
 })
@@ -1032,6 +1032,107 @@ it.each([
   expect(c.unread.get('A')).toMatchObject({ asOfSeq: 3, unreadCount: 3, main: { position: 0, unreadCount: 1 } })
   expect(c.sync.get().channels).toEqual({})
   await c.sync.close()
+})
+it('channel list 503 waits at least Retry-After before refetch', async () => {
+  const c = unreadClient()
+  try {
+    await c.boot()
+    const { listChannels } = c.unreadApi
+    listChannels.mockClear()
+    listChannels.mockResolvedValueOnce({ ok: false, kind: 'network', retryAfterMs: 5000 })
+    await c.unread.refresh()
+    expect(c.unread.get('A').unreadCount).toBeNull()
+
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(listChannels).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(listChannels).toHaveBeenCalledTimes(2)
+    expect(c.unread.get('A').unreadCount).toBe(3)
+  } finally { await c.sync.close() }
+})
+it('channel list 503 retry is not bypassed by a refresh queued during the failed request', async () => {
+  const c = unreadClient()
+  try {
+    await c.boot()
+    const { listChannels } = c.unreadApi
+    const failed = deferred<Result<ChannelList>>()
+    listChannels.mockClear()
+    listChannels.mockReturnValueOnce(failed.promise)
+    const pending = c.unread.refresh()
+    await flush()
+    expect(listChannels).toHaveBeenCalledOnce()
+    c.rows.push(row({ id: 'B' }))
+    await c.sync.watch('B')
+    await flush()
+    const onChange = vi.fn()
+    c.unread.subscribe(onChange, 'B')
+    failed.resolve({ ok: false, kind: 'network', retryAfterMs: 5000 })
+    await pending
+
+    expect(c.unread.get('B')).toMatchObject({ error: true, unreadCount: null })
+    expect(onChange).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(listChannels).toHaveBeenCalledOnce()
+    expect(c.unread.get('A').unreadCount).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(listChannels).toHaveBeenCalledTimes(2)
+    expect(c.unread.get('A').unreadCount).toBe(3)
+    expect(c.unread.get('B').unreadCount).toBe(3)
+  } finally { await c.sync.close() }
+})
+it('queued list waits for Retry-After after a Channel fence', async () => {
+  const c = unreadClient()
+  try {
+    await c.boot()
+    const visit = await c.enter()
+    const { listChannels } = c.unreadApi
+    const failed = deferred<Result<ChannelList>>()
+    listChannels.mockClear()
+    listChannels.mockReturnValueOnce(failed.promise)
+    const pending = c.unread.refresh()
+    await flush()
+    expect(listChannels).toHaveBeenCalledOnce()
+    const before = c.unread.get('A').generation
+    c.unread.leave(visit)
+    expect(c.unread.get('A').generation).not.toBe(before)
+    await c.unread.refresh()
+    failed.resolve({ ok: false, kind: 'network', retryAfterMs: 5000 })
+    await pending
+
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(listChannels).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(listChannels).toHaveBeenCalledTimes(2)
+    expect(c.unread.get('A').unreadCount).toBe(3)
+  } finally { await c.sync.close() }
+})
+it('queued discovery reports missing baselines during a 503', async () => {
+  const c = unreadClient()
+  try {
+    const { listChannels } = c.unreadApi
+    const failed = deferred<Result<ChannelList>>()
+    listChannels.mockReturnValueOnce(failed.promise)
+    await c.sync.start()
+    await flush()
+    expect(listChannels).toHaveBeenCalledOnce()
+    expect(c.unread.get('A').generation).toBeNull()
+    await c.sync.watch('A')
+    await flush()
+    const onChange = vi.fn(() => {
+      if (c.unread.get('A').error) void c.unread.refresh()
+    })
+    c.unread.subscribe(onChange, 'A')
+    failed.resolve({ ok: false, kind: 'network', retryAfterMs: 5000 })
+    await flush()
+
+    expect(c.unread.get('A')).toMatchObject({ error: true, unreadCount: null })
+    expect(onChange).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(listChannels).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(listChannels).toHaveBeenCalledTimes(2)
+    expect(c.unread.get('A')).toMatchObject({ error: false, unreadCount: 3 })
+  } finally { await c.sync.close() }
 })
 it('Channel-list network failures retry once per backoff and close cancels their timers', async () => {
   const c = unreadClient(); await c.boot()
@@ -1124,7 +1225,7 @@ it('a failed Topic count stays unresolved during live events until its retry suc
   const fresh = deferred<Result<TopicSummaryResponse>>(); c.unreadApi.getTopicSummary.mockReturnValueOnce(fresh.promise)
   const id = await c.enter('T'); c.unread.presented(id, [2, 4]); await flush()
   expect(c.unread.get('A').topics.T.unreadCount).toBeNull(); expect(c.unreadApi.markRead).not.toHaveBeenCalled()
-  fresh.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 4, topic: summary('T', 4, 0, 2) })); await flush()
+  fresh.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 4, observed_seq: 4, topic: summary('T', 4, 0, 2) })); await flush()
   expect(c.unreadApi.markRead).toHaveBeenCalledExactlyOnceWith({ channel: 'A', topicId: 'T' }, { history_generation: '00000000-0000-4000-8000-000000000515', read_seq: 4 })
   expect(c.unread.get('A').topics.T).toMatchObject({ position: 4, unreadCount: 0 })
   await c.sync.close()
@@ -1175,7 +1276,7 @@ it('refetches counts after bootstrap covers history newer than the initial Chann
   expect(c.unread.get('A').unreadCount).toBe(1)
   const n = c.unreadApi.listChannels.mock.calls.length
   c.unreadApi.listChannels.mockReturnValueOnce(counts.promise)
-  projection.resolve(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, has_more: false, items: [{ kind: 'message', message: msg(1) },
+  projection.resolve(ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, observed_seq: 3, has_more: false, items: [{ kind: 'message', message: msg(1) },
     { kind: 'topic', topic: summary('T', 2) }, { kind: 'topic', topic: summary('U', 3) }] })); await flush()
   expect(c.unreadApi.listChannels).toHaveBeenCalledTimes(n + 1)
   expect(c.unread.get('A').unreadCount).toBeNull()
@@ -1234,4 +1335,38 @@ it('refetches baseline W100 for Message90 mutations v101', async () => {
     expect(c.unread.get('A').main.mentionUnreadCount).toBe(change === 'add mention' ? 1 : 0)
     await c.sync.close()
   }
+})
+
+it.each([
+  { wasRead: false, mentioned: false }, { wasRead: false, mentioned: true },
+  { wasRead: true, mentioned: false }, { wasRead: true, mentioned: true },
+])('refetches Unread and Mention unread after Edit and Delete (read=$wasRead, mention=$mentioned)', async ({ wasRead, mentioned }) => {
+  const c = unreadClient()
+  const message = { ...msg(1), mentions: mentioned ? [{ member_id: 'me', name: 'Member' }] : [] }
+  const unread = Number(!wasRead), mentions = Number(!wasRead && mentioned), read_seq = Number(wasRead)
+  const baseline = (as_of_seq: number, unread: number, mentions: number) => row({
+    as_of_seq, read_seq, unread_count: unread, main_unread_count: unread,
+    mention_unread_count: mentions, main_mention_unread_count: mentions,
+  })
+  c.history[0] = message
+  c.rows[0] = baseline(3, unread, mentions)
+  await c.boot()
+  try {
+    const expected = (unreadCount: number | null, mentionUnreadCount: number | null) => ({
+      position: read_seq, unreadCount, mentionUnreadCount,
+    })
+    expect(c.unread.get('A').main).toMatchObject(expected(unread, mentions))
+    const edited = { ...message, version: 4, body: 'edited', edited_at: '2026-01-02T00:00:00Z' }
+    c.rows[0] = baseline(4, unread, mentions)
+    c.handlers[0].onEvent({ type: 'message', kind: 'edit', seq: 4, message: edited })
+    expect(c.unread.get('A').main).toMatchObject(expected(null, null))
+    await flush()
+    expect(c.unread.get('A').main).toMatchObject(expected(unread, mentions))
+
+    c.rows[0] = baseline(5, 0, 0)
+    c.handlers[0].onEvent({ type: 'message', kind: 'delete', seq: 5, message: { ...edited, version: 5, deleted: true } })
+    expect(c.unread.get('A').main).toMatchObject(expected(null, null))
+    await flush()
+    expect(c.unread.get('A').main).toMatchObject(expected(0, 0))
+  } finally { await c.sync.close() }
 })

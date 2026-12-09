@@ -29,7 +29,8 @@ it('Session A9 revoke fences sync, Topics, Replies, Reply counts, search anchor,
   const topicMsg = { ...record(1, 'A'), topic_id: 'T1', sender: 'other', body: 'open Topic history' }
   const mainMsg = { ...record(2, 'A'), sender: 'other', body: 'main history' }
   net.timelines.A = ok({
-    history_generation: generation, as_of_seq: 2,
+    authors: { identities: [] },
+    history_generation: generation, as_of_seq: 2, observed_seq: 2,
     items: [
       { kind: 'topic', topic: { ...summary('T1', 1, 1), latest_message: topicMsg, unread_count: 1 } },
       { kind: 'message', message: mainMsg },
@@ -41,14 +42,14 @@ it('Session A9 revoke fences sync, Topics, Replies, Reply counts, search anchor,
     channels: [unreadRow('A', 2, 2), unreadRow('B', 1, 0)],
   }))
   const listTopicMessages = vi.fn(async () => ok({
-    history_generation: generation, as_of_seq: 2, messages: [topicMsg], has_more: true,
+    history_generation: generation, as_of_seq: 2, observed_seq: 2, messages: [topicMsg], has_more: true,
   }))
   const pendingTopicMeta = deferred<Result<TopicSummaryResponse>>()
   const pendingReplyMeta = deferred<Result<ReplyChainPage>>()
   const getTopicSummary = vi.fn(() => pendingTopicMeta.promise)
   const listReplyChain = vi.fn(async (_channel: string, _anchor: string, query?: { limit?: number }) => {
     if (query?.limit === 1) return pendingReplyMeta.promise
-    return ok({ history_generation: generation, as_of_seq: 2, root_id: topicMsg.id, messages: [topicMsg], has_more: true, chain_version: 1 })
+    return ok({ history_generation: generation, as_of_seq: 2, observed_seq: 2, root_id: topicMsg.id, messages: [topicMsg], has_more: true, chain_version: 1 })
   })
   const pendingCounts = deferred<Result<ReplyCountPage>>()
   const replyCountsApi = vi.fn(() => pendingCounts.promise)
@@ -105,8 +106,8 @@ it('Session A9 revoke fences sync, Topics, Replies, Reply counts, search anchor,
     expect(session.unread.get('A')).toMatchObject({ unreadCount: null, stopped: true })
 
     // Late pending route lookups and Reply counts cannot publish.
-    pendingTopicMeta.resolve(ok({ history_generation: generation, as_of_seq: 2, topic: { ...summary('T1', 1, 1), latest_message: topicMsg } }))
-    pendingReplyMeta.resolve(ok({ history_generation: generation, as_of_seq: 2, root_id: topicMsg.id, messages: [topicMsg], has_more: false, chain_version: 1 }))
+    pendingTopicMeta.resolve(ok({ history_generation: generation, as_of_seq: 2, observed_seq: 2, topic: { ...summary('T1', 1, 1), latest_message: topicMsg } }))
+    pendingReplyMeta.resolve(ok({ history_generation: generation, as_of_seq: 2, observed_seq: 2, root_id: topicMsg.id, messages: [topicMsg], has_more: false, chain_version: 1 }))
     pendingCounts.resolve(ok({ history_generation: generation, as_of_seq: 2, counts: [{ message_id: topicMsg.id, root_id: topicMsg.id, reply_count: 5 }] }))
     await settle()
     expect(session.navigationTargets.get().topic.status).toBe('idle')
@@ -133,7 +134,8 @@ it('Session A9 revoke keeps a search-opened Topic frozen, recovers an already-op
   const net = fakeNetwork()
   const topicMsg = { ...record(1, 'A'), topic_id: 'T1', sender: 'other', body: 'search topic row' }
   net.timelines.A = ok({
-    history_generation: generation, as_of_seq: 1,
+    authors: { identities: [] },
+    history_generation: generation, as_of_seq: 1, observed_seq: 1,
     items: [{ kind: 'topic', topic: { ...summary('T1', 1, 1), latest_message: topicMsg, unread_count: 1 } }],
     has_more: false,
   })
@@ -145,6 +147,7 @@ it('Session A9 revoke keeps a search-opened Topic frozen, recovers an already-op
   const listTopicMessages = vi.fn(async (_channel: string, _topic: string, query?: { before_seq?: number }) => ok({
     history_generation: generation,
     as_of_seq: 1,
+    observed_seq: 1,
     messages: query?.before_seq !== undefined ? [] : [topicMsg],
     has_more: false,
   }))

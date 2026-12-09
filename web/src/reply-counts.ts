@@ -42,11 +42,11 @@ export function createReplyCounts(sync: Sync, sources: { replies: Replies; topic
     cancel(c); if (c.retry !== undefined) clearTimeout(c.retry)
     c.core.free(); channels.delete(id); dirty = true
   }
-  const recover = (c: Channel, fresh = true) => {
+  const recover = (c: Channel) => {
     cancel(c)
     // Authority changes immediately; retry deadlines and attempts survive recoverable transitions.
     c.stopped = false
-    if (fresh) { c.expired.clear(); c.blocked.clear(); c.omissions.clear() }
+    c.expired.clear(); c.blocked.clear(); c.omissions.clear()
     update(c, { type: 'reset' })
   }
   const defer = () => {
@@ -143,12 +143,12 @@ export function createReplyCounts(sync: Sync, sources: { replies: Replies; topic
           if (tickets.some(t => !c.blocked.has(t.root) && valid(c, t) && c.view.counts[t.root] === null)) backoff(c)
           else c.attempt = 0
         } else if (result.kind === 'http' && result.status === 409 && result.error === 'snapshot_expired') {
-          for (const t of tickets) {
-            if (!valid(c, t)) continue
-            if (c.expired.has(t.root)) c.blocked.add(t.root)
-            c.expired.add(t.root)
+          const roots = tickets.filter(t => valid(c, t)).map(t => t.root)
+          for (const root of roots) {
+            if (c.expired.has(root)) c.blocked.add(root)
+            c.expired.add(root)
           }
-          recover(c, false)
+          update(c, { type: 'reset_roots', roots })
         } else if (api.isChannelDenial(result, { statuses: [403, 404] })) {
           void sync.channelUnavailable(id)
         } else if (result.kind === 'network' || (result.kind === 'http' && (result.status >= 500 || result.status === 429))) backoff(c, result.retryAfterMs)
@@ -164,9 +164,7 @@ export function createReplyCounts(sync: Sync, sources: { replies: Replies; topic
     const after = sync.get()
     for (const [id, c] of channels) {
       const old = before.channels[id], now = after.channels[id]
-      const expired = input.type === 'history_failed' && input.status === 409 && input.error === 'snapshot_expired' &&
-        old && [old.latest, old.older, old.fill].includes(input.request)
-      const reset = before.historyEpoch !== after.historyEpoch || expired || (before.connected && !after.connected) || (old && now && (
+      const reset = before.historyEpoch !== after.historyEpoch || (before.connected && !after.connected) || (old && now && (
         old.versionEpoch !== now.versionEpoch || old.moveEpoch !== now.moveEpoch || (old.cursor !== null && now.cursor === null) ||
         (old.fill === undefined && now.fill !== undefined) || (old.wait === undefined && now.wait !== undefined)))
       if (reset) recover(c)
@@ -182,11 +180,18 @@ export function createReplyCounts(sync: Sync, sources: { replies: Replies; topic
     for (const event of before.historyEpoch === after.historyEpoch ? events : []) {
       if (event.type !== 'message' || !('message' in event)) continue
       const m = event.message, c = channels.get(m.channel_id)
-      if (!c || (event.kind === 'create' && event.seq !== m.created_seq)) continue
+      if (!c || after.channels[m.channel_id]?.cursor == null || event.kind !== 'create' ||
+        event.seq !== m.created_seq || m.deleted || m.version !== m.created_seq) continue
       const root = m.reply_root_id ?? m.id, cursor = before.channels[m.channel_id]?.cursor
-      if (event.kind !== 'create' || m.deleted || m.version !== m.created_seq) update(c, { type: 'invalidate', root, seq: Math.max(event.seq, m.version) })
-      else if (m.reply_root_id) update(c, { type: 'create', root, id: m.id, seq: event.seq })
+      if (m.reply_root_id) update(c, { type: 'create', root, id: m.id, seq: event.seq })
       else if (cursor != null && event.seq > cursor) update(c, { type: 'seed', root, seq: event.seq })
+    }
+    for (const [id, records] of result.records) {
+      const c = channels.get(id)
+      if (!c) continue
+      for (const m of records) if (m.deleted || m.version > m.created_seq) {
+        update(c, { type: 'invalidate', root: m.reply_root_id ?? m.id, seq: m.version })
+      }
     }
     notify(); defer()
   })

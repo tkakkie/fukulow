@@ -1,6 +1,6 @@
-use super::admission::Permit;
+use super::admission::{CheckedOutSendPermit, SendPermit, WatermarkPermit};
 use crate::database::{Checkout, InternalError};
-use sqlx::{Executor, PgConnection, PgPool};
+use sqlx::{Executor, PgConnection};
 use uuid::Uuid;
 
 // Own the connection separately from SQLx's transaction so cancellation can drop
@@ -8,7 +8,12 @@ use uuid::Uuid;
 // Field/Drop order keeps admission held until the connection is gone.
 pub(crate) struct Transaction {
     connection: Option<Checkout>,
-    _permit: Permit,
+    _permit: TransactionPermit,
+}
+
+enum TransactionPermit {
+    Send { _permit: CheckedOutSendPermit },
+    Watermark { _permit: WatermarkPermit },
 }
 
 impl Transaction {
@@ -25,18 +30,38 @@ impl Transaction {
     }
 
     pub(super) async fn begin(
-        pool: &PgPool,
-        permit: Permit,
+        permit: SendPermit,
         sql: &str,
         organization: Option<Uuid>,
     ) -> Result<Self, InternalError> {
-        let connection = crate::database::acquire(pool).await?;
-        Self::begin_on(connection, permit, sql, organization).await
+        let (connection, permit) = permit.checkout().await?;
+        Self::start(
+            connection,
+            TransactionPermit::Send { _permit: permit },
+            sql,
+            organization,
+        )
+        .await
     }
 
     pub(super) async fn begin_on(
         connection: Checkout,
-        permit: Permit,
+        permit: WatermarkPermit,
+        sql: &str,
+        organization: Option<Uuid>,
+    ) -> Result<Self, InternalError> {
+        Self::start(
+            connection,
+            TransactionPermit::Watermark { _permit: permit },
+            sql,
+            organization,
+        )
+        .await
+    }
+
+    async fn start(
+        connection: Checkout,
+        permit: TransactionPermit,
         sql: &str,
         organization: Option<Uuid>,
     ) -> Result<Self, InternalError> {
@@ -72,6 +97,10 @@ impl Drop for Transaction {
     }
 }
 
+const SHARED_LOCK: &str = "SELECT pg_advisory_xact_lock_shared(hashtextextended($1::uuid::text || '/' || $2::uuid::text, 135))";
+const EXCLUSIVE_LOCK: &str =
+    "SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text || '/' || $2::uuid::text, 135))";
+
 // Hash collisions only serialize unrelated Channels; they cannot expose their data.
 pub(super) async fn lock(
     tx: &mut PgConnection,
@@ -79,31 +108,43 @@ pub(super) async fn lock(
     channel: Uuid,
     shared: bool,
 ) -> Result<(), sqlx::Error> {
-    let sql = if shared {
-        // PostgreSQL 18: bound the whole remaining transaction, including COMMIT
-        // and disconnected backends, below the app's 10 s work deadline.
-        // Materialization makes both local settings precede the lock.
+    let barrier = if shared { SHARED_LOCK } else { EXCLUSIVE_LOCK };
+    // PostgreSQL 18: bound the whole remaining transaction, including COMMIT
+    // and disconnected backends, below the app's 10 s work deadline.
+    // Materialization makes both local settings precede the lock.
+    let sql = format!(
         "WITH timeout AS MATERIALIZED (SELECT set_config('lock_timeout', '10s', true), \
-         set_config('transaction_timeout', '8s', true)) \
-         SELECT pg_advisory_xact_lock_shared(hashtextextended($1::uuid::text || '/' || $2::uuid::text, 135)) \
-         FROM timeout"
-    } else {
-        "WITH timeout AS MATERIALIZED (SELECT set_config('lock_timeout', '10s', true), \
-         set_config('transaction_timeout', '8s', true)) \
-         SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text || '/' || $2::uuid::text, 135)) \
-         FROM timeout"
-    };
+         set_config('transaction_timeout', '8s', true)) {barrier} FROM timeout"
+    );
     // Context setup shares the barrier round trip; the later sequence read
     // still gets a fresh READ COMMITTED snapshot after the lock is acquired.
     let sql = if shared {
-        crate::database::organization_statement_sql(sql)
+        crate::database::organization_statement_sql(sql.as_str())
     } else {
-        sql.to_owned()
+        sql
     };
-    sqlx::query(&sql)
+    lock_query(tx, organization, channel, &sql).await
+}
+
+/// Use the writer barrier with the caller's transaction-local timeouts.
+pub(super) async fn lock_exclusive(
+    tx: &mut PgConnection,
+    organization: Uuid,
+    channel: Uuid,
+) -> Result<(), sqlx::Error> {
+    lock_query(tx, organization, channel, EXCLUSIVE_LOCK).await
+}
+
+async fn lock_query(
+    tx: &mut PgConnection,
+    organization: Uuid,
+    channel: Uuid,
+    sql: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(sql)
         .bind(organization)
         .bind(channel)
-        .execute(&mut *tx)
+        .execute(tx)
         .await?;
     Ok(())
 }

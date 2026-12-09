@@ -52,7 +52,7 @@ it('applies ordered append and disjoint replacements while preserving unchanged 
   const edit = { ...first, version: 5, body: 'edited' }
   const newer = { ...append, version: 6, body: 'another edit' }
   feed({ type: 'history_result', request, page: {
-    history_generation: first.history_generation, as_of_seq: 6, messages: [newer, record(2), edit, edit], has_more: false,
+    history_generation: first.history_generation, as_of_seq: 6, observed_seq: 6, messages: [newer, record(2), edit, edit], has_more: false,
   } })
   const after = core.get().channels.A
   expect(after.messages.map(m => m.created_seq)).toEqual([1, 2, 3, 4])
@@ -69,7 +69,7 @@ it('keeps the latest Main window and trims a different Channel at the total budg
   history('A', first.slice(0, 200), 200)
   const request = feed({ type: 'refresh', channel: 'A' }).effects.find(e => e.type === 'fetch_history')!.id
   feed({ type: 'history_result', request, page: {
-    history_generation: first[0].history_generation, as_of_seq: 400, messages: first.slice(200, 400), has_more: false,
+    history_generation: first[0].history_generation, as_of_seq: 400, observed_seq: 400, messages: first.slice(200, 400), has_more: false,
   } })
   const held = core.get().channels.A.messages
   const previous = core.get()
@@ -124,14 +124,14 @@ it('refreshes value-equal mention snapshots and removes Channels with a changed 
   const alias = { ...first, mentions: [...first.mentions] }
   rememberIdentityResponse(alias)
   feed({ type: 'history_result', request, refreshMentionNames: true, page: {
-    history_generation: first.history_generation, as_of_seq: 1, messages: [alias], has_more: false,
+    history_generation: first.history_generation, as_of_seq: 1, observed_seq: 1, messages: [alias], has_more: false,
   } })
   expect(core.get().channels.A.messages[0]).toBe(alias)
   const renamed = { ...alias, body: 'ignored at the same version', mentions: [{ member_id: 'member', name: 'New name' }] }
   rememberIdentityResponse(renamed)
   const next = feed({ type: 'refresh', channel: 'A' }).effects.find(e => e.type === 'fetch_history')!.id
   feed({ type: 'history_result', request: next, refreshMentionNames: true, page: {
-    history_generation: first.history_generation, as_of_seq: 1, messages: [renamed], has_more: false,
+    history_generation: first.history_generation, as_of_seq: 1, observed_seq: 1, messages: [renamed], has_more: false,
   } })
   const canonical = core.get().channels.A.messages[0]
   expect(canonical).toMatchObject({ body: first.body, mentions: renamed.mentions })
@@ -182,7 +182,7 @@ it('repopulates the same Channel after stopping and starting the Session', () =>
   expect(core.get().channels.A).toMatchObject({ watched: true, cursor: null, messages: [], pending: [] })
   const fresh = { ...first, body: 'new Session body' }
   feed({ type: 'history_result', request, page: {
-    history_generation: fresh.history_generation, as_of_seq: 1, messages: [fresh], has_more: false,
+    history_generation: fresh.history_generation, as_of_seq: 1, observed_seq: 1, messages: [fresh], has_more: false,
   } })
   const after = core.get().channels.A
   expect(after.cursor).toBe(1)
@@ -219,7 +219,7 @@ function startBoundary() {
   function history(channel: string, messages: ReturnType<typeof record>[], asOf: number) {
     const request = feed({ type: 'watch', channel }).effects.find(e => e.type === 'fetch_history')!.id
     feed({ type: 'history_result', request, page: {
-      history_generation: messages[0].history_generation, as_of_seq: asOf, messages, has_more: false,
+      history_generation: messages[0].history_generation, as_of_seq: asOf, observed_seq: asOf, messages, has_more: false,
     } })
   }
   return { core, feed, history }
@@ -238,7 +238,7 @@ it('keeps confirmed body text in the cached view when Rust carries the same vers
     const refresh = (message: typeof first) => {
       const request = feed({ type: 'refresh', channel: 'A' }).effects.find(e => e.type === 'fetch_history')!.id
       return feed({ type: 'history_result', request, refreshMentionNames: true, page: {
-        history_generation: first.history_generation, as_of_seq: message.version, messages: [message], has_more: false,
+        history_generation: first.history_generation, as_of_seq: message.version, observed_seq: message.version, messages: [message], has_more: false,
       } })
     }
     const incoming = { ...first, body: 'ignored equal-version body', mentions: [{ member_id: 'other', name: 'Updated' }] }

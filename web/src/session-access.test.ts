@@ -65,7 +65,7 @@ function open(source: 'Topics' | 'Replies' | 'Unread' | 'Reply counts' | 'Member
         await settle()
         return
       }
-      net.pages.A = ok({ history_generation: anchor.history_generation, as_of_seq: 100, messages: [anchor], has_more: false })
+      net.pages.A = ok({ history_generation: anchor.history_generation, as_of_seq: 100, observed_seq: 100, messages: [anchor], has_more: false })
       net.lists[0].resolve(ok({ history_generation: anchor.history_generation, channels: [channel('A')] }))
       net.socket.onReady()
       await settle()
@@ -124,7 +124,7 @@ it('signs out the Account when a Reply chain read returns 401 after switching Or
   try {
     await auth.load()
     const oldSocket = net.socket
-    net.pages.A = ok({ history_generation: anchor.history_generation, as_of_seq: 100, messages: [anchor], has_more: false })
+    net.pages.A = ok({ history_generation: anchor.history_generation, as_of_seq: 100, observed_seq: 100, messages: [anchor], has_more: false })
     net.lists[0].resolve(ok({ history_generation: anchor.history_generation, channels: [channel('A')] }))
     oldSocket.onReady()
     await settle()

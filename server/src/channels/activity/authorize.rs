@@ -96,7 +96,7 @@ pub(super) async fn directory_guests(
          JOIN channels c ON c.organization_id=cm.organization_id AND c.id=cm.channel_id \
          WHERE cm.organization_id=$1 AND cm.channel_id=ANY($2) AND cm.member_id=ANY($3) \
          AND u.role=$4",
-        auth::members::ACTIVE_SCOPED_MEMBERS_SQL
+        auth::member_queries::ACTIVE_SCOPED_MEMBERS_SQL
     );
     let rows: Vec<Uuid> = crate::database::organization_statement(
         pool,
@@ -136,7 +136,7 @@ fn authorize_batch_sql() -> String {
         LEFT JOIN LATERAL (SELECT * FROM ({}) candidate WHERE candidate.organization_id=$1 AND candidate.id=r.member_id AND candidate.membership_revision=r.revision AND candidate.token_hash=r.hash OFFSET 0) u ON true
         LEFT JOIN channels c ON c.organization_id=$1 AND c.id=r.channel
         LEFT JOIN channel_members cm ON cm.organization_id=$1 AND cm.channel_id=c.id AND cm.member_id=u.id AND cm.membership_revision=u.membership_revision
-        WHERE r.channel IS NULL OR ({visible}) ORDER BY r.n", auth::notice_members_sql())
+        WHERE r.channel IS NULL OR ({visible}) ORDER BY r.n", auth::member_queries::notice_members_sql())
 }
 
 pub(super) async fn authorize_batch(

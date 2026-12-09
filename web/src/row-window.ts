@@ -38,6 +38,7 @@ export function createRowWindow(
   let focusedId: string | null = null
   let pendingScrollTop: number | null = null
   let pendingLayout = false
+  let reveal: { ticket: ViewportTicket; id: string; align: 'start' | 'end' } | undefined
   let managedLayout: { controller: ViewportController; ticket: ViewportTicket; causes: ViewportRowCause[] } | null = null
   let causes: ReadonlyMap<string, ViewportRowCause> | undefined
   let range: RowRange = { start: 0, end: 0, top: 0, bottom: 0 }
@@ -45,9 +46,18 @@ export function createRowWindow(
   const currentLayout = (controller = viewport?.get()) =>
     managedLayout && managedLayout.controller === controller && controller.isCurrent(managedLayout.ticket)
       ? managedLayout : null
+  const revealTop = (id: string, align: 'start' | 'end') => {
+    const index = ids.indexOf(id)
+    if (!root || index < 0) return
+    return Math.max(0, listTop() + offsets[align === 'end' ? index + 1 : index] -
+      (align === 'end' ? root.clientHeight : 0))
+  }
   const effectiveScrollTop = () => {
-    const current = !managedLayout || currentLayout()
-    return (current ? pendingScrollTop : null) ?? root?.scrollTop ?? 0
+    if (reveal && viewport?.get()?.isCurrent(reveal.ticket)) {
+      const top = revealTop(reveal.id, reveal.align)
+      if (top !== undefined) return top
+    }
+    return ((!managedLayout || currentLayout()) ? pendingScrollTop : null) ?? root?.scrollTop ?? 0
   }
   const relativeTop = (scrollTop = effectiveScrollTop()) => Math.max(0, scrollTop - listTop())
   const activeFocusedId = () => {
@@ -71,7 +81,8 @@ export function createRowWindow(
     }
   }
   const refresh = (scrollTop?: number) => {
-    const next = rowRange(offsets, relativeTop(scrollTop), root?.clientHeight || 640)
+    const top = viewport?.get()?.displayed === false ? (root?.scrollTop ?? 0) : scrollTop
+    const next = rowRange(offsets, relativeTop(top), root?.clientHeight || 640)
     if (Object.keys(next).some(key => next[key as keyof RowRange] !== range[key as keyof RowRange])) {
       range = next; update(range)
     }
@@ -94,16 +105,19 @@ export function createRowWindow(
       const ticket = controller.snapshot()
       const previous = currentLayout(controller)
       const batch = { controller, ticket, causes: previous ? [...previous.causes, ...changed] : changed }
-      const follow = controller.planBatchFollow(batch.causes)
+      // A projection page with only layout changes keeps its measured anchor.
+      const follow = !deferScroll || batch.causes.some(cause => cause.kind !== 'layout')
+        ? controller.planBatchFollow(batch.causes) : undefined
       managedLayout = batch
       controller.beginLayout(ticket)
       pendingScrollTop = targetTop ?? null
-      refresh(targetTop)
+      if (controller.revealing) refresh()
+      else refresh(controller.canWrite(ticket) ? targetTop : root?.scrollTop)
       const commit = () => {
         if (managedLayout !== batch) return
         // The rows have rendered even if their anchor correction has to wait for display.
         batch.causes = []
-        if (currentLayout() && !follow?.(ticket) && !controller.placingBottom && targetTop !== undefined) {
+        if (currentLayout() && !controller.revealing && !follow?.(ticket) && !controller.placingBottom && targetTop !== undefined) {
           if (controller.deferLayoutWhileHidden(ticket, commit)) return
           controller.write(ticket, targetTop)
         }
@@ -203,6 +217,7 @@ export function createRowWindow(
         resize?.disconnect(); intersection?.disconnect(); resize = undefined; intersection = undefined
         pendingLayout = false; pendingScrollTop = null
         managedLayout = null
+        reveal = undefined
         root = list = null
       }
     },
@@ -218,19 +233,35 @@ export function createRowWindow(
       node.addEventListener('focusin', focus); node.addEventListener('focusout', blur)
       return { destroy() {
         node.removeEventListener('focusin', focus); node.removeEventListener('focusout', blur)
-        if (focused === node || node.contains(document.activeElement)) { focused = null; focusedId = null; focusLost() }
+        if (focused === node || node.contains(document.activeElement)) {
+          focused = null; focusedId = null
+          if (!viewport?.get()?.revealing) focusLost()
+        }
         resize?.unobserve(node); intersection?.unobserve(node); nodes.delete(id)
       } }
     },
+    finishReveal(ticket: ViewportTicket) {
+      if (reveal?.ticket !== ticket) return
+      reveal = undefined
+      managedLayout = null
+      pendingScrollTop = null
+      refresh()
+    },
     reveal(id: string, align: 'start' | 'end' = 'start', ticket?: ViewportTicket) {
-      const index = ids.indexOf(id)
-      if (!root || index < 0) return
-      const top = Math.max(0, listTop() + offsets[align === 'end' ? index + 1 : index] -
-        (align === 'end' ? root.clientHeight : 0))
+      const top = revealTop(id, align)
+      if (!root || top === undefined) return
       const controller = viewport?.get()
       if (controller) {
-        if (!ticket || !controller.write(ticket, top)) return
+        if (!ticket || !controller.canWrite(ticket)) return
         managedLayout = null
+        pendingScrollTop = null
+        reveal = { id, align, ticket }
+        refresh(top)
+        void viewport?.afterUpdate().then(() => {
+          if (reveal?.ticket !== ticket || !root || Math.abs(root.scrollTop - top) <= 1) return
+          controller.write(ticket, top)
+        }).catch(console.error)
+        return
       } else {
         root.scrollTop = top
       }

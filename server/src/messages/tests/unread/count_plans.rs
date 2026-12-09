@@ -449,3 +449,5 @@ async fn unread_topic_mentions_scan_channel_set_once(pool: PgPool) {
     }
     app.close().await;
 }
+
+mod setwise;

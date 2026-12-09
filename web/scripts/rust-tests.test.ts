@@ -93,4 +93,28 @@ mod gated;
     expect(scanModules('fn f() { }}').balanced).toBe(false)
     expect(scanModules('fn f() {').balanced).toBe(false)
   })
+
+  it('resolves a top-level literal path attribute', () => {
+    const src = '#[path = "support/pools.rs"] mod test_support;'
+    const scan = scanModules(blankRustCommentsAndStrings(src), src)
+    expect(scan.opaque).toBeNull()
+    expect(scan.decls).toEqual([
+      { name: 'test_support', inline: [], conditional: false, path: 'support/pools.rs' },
+    ])
+  })
+
+  it.each([
+    ['absolute path', '#[path = "/support/pools.rs"] mod test_support;'],
+    ['declaration inside an inline mod', 'mod outer { #[path = "support/pools.rs"] mod test_support; }'],
+    ['attribute on an inline mod body', '#[path = "support/pools.rs"] mod test_support {}'],
+    ['two path attributes', '#[path = "support/pools.rs"] #[path = "support/other.rs"] mod test_support;'],
+    ['cfg_attr path', '#[cfg_attr(test, path = "support/pools.rs")] mod test_support;'],
+    ['raw string', '#[path = r#"support/pools.rs"#] mod test_support;'],
+    ['escaped string', String.raw`#[path = "support\x2fpools.rs"] mod test_support;`],
+    ['macro expression', '#[path = concat!("support/", "pools.rs")] mod test_support;'],
+  ])('refuses an unsupported path attribute (%s)', (_label, src) => {
+    const scan = scanModules(blankRustCommentsAndStrings(src), src)
+    expect(scan.opaque).toContain('#[path]')
+    expect(scan.decls.every((decl) => decl.path === undefined)).toBe(true)
+  })
 })

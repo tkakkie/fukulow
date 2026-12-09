@@ -29,7 +29,6 @@ export type AnnouncementState = {
   burstCount: number
   offlineSinceMs: number | null
   reconnecting: boolean
-  lastAnnouncement: string
 }
 
 export type AnnouncementInput =
@@ -141,14 +140,13 @@ export function initialAnnouncementState(): AnnouncementState {
     burstCount: 0,
     offlineSinceMs: null,
     reconnecting: false,
-    lastAnnouncement: '',
   }
 }
 
 export function stepAnnouncements(
   prev: AnnouncementState,
   input: AnnouncementInput,
-): { state: AnnouncementState; announcement: string | null } {
+): { state: AnnouncementState; announcement: string | null; previewId?: string } {
   switch (input.type) {
     case 'view_changed': {
       if (input.viewId === prev.viewId) {
@@ -170,7 +168,6 @@ export function stepAnnouncements(
           burstCount: 0,
           offlineSinceMs: null,
           reconnecting: false,
-          lastAnnouncement: announcement,
         },
         announcement,
       }
@@ -191,7 +188,6 @@ export function stepAnnouncements(
           state: {
             ...prev,
             reconnecting: true,
-            lastAnnouncement: announcement,
           },
           announcement,
         }
@@ -313,7 +309,10 @@ export function stepAnnouncements(
       // Preserve arrival order: only the ready prefix enters the normal coalescing
       // window. Known senders wait only when an earlier live Message is pending.
       const current = new Map(input.messages.map(m => [m.id, m]))
-      const deferred = prev.deferredMessages.map(m => current.get(m.id) ?? m).filter(m => m.body != null)
+      const deferred = prev.deferredMessages.flatMap(m => {
+        const message = current.get(m.id)
+        return message?.body != null ? [message] : []
+      })
       const queued = [...deferred, ...newLiveFromOthers]
       const pendingIndex = queued.findIndex(m => input.isSenderPending?.(m.sender))
       const liveFromOthers = pendingIndex < 0 ? queued : queued.slice(0, pendingIndex)
@@ -341,7 +340,6 @@ export function stepAnnouncements(
             deferredMessages,
             offlineSinceMs,
             reconnecting,
-            lastAnnouncement: connectionAnnouncement ?? prev.lastAnnouncement,
           },
           announcement: connectionAnnouncement,
         }
@@ -386,9 +384,9 @@ export function stepAnnouncements(
           burstCount,
           offlineSinceMs,
           reconnecting,
-          lastAnnouncement: messageAnnouncement,
         },
         announcement: messageAnnouncement,
+        previewId: burstCount === 1 ? liveFromOthers[0].id : undefined,
       }
     }
   }
@@ -409,6 +407,7 @@ export function createAnnouncementController(options: AnnouncementControllerOpti
   let state = initialAnnouncementState()
   let messageTimer: unknown = null
   let pendingMessageAnnouncement: string | null = null
+  let pendingPreviewId: string | undefined
   let offlineTimer: unknown = null
   let offlineScheduledFor: number | null = null
   let channelListTimedOut = false
@@ -443,6 +442,7 @@ export function createAnnouncementController(options: AnnouncementControllerOpti
     if (messageTimer !== null) cancel(messageTimer)
     messageTimer = null
     pendingMessageAnnouncement = null
+    pendingPreviewId = undefined
   }
 
   function flushMessageAnnouncement() {
@@ -452,8 +452,9 @@ export function createAnnouncementController(options: AnnouncementControllerOpti
     if (message) options.onAnnounce?.(message)
   }
 
-  function queueMessageAnnouncement(message: string) {
+  function queueMessageAnnouncement(message: string, previewId?: string) {
     pendingMessageAnnouncement = message
+    pendingPreviewId = previewId
     // Keep one fixed window from its first Message. Announcing each intermediate
     // count would cause several polite-region updates for the same burst.
     if (messageTimer === null) messageTimer = schedule(flushMessageAnnouncement, COALESCE_WINDOW_MS)
@@ -525,6 +526,15 @@ export function createAnnouncementController(options: AnnouncementControllerOpti
       isSenderPending?: (senderId: string) => boolean
     }): void {
       if (input.viewId !== state.viewId) clearMessageTimer()
+      if (pendingPreviewId !== undefined) {
+        const preview = input.messages.find(message => message.id === pendingPreviewId)
+        if (input.status !== 'ready' || preview?.body == null) {
+          clearMessageTimer()
+          state = { ...state, burstStartMs: null, burstCount: 0 }
+        } else {
+          pendingMessageAnnouncement = formatLiveMessageAnnouncement(input.resolveSenderName?.(preview.sender) ?? 'メンバー', preview.body)
+        }
+      }
       // A delayed timer must not merge Messages from a later window into the old one.
       if (pendingMessageAnnouncement && state.burstStartMs !== null && now() - state.burstStartMs > COALESCE_WINDOW_MS) {
         flushMessageAnnouncement()
@@ -538,7 +548,7 @@ export function createAnnouncementController(options: AnnouncementControllerOpti
       state = res.state
       syncOfflineTimer()
       if (res.announcement) {
-        if (hasNewLiveMessages) queueMessageAnnouncement(res.announcement)
+        if (hasNewLiveMessages) queueMessageAnnouncement(res.announcement, res.previewId)
         else options.onAnnounce?.(res.announcement)
       }
       notifyIfViewChanged()

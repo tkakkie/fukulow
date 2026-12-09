@@ -1,12 +1,35 @@
+<script module lang="ts">
+  const openModalStack: HTMLDialogElement[] = []
+
+  function pushOpenModal(el: HTMLDialogElement) {
+    removeOpenModal(el)
+    openModalStack.push(el)
+  }
+
+  function removeOpenModal(el: HTMLDialogElement | null) {
+    if (!el) return
+    const idx = openModalStack.indexOf(el)
+    if (idx !== -1) openModalStack.splice(idx, 1)
+  }
+
+  function getTopOpenModal(): HTMLDialogElement | null {
+    for (let i = openModalStack.length - 1; i >= 0; i--) {
+      const el = openModalStack[i]
+      if (el.isConnected && el.open) return el
+    }
+    return null
+  }
+</script>
+
 <script lang="ts">
-  import { tick, type Snippet } from 'svelte'
+  import { tick, untrack, type Snippet } from 'svelte'
   import { isImeComposing, shouldCloseOnEscape } from '../composer-keys'
   import {
     focusDialogOnOpen,
     restoreFocusAfterDialogClose,
     stepDialogTab,
-    type FocusableTarget,
-  } from '../focus-management'
+  } from '../dialog-focus'
+  import type { FocusableTarget } from '../focus-management'
   import Button from './Button.svelte'
 
   const FOCUSABLE_SELECTOR =
@@ -34,6 +57,8 @@
   let {
     open = false,
     busy = false,
+    allowCancelWhileBusy = false,
+    confirmDisabled = false,
     form = false,
     title,
     description,
@@ -47,6 +72,8 @@
   }: {
     open?: boolean
     busy?: boolean
+    allowCancelWhileBusy?: boolean
+    confirmDisabled?: boolean
     form?: boolean
     title: string
     description?: string
@@ -60,46 +87,102 @@
   } = $props()
 
   let dialogEl = $state<HTMLDialogElement | null>(null)
-  let wasOpen = false
+  let openEl: HTMLDialogElement | null = null
   let openerEl: FocusableTarget | null = null
+  let pendingRestore: { opener: FocusableTarget | null } | null = null
+  let unmounted = false
+  let savedFallback: FocusableTarget | null = null
 
-  function getFocusableControls(): HTMLElement[] {
-    if (!dialogEl) return []
-    return Array.from(dialogEl.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
+  function getFocusableControls(root: ParentNode | null = dialogEl): HTMLElement[] {
+    if (!root) return []
+    return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
+  }
+
+  function isFocusLost(): boolean {
+    if (typeof document === 'undefined') return false
+    const active = document.activeElement
+    return !active || active.isConnected === false || active === document.body || active === document.documentElement
+  }
+
+  function focusFirstAvailable(candidates: readonly (HTMLElement | null)[]): boolean {
+    for (const el of candidates) {
+      if (!el || !el.isConnected) continue
+      if ('disabled' in el && (el as HTMLButtonElement).disabled) continue
+      el.focus()
+      if (document.activeElement === el) return true
+    }
+    return false
+  }
+
+  function closeOpenEl(): HTMLDialogElement | null {
+    const el = openEl
+    openEl = null
+    if (el) {
+      if (el.open) el.close()
+      removeOpenModal(el)
+    }
+    return el
   }
 
   $effect(() => {
+    const currentlyOpen = open
     const el = dialogEl
-    if (open && el) {
-      if (!wasOpen) {
-        wasOpen = true
-        const active = typeof document !== 'undefined' ? document.activeElement : null
-        openerEl = active instanceof HTMLElement && active !== document.body && active !== document.documentElement ? active : null
-        if (!el.open) {
-          el.showModal()
+    untrack(() => {
+      if (currentlyOpen && el) {
+        if (!openEl) {
+          openEl = el
+          const active = typeof document !== 'undefined' ? document.activeElement : null
+          const capturedOpener =
+            active instanceof HTMLElement && active !== document.body && active !== document.documentElement
+              ? active
+              : null
+          openerEl = capturedOpener ?? pendingRestore?.opener ?? null
+          pendingRestore = null
+          if (!el.open) {
+            el.showModal()
+          }
+          pushOpenModal(el)
+          void tick().then(() => {
+            if (!open || !dialogEl) return
+            focusDialogOnOpen(getFocusableControls(), dialogEl)
+          })
         }
+      } else if (!currentlyOpen && openEl) {
+        closeOpenEl()
+        const opener = openerEl
+        openerEl = null
+        const restore = { opener }
+        pendingRestore = restore
         void tick().then(() => {
-          if (!open || !dialogEl) return
-          focusDialogOnOpen(getFocusableControls(), dialogEl)
+          if (openEl || pendingRestore !== restore) return
+          pendingRestore = null
+          if (isFocusLost()) {
+            const fallback = unmounted ? savedFallback : returnFocusFallback
+            restoreFocusAfterDialogClose(opener, fallback)
+          }
         })
       }
-      return () => {
-        if (el.open) {
-          el.close()
-        }
-      }
-    } else if (!open && wasOpen) {
-      wasOpen = false
-      const opener = openerEl
-      openerEl = null
-      void tick().then(() => {
-        const active = typeof document !== 'undefined' ? document.activeElement : null
-        const focusResetToBody = !active || active === document.body
-        if (focusResetToBody || (opener && 'isConnected' in opener && opener.isConnected === false)) {
-          restoreFocusAfterDialogClose(opener, returnFocusFallback)
-        }
-      })
-    }
+    })
+  })
+
+  $effect(() => {
+    savedFallback = returnFocusFallback
+  })
+
+  // Close the native dialog only if the component unmounts while open; never on effect re-runs.
+  $effect(() => () => {
+    unmounted = true
+    const closedEl = closeOpenEl()
+    const opener = openerEl
+    openerEl = null
+    if (!closedEl) return
+    void tick().then(() => {
+      if (!isFocusLost()) return
+      const lowerModal = getTopOpenModal()
+      if (!lowerModal) return
+      const openerInLower = opener instanceof HTMLElement && lowerModal.contains(opener) ? opener : null
+      focusFirstAvailable([openerInLower, ...getFocusableControls(lowerModal), lowerModal])
+    })
   })
 
   function handleDialogCancel(e: Event) {
@@ -112,7 +195,7 @@
     if (shouldCloseOnEscape(e)) {
       e.preventDefault()
       e.stopPropagation()
-      if (!busy) oncancel?.()
+      if (!busy || allowCancelWhileBusy) oncancel?.()
       return
     }
     if (e.key === 'Tab' && !isImeComposing(e) && !e.altKey && !e.ctrlKey && !e.metaKey) {
@@ -137,7 +220,7 @@
 
   function handleFormSubmit(e: SubmitEvent) {
     e.preventDefault()
-    if (!open || busy) return
+    if (!open || busy || confirmDisabled) return
     onconfirm?.()
   }
 </script>
@@ -164,13 +247,13 @@
   {#if onconfirm || oncancel}
     <footer class="ui-dialog__actions">
       {#if oncancel}
-        <Button variant="secondary" disabled={busy} onclick={oncancel}>{cancelLabel}</Button>
+        <Button variant="secondary" disabled={busy && !allowCancelWhileBusy} onclick={oncancel}>{cancelLabel}</Button>
       {/if}
       {#if onconfirm && confirmLabel}
         {#if form}
-          <Button variant="primary" type="submit" disabled={busy}>{confirmLabel}</Button>
+          <Button variant="primary" type="submit" disabled={busy || confirmDisabled}>{confirmLabel}</Button>
         {:else}
-          <Button variant="primary" disabled={busy} onclick={onconfirm}>{confirmLabel}</Button>
+          <Button variant="primary" disabled={busy || confirmDisabled} onclick={onconfirm}>{confirmLabel}</Button>
         {/if}
       {/if}
     </footer>

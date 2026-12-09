@@ -3,7 +3,11 @@
   import type { MentionName } from './mentions'
   import { tick, untrack } from 'svelte'
   import { createSubscriber } from 'svelte/reactivity'
-  import type { Message } from './api'
+  import type { Message, ReactionEmoji } from './api'
+  import type { MessageEditAdapter } from './message-edit.svelte'
+  import { canDeleteMessage, canEditMessage } from './message-permissions'
+  import type { ReactionsAdapter } from './reactions.svelte'
+  import { resolvePostDeleteFocusId } from './reply-anchor'
   import { resolveRovingMessageId } from './composer-keys'
   import Composer from './Composer.svelte'
   import VirtualRows from './ui/VirtualRows.svelte'
@@ -12,7 +16,6 @@
   import type { ChannelSync } from './sync.svelte'
   import { createTimelineDraftController } from './timeline-draft'
   import {
-    applyTimelineScrollAction,
     createTimelineScrollController,
     handleTimelineContainerScroll,
     isTimelineDisplayed,
@@ -20,6 +23,9 @@
     type ScrollAnchor,
   } from './timeline-scroll'
   import { isDocumentVisible } from './timeline-presentation'
+  import { viewportAdapter } from './viewport.svelte'
+  import { timelineSendAdapter } from './timeline-send.svelte'
+  import type { ViewportTicket } from './viewport-controller'
   import { createTimelineViewController, type TimelineRowWindow } from './timeline-view'
   import { linePosition, type MainTimelineLine } from './topic-selectors'
   import type { TopicsAdapter } from './topics.svelte'
@@ -29,6 +35,7 @@
   import SearchAnchorStatus from './ui/SearchAnchorStatus.svelte'
   import Button from './ui/Button.svelte'
   import EmptyState from './ui/EmptyState.svelte'
+  import MessageEditForm from './ui/MessageEditForm.svelte'
   import MessageRow from './ui/MessageRow.svelte'
   import ReadMarker from './ui/ReadMarker.svelte'
   import Skeleton from './ui/Skeleton.svelte'
@@ -41,13 +48,20 @@
     projection = null,
     replies = null,
     unread = null,
+    reactions = null,
+    messageEdit = null,
+    canDeleteAny = false,
+    dmSendDisabled = false,
     channelId = '',
     selfId = '',
     viewSelected = true,
     awaitingInitialSenders = false,
     organizationUnavailable = false,
     reconnecting = false,
+    archived = false,
     sendDisabled = false,
+    reactionAddDisabled,
+    reactionRemoveDisabled = false,
     resolveSenderName,
     resolveMentionName,
     members = [],
@@ -56,6 +70,9 @@
     topicInputRef = $bindable(null),
     onopentopic,
     onopenreplies,
+    onopenreactors,
+    onopenreactionpicker,
+    onrequestdelete,
     search,
     ongoToChannelList,
     onrecheckmembership,
@@ -67,13 +84,20 @@
     projection?: TopicsAdapter | null
     replies?: RepliesAdapter | null
     unread?: UnreadAdapter | null
+    reactions?: ReactionsAdapter | null
+    messageEdit?: MessageEditAdapter | null
+    canDeleteAny?: boolean
+    dmSendDisabled?: boolean
     channelId?: string
     selfId?: string
     viewSelected?: boolean
     awaitingInitialSenders?: boolean
     organizationUnavailable?: boolean
     reconnecting?: boolean
+    archived?: boolean
     sendDisabled?: boolean
+    reactionAddDisabled?: boolean
+    reactionRemoveDisabled?: boolean
     resolveSenderName?: (senderId: string) => string
     resolveMentionName?: MentionName
     members?: readonly Member[]
@@ -82,6 +106,9 @@
     topicInputRef?: HTMLInputElement | HTMLTextAreaElement | null
     onopentopic?: (topicId: string) => void
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
+    onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
+    onopenreactionpicker?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
+    onrequestdelete?: (channelId: string, message: Message, senderName: string, afterDelete: () => void, opener?: HTMLElement | null) => void
     search?: SearchPresentation
     ongoToChannelList?: () => void
     onrecheckmembership?: () => void
@@ -90,13 +117,16 @@
   } = $props()
 
   const currentChannelId = $derived(channelId)
+  const editState = $derived(messageEdit?.writesEnabled ? messageEdit.state : null)
+  const editSaveBlocked = $derived(archived || Boolean(editState &&
+    (editState.archived || editState.archiveStatePending || editState.conflictUnresolved || editState.generationReset)))
   const s = $derived(channel.timeline)
   const cState = $derived(channel.composer)
   const tState = $derived(topics ? topics.state : null)
   const pState = $derived((projection ?? topics)?.state ?? null)
   const rState = $derived(replies ? replies.state : null)
   const searchId = $derived(search?.target.messageId)
-  const searchVisit = $derived(search?.view?.visit)
+  const searchVisit = $derived(search?.route?.visit ?? search?.view?.visit)
   const uState = $derived(unread ? unread.state : null)
   const targetUnavailable = $derived(
     s.status === 'unavailable' || Boolean(tState?.unavailable) || Boolean(pState?.unavailable) || organizationUnavailable,
@@ -118,11 +148,21 @@
         lines.some((l) => l.kind === 'message' && l.message.id === entry.firstUnread!.id),
     ),
   )
+  // Once positioned, keep the marker if a newer window evicts its row during list recovery.
+  const hasUnreadAtEntry = $derived(Boolean(entry && (entry.unreadAtEntry === null
+    ? scrolledFirstUnreadId !== null || hasFirstUnreadInView ||
+      (uState?.main.unreadCount != null && (entry.firstUnread || entry.needsOlder))
+    : entry.unreadAtEntry > 0)))
+  // A seeded entry can have a boundary without a count. Wait before paging only when
+  // the first page cannot resolve that boundary on its own.
+  const awaitingInitialUnreadCount = $derived(
+    Boolean(topics && !archived && entry?.unreadAtEntry === null && entry.needsOlder && uState?.main.unreadCount == null),
+  )
   const needsOlderUnreadPage = $derived(
     Boolean(
       entry &&
         scrolledFirstUnreadId === null &&
-        (entry.unreadAtEntry ?? 0) > 0 &&
+        hasUnreadAtEntry &&
         (entry.needsOlder || (entry.firstUnread !== null && !hasFirstUnreadInView && scrolledFirstUnreadId !== entry.firstUnread.id)),
     ),
   )
@@ -140,7 +180,7 @@
   const firstUnreadMessageId = $derived(
     !search && !skipUnreadVisit && !entryPositionAbandoned && entry &&
       entry.boundary !== null &&
-      (entry.unreadAtEntry ?? 0) > 0 &&
+      hasUnreadAtEntry &&
       !needsOlderUnreadPage &&
       (entry.firstUnread || scrolledFirstUnreadId)
       ? (scrolledFirstUnreadId ?? entry.firstUnread?.id ?? null)
@@ -162,11 +202,16 @@
   const loadingOlder = $derived(search ? search.view?.paging : tState ? tState.main.asOfSeq !== undefined && tState.main.loading : s.loadingOlder)
   const olderError = $derived(search ? search.view?.pageError === 'older' : tState ? tState.main.asOfSeq !== undefined && tState.main.error : s.olderError)
 
-  const scrollController = createTimelineScrollController({
-    setProjectionPinned: (pinned) => {
-      if (!search) topics?.setMainPinned(pinned)
+  const scrollController = createTimelineScrollController()
+  const pin = viewportAdapter({
+    onGeometry(element) {
+      untrack(() => {
+        handleTimelineContainerScroll(element, scrollController, viewport.pinned)
+        reportPresented()
+      })
     },
   })
+  const viewport = pin.controller
   const subscribeScroll = createSubscriber((update) => scrollController.subscribe(update))
   const scrollView = $derived.by(() => {
     subscribeScroll()
@@ -181,7 +226,8 @@
   const mainHistoryPending = $derived(Boolean(tState && tState.main.asOfSeq === undefined && !tState.main.error))
   const awaitingEntryPosition = $derived(
     !search && !skipUnreadVisit && !entryPositionAbandoned &&
-      (awaitingEntryBoundary || Boolean(needsOlderUnreadPage && (hasOlder || mainHistoryPending) && !olderError)),
+      (awaitingEntryBoundary ||
+        Boolean((awaitingInitialUnreadCount || needsOlderUnreadPage) && (hasOlder || mainHistoryPending) && !olderError)),
   )
   let initialScrollApplied = $state(false)
   const loadFailed = $derived(effectiveStatus === 'error' || (effectiveStatus === 'loading' && scrollView.loadingTimedOut))
@@ -193,7 +239,7 @@
     return positioning
   }
 
-  let pendingScrollAction: { action: ScrollAction; anchor: ScrollAnchor | null } | null = null
+  let pendingScrollAction: { action: ScrollAction; anchor: ScrollAnchor | null; ticket: ViewportTicket } | null = null
   let lastScrollScopeKey = ''
   let lastScrollEntryId: symbol | null = null
   const mainStopped = $derived(Boolean(uState?.stopped || uState?.main.stopped))
@@ -203,17 +249,41 @@
   let mountedIds = $state<string[]>([])
   const rovingRowId = $derived(resolveRovingMessageId(focusableMessageIds.filter(id => mountedIds.includes(id)), activeRowId))
 
+  const viewportTarget = $derived(currentChannelId)
+  const viewportDisplayed = $derived(!awaitingInitialSenders && viewSelected)
+  const sends = timelineSendAdapter({
+    viewport,
+    getTarget: () => viewportTarget,
+    getChannel: () => channel,
+    getSearch: () => search?.route,
+    afterUpdate: tick,
+    onPlacement: leaveSearch => {
+      if (!initialScrollApplied || leaveSearch) entryPositionAbandoned = true
+      if (leaveSearch) skipUnreadVisit = true
+      initialScrollApplied = true
+      pendingScrollAction = null
+    },
+    hasNewer: () => Boolean(pState?.main.hasNewer),
+    loadLatest: isCurrent => (projection ?? topics)?.loadMainLatest(isCurrent),
+    getVisit: () => searchVisit,
+    bindPin: pinned => (projection ?? topics)?.bindMainPin(pinned),
+    getRows: () => lines.map(line => line.kind === 'message'
+      ? { id: line.message.id, message: line.message }
+      : { id: `topic:${line.topicId}`, message: line.latestMessage }),
+    getPending: () => mainPending,
+  })
+  const jumpToBottom = sends.latest
+
   const {
     reportPresented,
     focusMessage,
     handleRowKeydown,
-    revealScrollTarget,
     captureCurrentAnchor,
     applyScrollAction,
-    jumpToBottom,
     loadOlderWithAnchor,
   } = createTimelineViewController({
     scrollController,
+    viewport,
     getScrollEl: () => scrollEl,
     getRowWindow: () => rowWindow,
     getFocusableMessageIds: () => focusableMessageIds,
@@ -241,27 +311,17 @@
     },
     search: {
       isActive: () => Boolean(search),
-      jumpToLatest: () => {
-        skipUnreadVisit = true
-        search?.latest()
-      },
       loadOlder: () => {
         void search?.loadOlder()
       },
     },
-    hasNewer: () => Boolean(tState?.main.hasNewer),
-    loadLatest: () => (topics ? topics.loadMainLatest() : channel.loadLatest()),
     loadOlder: () => {
       if (topics) void topics.loadMain().catch(console.error)
       else void channel.loadOlder().catch(console.error)
     },
   })
 
-  function handleScroll() {
-    if (awaitingInitialSenders) return
-    handleTimelineContainerScroll(scrollEl, scrollController)
-    reportPresented()
-  }
+
 
   function retryInitialLoad() {
     scrollController.resetLoadingTimeout()
@@ -380,7 +440,7 @@
       id !== lastScrollScopeKey ||
       (currentEntryId !== null && currentEntryId !== lastScrollEntryId)
     ) {
-      if (searchId) skipUnreadVisit = false
+      if (searchId && currentEntryId !== lastScrollEntryId) skipUnreadVisit = false
       lastScrollScopeKey = id
       lastScrollEntryId = currentEntryId
       initialScrollApplied = false
@@ -388,7 +448,7 @@
       entryPositionAbandoned = false
       pendingScrollAction = null
     }
-    const displayed = !awaitingInitialSenders && isTimelineDisplayed(scrollEl, viewSelected)
+    const displayed = viewportDisplayed && scrollEl !== null
     const syncMessages = lines.map((line) =>
       line.kind === 'message'
         ? { id: line.message.id, created_seq: line.message.created_seq, sender: line.message.sender }
@@ -412,16 +472,17 @@
       messages: syncMessages,
       pendingIds,
       selfId,
+      viewport: { pinned: viewport.pinned, followsTail: false },
       firstUnreadMessageId: targetFirstUnreadId,
       awaitingFirstUnread,
       searchAnchorId: searchId,
       searchAsOfSeq: search?.view?.asOfSeq,
     })
-    if (action !== 'none') {
-      pendingScrollAction = { action, anchor }
+    if (action !== 'none' && action !== 'preserve_anchor') {
+      pendingScrollAction = { action, anchor, ticket: viewport.snapshot() }
     }
     const revealVisit = searchVisit
-    void tick().then(() => {
+    void tick().then(async () => {
       if (searchVisit !== revealVisit) return
       if (awaitingInitialSenders || !isTimelineDisplayed(scrollEl, viewSelected)) {
         if (
@@ -439,16 +500,25 @@
       if (pendingScrollAction) {
         const deferred = pendingScrollAction
         pendingScrollAction = null
+        if (!viewport.isCurrent(deferred.ticket)) return
         if (deferred.action === 'scroll_search_anchor') {
-          void revealScrollTarget(deferred.action, null, searchId).then(() => {
-            if (searchVisit !== revealVisit || !isTimelineDisplayed(scrollEl, viewSelected)) return
-            applyTimelineScrollAction(scrollEl, scrollController, deferred.action, null, searchId)
+          if (searchId) void rowWindow?.reveal(searchId, false, 'start', deferred.ticket).then(() => {
+            if (searchVisit !== revealVisit || !viewport.canWrite(deferred.ticket)) return
             initialScrollApplied = true
             reportPresented()
           }).catch(console.error)
           return
         }
-        applyScrollAction(deferred.action, deferred.anchor, targetFirstUnreadId)
+        if (deferred.action === 'scroll_first_unread') {
+          await applyScrollAction(deferred.action, deferred.anchor, targetFirstUnreadId, deferred.ticket)
+          if (entryId !== currentEntryId) return
+          if (!viewport.canWrite(deferred.ticket)) {
+            if (!initialScrollApplied) scrollController.resetInitialScroll()
+            return
+          }
+        } else {
+          applyScrollAction(deferred.action, deferred.anchor, targetFirstUnreadId, deferred.ticket)
+        }
         if (deferred.action === 'scroll_first_unread' && targetFirstUnreadId) {
           scrolledFirstUnreadId = targetFirstUnreadId
         }
@@ -506,16 +576,7 @@
   })
 
   async function handleSubmit(): Promise<boolean> {
-    const ok = await channel.submit()
-    if (!ok) return false
-    if (search) { await jumpToBottom(); return true }
-    if (tState?.main.hasNewer) await topics?.loadMainLatest()
-    if (positioning) entryPositionAbandoned = true
-    const action = scrollController.onUserSubmit()
-    void tick().then(() => {
-      applyScrollAction(action, null)
-    }).catch(console.error)
-    return true
+    return sends.submit(channel.submitObserved)
   }
 </script>
 
@@ -544,13 +605,14 @@
   {positioning}
   positioningLabel="メッセージを読み込み中"
   bind:scrollEl
-  onscroll={handleScroll}
+  {viewport}
+  {viewportDisplayed}
   showOlder={Boolean(hasOlder && !targetUnavailable)}
   olderDisabled={Boolean(loadingOlder)}
   olderError={Boolean(olderError)}
   onloadolder={loadOlderWithAnchor}
-  pinned={scrollView.pinned}
-  newerCount={Math.max(scrollView.belowCount, search ? 0 : tState?.main.newerCount ?? 0)}
+  pinned={pin.pinned}
+  newerCount={Math.max(scrollView.belowCount, search ? 0 : pState?.main.newerCount ?? 0)}
   onjumptobottom={() => void jumpToBottom().catch(console.error)}
   {confirmReplaceId}
   returnFocusFallback={composerRef}
@@ -577,8 +639,9 @@
       itemClass="timeline-list__item"
       container={scrollEl}
       label="メッセージ一覧"
-      followBottom={scrollView.pinned && initialScrollApplied}
-      onmounted={(ids) => { mountedIds = ids }}
+      {viewport}
+      rowCauses={sends.rowCauses}
+      onmounted={(ids) => { mountedIds = ids; reportPresented() }}
       onvisible={reportPresented}
       onfocuslost={() => focusTarget(composerRef)}
     >
@@ -587,19 +650,83 @@
           {#if firstUnreadMessageId === line.message.id}
             <ReadMarker />
           {/if}
+          {@const rowReactions = reactions ? reactions.displayReactions(currentChannelId, line.message) : []}
+          {@const rowAddDisabled = targetUnavailable || (reactionAddDisabled ?? sendDisabled)}
+          {@const rowRemoveDisabled = targetUnavailable || reactionRemoveDisabled}
+          {@const rowEditing = editState !== null && editState.origin === 'timeline' && editState.channelId === currentChannelId && editState.messageId === line.message.id && editState.conflict?.kind !== 'deleted' && !editState.generationReset}
+          {@const rowCanEdit = canEditMessage({
+            writesEnabled: Boolean(messageEdit?.writesEnabled),
+            message: line.message,
+            selfId,
+            archived,
+            unavailable: targetUnavailable || Boolean(channel.revoked),
+            dmSendDisabled,
+          })}
+          {@const rowCanDelete = canDeleteMessage({
+            writesEnabled: Boolean(onrequestdelete),
+            message: line.message,
+            selfId,
+            canDeleteAny,
+            archived,
+            unavailable: targetUnavailable || Boolean(channel.revoked),
+          })}
           <MessageRow
             senderName={resolveSenderName ? resolveSenderName(line.message.sender) : undefined}
             createdAt={line.message.created_at}
+            editedAt={line.message.edited_at}
             searchMatch={searchId === line.message.id}
             body={line.message.body ?? ''}
+            bodyId={line.message.id}
             mentions={line.message.mentions}
             {resolveMentionName}
             {selfId}
+            editing={rowEditing}
+            editDraft={rowEditing ? editState!.draft : ''}
+            editBusy={rowEditing ? editState!.busy : false}
+            editError={rowEditing ? editState!.error : null}
+            editConflict={rowEditing ? editState!.conflict : null}
+            editSaveBlocked={rowEditing && editSaveBlocked}
             replyCount={replyCounts[line.message.reply_root_id ?? line.message.id] ?? null}
+            reactions={rowReactions}
+            reactionWritesEnabled={Boolean(reactions?.writesEnabled)}
+            reactionAddDisabled={rowAddDisabled}
+            reactionRemoveDisabled={rowRemoveDisabled}
+            reactionError={reactions ? reactions.errorFor(currentChannelId, line.message.id) : null}
             focusable
             rovingTabindex={rovingRowId === line.message.id ? 0 : -1}
             onopenreplies={onopenreplies && !targetUnavailable
               ? (opener) => onopenreplies(line.message, opener)
+              : undefined}
+            onopenreactors={onopenreactors && !targetUnavailable
+              ? (emoji, opener) => onopenreactors(currentChannelId, line.message, emoji, opener)
+              : undefined}
+            ontogglereaction={reactions?.writesEnabled && (!rowAddDisabled || !rowRemoveDisabled)
+              ? (emoji) => {
+                  const isRemove = rowReactions.some(r => r.emoji === emoji && r.reactedByMe)
+                  if (isRemove ? rowRemoveDisabled : rowAddDisabled) return
+                  reactions.toggle(currentChannelId, line.message, emoji)
+                }
+              : undefined}
+            onopenreactionpicker={reactions?.writesEnabled && onopenreactionpicker && !rowAddDisabled
+              ? (opener) => onopenreactionpicker(currentChannelId, line.message, opener)
+              : undefined}
+            onedit={rowCanEdit && messageEdit
+              ? () => messageEdit.start(currentChannelId, line.message, 'timeline')
+              : undefined}
+            oneditinput={rowEditing && messageEdit ? (v) => messageEdit.setDraft(v) : undefined}
+            oneditsave={rowEditing && messageEdit ? () => { if (!archived) void messageEdit.save().catch(console.error) } : undefined}
+            oneditcancel={rowEditing && messageEdit ? () => { messageEdit.cancel() } : undefined}
+            ondelete={rowCanDelete && onrequestdelete
+              ? (opener) => {
+                  const nextId = resolvePostDeleteFocusId(focusableMessageIds, line.message.id)
+                  const sender = resolveSenderName ? resolveSenderName(line.message.sender) : ''
+                  onrequestdelete(currentChannelId, line.message, sender, () => {
+                    void tick().then(() => {
+                      if (nextId && focusableMessageIds.includes(nextId)) void focusMessage(nextId).catch(console.error)
+                      else focusTarget(composerRef)
+                    })
+                  }, opener)
+                }
               : undefined}
             onrowfocus={() => {
               activeRowId = line.message.id
@@ -630,6 +757,7 @@
         {/if}
         <MessageRow
           body={p.body}
+          bodyId={p.clientMessageId}
           pendingStatus={p.status}
           retryable={p.retryable}
           failureCode={p.failureCode}
@@ -655,6 +783,18 @@
   {/if}
 
   {#snippet composer()}
+    {#if editState && messageEdit && editState.origin === 'timeline' && editState.channelId === currentChannelId && (editState.conflict?.kind === 'deleted' || editState.generationReset || !lines.some(l => l.kind === 'message' && l.message.id === editState.messageId))}
+      <MessageEditForm
+        value={editState.draft}
+        busy={editState.busy}
+        error={editState.error}
+        conflict={editState.conflict}
+        saveBlocked={editSaveBlocked}
+        oninput={(v) => messageEdit.setDraft(v)}
+        onsave={() => { if (!archived) void messageEdit.save().catch(console.error) }}
+        oncancel={() => { messageEdit.cancel(); focusTarget(composerRef) }}
+      />
+    {/if}
     <Composer
       {members}
       {onmentionrequest}

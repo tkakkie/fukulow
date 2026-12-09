@@ -182,7 +182,7 @@ export default async function (data: Setup): Promise<void> {
         } else if (event.type === 'message') {
           // Reconnect replay events may precede the subscribed acknowledgement; the default scenario stays strict.
           if (!reconnect && !subscribed) throw new Error('Unexpected Channel');
-          if ((event.kind === 'move' ? event.channel_id : event.message.channel_id) !== channelId) throw new Error('Unexpected Channel');
+          if ((event.kind === 'move' || event.kind === 'reaction' ? event.channel_id : event.message.channel_id) !== channelId) throw new Error('Unexpected Channel');
           if (event.seq <= lastSeq) return; // Contract permits duplicate events.
           if (event.seq !== lastSeq + 1) throw new Error('Sequence gap');
           lastSeq = event.seq;

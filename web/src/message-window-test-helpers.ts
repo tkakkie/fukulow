@@ -19,25 +19,25 @@ export function windowClient(size = 1000, activity?: Activity) {
       mainQueries.push(query)
       const w = query.as_of_seq ?? records.at(-1)!.created_seq
       const rows = records.filter(m => m.created_seq <= w && m.created_seq < (query.before_position ?? Infinity))
-      return ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: w, has_more: rows.length > 50, items: rows.slice(-50).map(m => ({ kind: 'message', message: { ...m, channel_id: channel } })) })
+      return ok({ authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: w, observed_seq: w, has_more: rows.length > 50, items: rows.slice(-50).map(m => ({ kind: 'message', message: { ...m, channel_id: channel } })) })
     },
-    async listTopics() { return ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: size, topics: [], has_more: false }) },
-    async getTopicSummary(_channel, topic) { return ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: size, topic: summary(topic, size, size) }) },
+    async listTopics() { return ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: size, observed_seq: size, topics: [], has_more: false }) },
+    async getTopicSummary(_channel, topic) { return ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: size, observed_seq: size, topic: summary(topic, size, size) }) },
     async listTopicMessages(channel, topic, query = {}): Promise<Result<MessagePage>> {
       topicQueries.push(query)
       const rows = records.filter(m => m.created_seq < (query.before_seq ?? Infinity)).map(m => ({ ...m, channel_id: channel, topic_id: topic }))
-      return ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: (rows.slice(-50)).at(-1)?.created_seq ?? 0,  messages: rows.slice(-50), has_more: rows.length > 50 })
+      return ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: (rows.slice(-50)).at(-1)?.created_seq ?? 0, observed_seq: (rows.slice(-50)).at(-1)?.created_seq ?? 0,  messages: rows.slice(-50), has_more: rows.length > 50 })
     },
   }
   const { sync, topics } = createTopicSync({ selfId: 'me', activity, topicsApi: options,
     ...standaloneAccess(),
-    api: { listChannelEvents: async () => ({ ok: false, kind: 'network' }), listMessages: async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0,  messages: [], has_more: false }), sendMessage: async () => ({ ok: false, kind: 'network' }) },
+    api: { listChannelEvents: async () => ({ ok: false, kind: 'network' }), listMessages: async () => ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, observed_seq: 0,  messages: [], has_more: false }), sendMessage: async () => ({ ok: false, kind: 'network' }) },
     connect(h) { socket = h; return { send() {}, close() {} } },
   })
   const replies = createReplies(sync, { api: { async listReplyChain(_channel, _anchor, query = {}) {
     replyQueries.push(query.after_seq ?? 0)
     const rows = records.filter(m => m.created_seq > (query.after_seq ?? 0))
-    return ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: (rows.slice(0, 50).map(m => m.created_seq === 1 ? m : { ...m, reply_to: 'id1', reply_root_id: 'id1' })).at(-1)?.created_seq ?? 0,  root_id: 'id1', has_more: rows.length > 50,
+    return ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: (rows.slice(0, 50).map(m => m.created_seq === 1 ? m : { ...m, reply_to: 'id1', reply_root_id: 'id1' })).at(-1)?.created_seq ?? 0, observed_seq: (rows.slice(0, 50).map(m => m.created_seq === 1 ? m : { ...m, reply_to: 'id1', reply_root_id: 'id1' })).at(-1)?.created_seq ?? 0,  root_id: 'id1', has_more: rows.length > 50,
       messages: rows.slice(0, 50).map(m => m.created_seq === 1 ? m : { ...m, reply_to: 'id1', reply_root_id: 'id1' }) }))
   } } })
   return { sync, topics, replies, records, options, mainQueries, topicQueries, replyQueries,

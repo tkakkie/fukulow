@@ -4,21 +4,30 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Config } from './dms-formal-config.ts';
 import { checked, execute, type Executor } from './dms-formal-exec.ts';
-import { baselinePatchLabel, imageIdPattern, localImageTargets, revisionLabel, verifyImage, type ImagePin, type ImageTarget, type LocalImages } from './dms-formal-images.ts';
+import { baselinePatchLabel, imageIdPattern, localImageTargets, revisionLabel, ubuntuHostLabel, verifyImage, type ImagePin, type ImageTarget, type LocalImages } from './dms-formal-images.ts';
 import { applyBaselinePatch, checkoutSource, toolchainBases } from './dms-formal-source.ts';
+import { requireStartHeadroom, type StartSpaceProbe } from './dms-formal-storage.ts';
+import { localPlatform, localRunParent, ubuntuMachine } from './dms-formal-platform.ts';
+import { claimUbuntuHost, requireNativeDocker } from './dms-formal-ubuntu.ts';
 
 export function prepareBuildArgs(source: string, tag: string, target: ImageTarget) {
   return ['build', '--load', '--quiet', '--network=default', '--pull=true', '--label', `${revisionLabel}=${target.revision}`,
-    ...(target.patchSha256 ? ['--label', `${baselinePatchLabel}=${target.patchSha256}`] : []), '-t', tag, source];
+    ...(target.patchSha256 ? ['--label', `${baselinePatchLabel}=${target.patchSha256}`] : []),
+    ...(target.ubuntuMachine ? ['--platform', 'linux/amd64', '--label', `${ubuntuHostLabel}=${target.ubuntuMachine}`] : []), '-t', tag, source];
 }
 
-export async function prepareImages(config: Config, checkout: string, exec: Executor = execute, signal?: AbortSignal): Promise<LocalImages> {
+export async function prepareImages(config: Config, checkout: string, exec: Executor = execute, signal?: AbortSignal, startSpace?: StartSpaceProbe, readMachine = ubuntuMachine): Promise<LocalImages> {
   if (config.target !== 'local' || !config.prepareImage) throw new Error('Image preparation requires --prepare-image with the local target');
-  const scratch = mkdtempSync(join(tmpdir(), 'dm-formal-prepare-'));
+  requireStartHeadroom(config, startSpace);
+  const platform = localPlatform(startSpace?.platform);
+  const ubuntu = platform === 'linux';
+  const machine = ubuntu ? readMachine() : undefined;
+  const release = ubuntu ? await claimUbuntuHost(exec, checkout, 'dm-formal-prepare-' + randomUUID(), signal) : undefined;
+  let scratch: string | undefined;
   const docker = (args: string[]) => checked(exec, { program: 'docker', args, timeout: 7_200_000, signal, captureStderr: true });
-  const targets = localImageTargets(config);
-  const build = async (role: 'candidate' | 'baseline', target: ImageTarget): Promise<ImagePin> => {
-    const source = join(scratch, role);
+  const targets = localImageTargets(config, machine);
+  const build = async (directory: string, role: 'candidate' | 'baseline', target: ImageTarget): Promise<ImagePin> => {
+    const source = join(directory, role);
     await checkoutSource(exec, checkout, source, target.revision, true, signal);
     if (target.patchSha256) await applyBaselinePatch(exec, source, join(checkout, 'load/pool-overhead-baseline.patch'), target.patchSha256, signal);
     const tag = `dm-formal-prebuilt:${randomUUID()}`;
@@ -30,14 +39,21 @@ export async function prepareImages(config: Config, checkout: string, exec: Exec
     return pin;
   };
   try {
-    const candidate = await build('candidate', targets.candidate);
-    const baseline = targets.baseline ? await build('baseline', targets.baseline) : undefined;
+    if (ubuntu) {
+      const probe = (args: string[]) => checked(exec, { program: 'docker', args, timeout: 120_000, signal });
+      requireNativeDocker(JSON.parse(await probe(['info', '--format', '{{json .}}'])));
+      if (await probe(['ps', '-aq'])) throw new Error('Ubuntu requires an empty Docker container list');
+    }
+    scratch = mkdtempSync(join(ubuntu ? localRunParent(platform, config.output) : tmpdir(), 'dm-formal-prepare-'));
+    const candidate = await build(scratch, 'candidate', targets.candidate);
+    const baseline = targets.baseline ? await build(scratch, 'baseline', targets.baseline) : undefined;
     if (config.scenario === 'pool-overhead') {
       // BuildKit's cache does not make these images available to the offline toolchain probes.
       for (const { pin } of toolchainBases(readFileSync(join(scratch, 'candidate/Dockerfile'), 'utf8'))) await docker(['pull', pin.replace(/:[^/:@]+@/, '@')]);
     }
     return { candidate, ...(baseline ? { baseline } : {}) };
   } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    try { if (scratch) rmSync(scratch, { recursive: true, force: true }); }
+    finally { release?.(); }
   }
 }

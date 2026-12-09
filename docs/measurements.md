@@ -9,9 +9,9 @@ Raw logs, artifacts and paths outside Git may be gone. [Check](../load/measureme
 ## Measurement hosts (#796)
 
 - **Mac (M5):** development; #689, #519, #426 B7 and Mac-approved plans keep Mac conditions.
-- **Ubuntu (Zen 5/Zen 5c):** formal, default for new series since #796 PASS, no Mac comparison or gate. AC, masked sleep, performance governor, held updates, HOST-BUSY, fixed CPU sets, pre/post records. Formal series keep the #997 setup (#515 Q5).
+- **Ubuntu (Zen 5/Zen 5c):** formal, default for new series since #796 PASS, no Mac comparison or gate. AC, masked sleep, performance governor, HOST-BUSY, fixed CPU sets, pre/post records. Automatic updates are off. OS, kernel and Docker are updated only between series, then this setup is re-checked and versions are recorded on that update's Issue. Formal series keep the #997 setup (#515 Q5).
 - **#796 PASS:** 3/3 formal runs valid at `2b441bd9`; spread TPS ≤ 0.68 % (limit 5 %), WAL/send ≤ 0.29 % (limit 2 %). [Full record](../load/measurements-archive.md#ubuntu-host-qualification-796-2026-11-25) · [Harness](../load/harness-core/README.md#796-frequency-validity-v3)
-- Move series only with fresh Ubuntu baselines and criteria fixed first, never for Mac failures. First: #515.
+- Move series only with fresh Ubuntu baselines and criteria fixed first, never for Mac failures.
 
 ## Topic projection paging (#137)
 
@@ -91,9 +91,7 @@ Run `node load/search-engines/run.ts` and `node load/search-engines/quality/run.
 
 ## PGroonga Message-send write cost (#153 M1)
 
-2026-11-20 JST at `31118ce`, Mac. **No material impact** in `many` or `hot` under #153 criteria. All three pairs sustained 50–250/s. Median A/B send p95 ratio ≤ 1.13 (+0.26 ms). At 250/s, WAL/send rose 26–29 %, DB growth ~2.5× and peak DB CPU ~1.8×. App CPU stayed flat. Limiter raised in both arms. F1 input only, outside #431. Search latency unmeasured. Adoption on hold. [Full record](../load/measurements-archive.md#pgroonga-message-send-write-cost-153-m1-2026-11-20-jst-mac)
-
-Overnight on an idle Mac with Node 26.13.1 run `node load/search-m1.ts --out <new-absolute-dir>` and `node load/search-m1-report.ts <dir>`. Smoke mode is unjudged.
+2026-11-20 JST at `31118ce`, Mac. **No material impact** on sends at 50–250/s, but at 250/s WAL/send rose 26–29 %, DB growth ~2.5× and peak DB CPU ~1.8×. Search uses d3r instead. [Full record](../load/measurements-archive.md#pgroonga-message-send-write-cost-153-m1-2026-11-20-jst-mac) · [Command and limits](../load/measurements-archive.md#pgroonga-m1-summary-153-moved-2026-12-08)
 
 ## d3r Message search (#689)
 
@@ -105,15 +103,15 @@ At the pinned source, run `node load/search-engines/d3r/run.ts --from-backfill=<
 
 2026-11-17 JST (PR #499). Settled Mac WAL at 250 ops/s, baseline/events-ids/log-ids: 5,190/5,197/5,434 B/op for create-1-17, 42,511/42,703/43,051 B/op for mixed90-200-4000. Run `load/log-compare/run.ts --diagnose --settle-fixture`. Both workloads at 50/250 ops/s include host-to-psql transport.
 
-From the INVALID full run for the [Channel log decision](spec/realtime.md#measurement-status). A cold recent 50-entry deleted-range page at 1M positions used 235/34,126/209 shared buffers across baseline/events-ids/log-ids. At 1M Messages, log-ids cutover blocked for about 3.7 s (455 MiB WAL, +153 MiB storage). Run `load/log-compare/run.ts --full` at `1662d5d`. Timing spread exceeded the rule. [Full command](../load/measurements-archive.md#160-log-comparison-smoke-validation-2026-11-15) · [Settled WAL](../load/measurements-archive.md#160-log-comparison-wal-variance-diagnose-2026-11-17-jst) · [Replay and migration](../load/measurements-archive.md#160-log-comparison-replay-and-migration-reference-2026-11-17)
-
 ## Channel log send and replay (#515 slice 5)
 
 Mac-relative, B `b975ffa` vs A `f7fe08a`, harness `df695bc`, separate from #431. Night 1 (2026-11-19 JST) Part A FAIL 4/4. Night 2 (2026-11-20) Part B max accepted/s (≥ 0.90) FAIL hot-17 0.878, many-17 0.885, hot-16000 0.865. PASS many-16000 0.923. Part C REST replay INVALID in all cells. A mostly completed 8–28/1,000 at p95 2.9–4.9 s vs B 1.5–2.0 ms (A regression under investigation). Part D (#137 timeline) `boundary=Some(190000)` PASS at 49.0 ms. `boundary=None` INVALID (B spread 10.8 %). [Record](../load/measurements-archive.md#channel-log-send-and-replay-515-slice-5-2026-11-19-to-2026-11-20-jst-mac)
 
 Build, then run each night: `node load/slice5/run.ts --help`.
 
-Mac diagnostics only. Night 3 stands (3 FAIL, 1 INVALID). Replay SQL (2026-11-22 JST) put A's page statement +0.38–0.53 ms p50 over B. App path (2026-11-23 JST) put A − B HTTP p50 at 0.48–0.58 ms, almost all in the component sum. [515-replay steps](../load/sql-probes/515-replay/README.md#run) · [515-app steps](../load/sql-probes/515-app/README.md#run) · [§14 record](https://github.com/tkakkie/fukulow/issues/515#issuecomment-7196020425) · [F1 archive](../load/measurements-archive.md#replay-page-generic-plan-515-f1-2026-11-23-jst-mac-diagnostic)
+Mac diagnostics only. Night 3 stands (3 FAIL, 1 INVALID). [515-replay steps](../load/sql-probes/515-replay/README.md#run) · [515-app steps](../load/sql-probes/515-app/README.md#run) · [§14 record](https://github.com/tkakkie/fukulow/issues/515#issuecomment-7196020425) · [F1 archive](../load/measurements-archive.md#replay-page-generic-plan-515-f1-2026-11-23-jst-mac-diagnostic)
+
+[#621 diagnostic WAL attribution and index-cost reproduction](../load/sql-probes/515-send/README.md#diagnostic-relation-wal-621).
 
 ## Unread candidate bounds (#355)
 
@@ -125,6 +123,12 @@ Use `load/hot-plans/seed.sql` and `EXPLAIN (ANALYZE, BUFFERS)` on the before/aft
 
 2026-11-23 JST. Stop rule only (no gate). Step 1 read p95 (current → final, ms) was 5.701 → 2.104 at cut 75, 9.155 → 2.439 at 150, 18.453 → 2.818 at 575 and 58.435 → 5.130 at 2150. Sends STOP. Median tps ratios were 0.898 send-only and 0.806 with the #820 UPDATE-first migration (limit 0.90). Median WAL/send ratios were 1.190 and 1.125 (limit 1.20). [Harness steps](../load/sql-probes/519-unread-counts/README.md#10-step-1-final-design-finalts) · [§14 record](https://github.com/tkakkie/fukulow/issues/519#issuecomment-7196020998) · [Ubuntu continuation](https://github.com/tkakkie/fukulow/issues/519#issuecomment-7117805873)
 
+**H3 list counts (Ubuntu, diagnostic):** 2026-12-04, `8f7e3c91`, warm, one run. Plain median 7.99 → 2.670 ms. [Steps, conditions, raw data](../load/sql-probes/519-unread-counts/README.md#stored-h3-run-2026-12-04), SHA-256 `f5318cdb…`, until 2027-12-04 or while cited.
+
+## Lazy Topic read positions (#403, Mac)
+
+2026-11-28, `0d6ce046`, DB only, warm, 3 repeats. Lazy cut write time 28–36 % to over 99 % but slowed counts (10,000 Topics, reactivate: 534 → 12,085 ms). **Not adopted (2026-12-02):** eager and grant-time `initial_seq` stay. Write growth: #1330. [Record](../load/measurements-archive.md#lazy-topic-read-positions-403-2026-11-28-mac)
+
 ## Bounded fan-out candidates (#354)
 
 2026-11-16 JST. Against `1662d5d`, forced Generic `access_rows` at 1,000 candidates fell 296.334 → 2.561 ms and `member_access` at 1,024 fell 84.613 → 1.981 ms, with more shared hits. Evidence for [bounding fan-out](decisions/realtime.md#real-time-delivery).
@@ -133,11 +137,9 @@ Run `node load/hot-plans/fanout.ts <container> <database> <out>` on `load/hot-pl
 
 ## Rust/wasm sync core (#466, #487)
 
-2026-11-21. [Rust/wasm default](decisions/web.md#web-client) accepted despite throttled cold `/` Timeline p95 +16% (#466, `d2fc5ea`). #487 (`c02e1a78`): `step()` p95 426 → 346 µs, 100 msg/s p95 1.94 → 1.70 ms, 18.19 → 18.35 MiB. Bulk INCONCLUSIVE, slope HOLD (#489). #954 preload (#962) MISSED, early list (#978) MET ([records](../load/measurements-archive.md#wasm-preload-954-2026-11-25)). #488 Map MISSED (`ff681721`); fix `3482ee02` met gates (`step()` p50 +1.0%, bulk −6 to −17%) ([record](../load/measurements-archive.md#wasm-merge-map-488-2026-11-27-mac)). #727 receive path S1/S2 NOT MET ([record](../load/measurements-archive.md#js--wasm-receive-path-727-2026-11-28-mac)).
+2026-11-21. [Rust/wasm default](decisions/web.md#web-client) accepted despite throttled cold `/` Timeline p95 +16% (#466, `d2fc5ea`). #487 (`c02e1a78`): `step()` p95 426 → 346 µs, 100 msg/s p95 1.94 → 1.70 ms, 18.19 → 18.35 MiB. #489 (2026-12-03, vs TS core `117e75a1`, cross-harness): steady **MISSED** 15.74 vs 11.47 MiB (+37.2%, limit +10%), rest MET/PASS; PR 1273 −0.30 MiB ([record](../load/measurements-archive.md#wasm-memory-re-measurement-489-2026-12-03-mac)). #954 preload (#962) MISSED, early list (#978) MET ([records](../load/measurements-archive.md#wasm-preload-954-2026-11-25)). #488 Map MISSED (`ff681721`); fix `3482ee02` met gates (`step()` p50 +1.0%, bulk −6 to −17%) ([record](../load/measurements-archive.md#wasm-merge-map-488-2026-11-27-mac)). #727 receive path S1/S2 NOT MET ([record](../load/measurements-archive.md#js--wasm-receive-path-727-2026-11-28-mac)).
 
 Mac, Node 26.13.1. [Commands and record](../load/measurements-archive.md#rustwasm-sync-core-typed-deltas-487-2026-11-21-jst-mac)
-
-#491 Wasm vs. `55cba1a8` measured 573,681 → 573,507 B raw, 165,034 → 164,717 B gzip-6 (cap 196,608 B), and 125,194 → 124,788 B Brotli-11. Clean `--release` build median (3 each) 50.71 → 46.11 s on a shared M5 Mac. [#1128 commands](../load/measurements-archive.md#release-wasm-size-1128)
 
 ## Pool before and after PR #511 (#196 B)
 
@@ -165,11 +167,13 @@ Run `node load/signin-owner-burst.ts --recorded` ×3 and its `-aggregate.ts`. [R
 
 ## First display `/startup` (#955)
 
-2026-11-30 Mac: **INCONCLUSIVE**: T1, T3 MET, T2 15/16 (`/` throttled warm FCP +8 [4, 12] ms > 11.8). Risk [accepted](decisions/api.md#api-contract); failures: #1173. [Record](../load/measurements-archive.md#955-first-display-ab-2026-11-30-mac)
+2026-11-30 Mac: **INCONCLUSIVE**: T1, T3 MET, T2 15/16 (`/` throttled warm FCP +8 [4, 12] ms > 11.8). Risk [accepted](decisions/api.md#api-contract). [Record](../load/measurements-archive.md#955-first-display-ab-2026-11-30-mac)
+
+#1173 slow/failing `/startup` (2026-12-04 Mac): C1, C2, C4, C5 MET; **C3 NOT MET 16/20** (D3, D4, T1; D1, D2 unthrottled); defect #1367. T1 p50 10.1–11.4 s vs B 0.13–1.67 s. [Record](../load/measurements-archive.md#slow-or-failing-startup-1173-2026-12-04-mac)
 
 #1184 Organization switch **MET**: p50 −181/−707 ms at 80/250 ms RTT. Old path +12–17 ms accepted (#1043).
 
-Before any formal first-paint run, require `node web/scripts/first-paint-eligibility.ts <results.json>...` to pass on all rehearsal results.
+Before formal first-paint runs, gate rehearsals with `node web/scripts/first-paint-eligibility.ts <results.json>...` or, for #1367 rev 5, `node web/scripts/first-paint-startup-gate.ts --reh <rehearsal-dir>`.
 
 ## Readiness connection setup (#1066)
 
@@ -177,16 +181,19 @@ Before any formal first-paint run, require `node web/scripts/first-paint-eligibi
 
 Run `load/conn-setup/queue.ts`, then `load/launch.ts`. [Record](../load/measurements-archive.md#readiness-connection-setup-1066-2026-11-26-ubuntu)
 
+## Receipt reclaim (#883)
+
+2026-12-03 Mac `bdf77824`: **PASS** (R1, R2 PASS; N0 control FAIL). 272 s: run threshold, no guarantee. [Record](../load/measurements-archive.md#receipt-reclaim-883-2026-12-03-mac)
+
+## Subscription burst (#530)
+
+2026-12-08 JST, Ubuntu, `7e87e7d9`, one run, no pass/fail. 512 sockets subscribed at once, 32 Channels: 512/512 in 863 ms (p50/p99 815/849 ms), no rejections. General pool peak 14 in use, upper bound. Admission policy evidence: [#478](../load/measurements-archive.md#watermark-subscription-admission-investigation-478-2026-11-17-jst).
+
+`LOAD_DIRECT_NETWORK=1 make load-subscriptions`. [Record](../load/measurements-archive.md#subscription-burst-530-2026-12-08-jst-ubuntu)
+
 ## Archived only
 
 - [`make load` and `load/record.ts` methods](../load/measurements-archive.md#load-harness-methods-20-57) · [Load decisions](decisions/load.md#load-testing-and-measurement)
-- Mixed paging supersedes [Topic-only paging](../load/measurements-archive.md#topic-projection-paging-feasibility-137-2026-11-11).
-- #519 A3 supersedes [Unread Topic-count index bound under RLS (#356)](../load/measurements-archive.md#unread-topic-count-seq-index-bound-under-rls-356-2026-11-17-jst). Guard `unread_list_counts_never_read_messages_in_any_plan_mode`.
 - [DM Q4 offered work and overhead](../load/measurements-archive.md#dm-q4-concurrent-offered-work-evidence-151-2026-11-15) (procedure, `load/dms-formal-run.ts`).
-- Channel log [functional smoke](../load/measurements-archive.md#160-log-comparison-smoke-validation-2026-11-15) and [full run](../load/measurements-archive.md#160-log-comparison-full-run-invalid-2026-11-16-jst) (INVALID).
 - [Proxy comparison](../load/measurements-archive.md#proxy-comparison-harness-469-part-3--results-pending) (pending).
-- Post-#511 comparison supersedes [pool PR #388](../load/measurements-archive.md#196-b-beforeafter-results-2026-11-17-jst-mac).
-- HTTP and SQL evidence supersede [Reply count SQL-only probe](../load/measurements-archive.md#authoritative-reply-count-sql-plans-409-2026-11-17).
-- [Reply count HTTP runs 1–3 and pilots](../load/measurements-archive.md#reply-count-http-p95-verification-409-2026-11-18-jst) (NOT EVALUATED, superseded or pilot only).
-- [Watermark investigation](../load/measurements-archive.md#watermark-subscription-admission-investigation-478-2026-11-17-jst) supports [admission policy](decisions/realtime.md#admission-and-timeouts).
 - [Precompressed web assets](../load/measurements-archive.md#precompressed-web-asset-transfer-486-2026-11-17-jst) cut Wasm 131,573 → 103,813 B with [Brotli sidecars](decisions/auth.md#auth-accounts-and-tenancy).

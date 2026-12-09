@@ -6,13 +6,14 @@ export type ActivityRead<T> = { startedAt: number; result: Result<T> }
 export type ActivityNotice = Exclude<ServerEvent, { type: 'message' | 'subscribed' | 'channel_access_lost' | 'error' }>
 export type Invalidation = 'notice' | 'access' | 'reconcile' | 'periodic'
 export type ReadReason = 'initial' | Invalidation
+export const supersededRead = Symbol('superseded read')
 export type FencedInvalidation = Exclude<Invalidation, 'notice'>
 export type ActivityTarget = { held?(): void; invalidate(reason?: Invalidation, delay?: number, discovery?: boolean): void; ready?(): boolean; disconnected?(): void; suspend?(): void; close(): void; notice?(event: ActivityNotice): void }
 
 /** Shared bounds for every held REST target; late completions never regain authority. */
 export function createActivityTarget<T>(options: {
   canLoad?(): boolean
-  load(signal: AbortSignal, reasons: readonly ReadReason[]): Promise<Result<T>>
+  load(signal: AbortSignal, reasons: readonly ReadReason[]): Promise<Result<T> | typeof supersededRead>
   retryQueuedTerminal?: boolean
   covers?(value: T): boolean
   /** A snapshot can carry authoritative data even when a derived baseline needs a follow-up. */
@@ -98,7 +99,7 @@ export function createActivityTarget<T>(options: {
           const request = new AbortController()
           controller = request
           let cancelled = false
-          let pending: Promise<Result<T>>
+          let pending: Promise<Result<T> | typeof supersededRead>
           try { pending = options.load(request.signal, start.reasons).catch((): Result<T> => ({ ok: false, kind: 'network' })) }
           catch { pending = Promise.resolve({ ok: false, kind: 'network' }) }
           const networkFailure: Result<T> = { ok: false, kind: 'network' }
@@ -109,8 +110,8 @@ export function createActivityTarget<T>(options: {
           })
           completion = undefined
           if (controller === request) controller = undefined
-          for (const effect of step({ type: InputCode.ReadCompleted, cancelled })) {
-            if (effect.type === EffectCode.Finish) return finish({ start, startedAt, result }, effect.servingNotice)
+          for (const effect of step({ type: InputCode.ReadCompleted, cancelled: cancelled || result === supersededRead })) {
+            if (effect.type === EffectCode.Finish && result !== supersededRead) return finish({ start, startedAt, result }, effect.servingNotice)
             apply(effect)
           }
         } else apply(start)

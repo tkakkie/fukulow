@@ -1,0 +1,620 @@
+diff --git a/server/src/channels/dms/send_access.rs b/server/src/channels/dms/send_access.rs
+index bc2ee42f..2d2de45b 100644
+--- a/server/src/channels/dms/send_access.rs
++++ b/server/src/channels/dms/send_access.rs
+@@ -25,6 +25,7 @@ async fn pair(
+     org: Uuid,
+     channel: Uuid,
+ ) -> Result<Option<(Uuid, Uuid)>, sqlx::Error> {
++    let _phase = crate::observability::send_breakdown::phase("dm_check");
+     sqlx::query_as("SELECT lower_member_id,higher_member_id FROM channels WHERE organization_id=$1 AND id=$2 AND kind='dm'")
+         .bind(org).bind(channel).fetch_optional(connection).await
+ }
+diff --git a/server/src/channels/write_access.rs b/server/src/channels/write_access.rs
+index a5296798..971d6a69 100644
+--- a/server/src/channels/write_access.rs
++++ b/server/src/channels/write_access.rs
+@@ -1,5 +1,7 @@
+ use uuid::Uuid;
+ 
++use crate::observability::send_breakdown;
++
+ use super::dms;
+ use crate::auth::{self, Action, Actor, ApiError, Resource, Role, authorize};
+ 
+@@ -242,6 +244,7 @@ pub(crate) async fn authorize_send_targets(
+     channel: Uuid,
+     targets: &[Uuid],
+ ) -> Result<SendTargetAccess, sqlx::Error> {
++    let phase = send_breakdown::phase("channel_lock");
+     let channel_state: Option<(bool, bool)> = sqlx::query_as(
+         "SELECT visibility='public', archived_at IS NOT NULL FROM channels WHERE organization_id=$1 AND id=$2 AND kind='channel' FOR SHARE",
+     )
+@@ -249,11 +252,14 @@ pub(crate) async fn authorize_send_targets(
+     .bind(channel)
+     .fetch_optional(&mut *connection)
+     .await?;
++    drop(phase);
+     let mut ids = targets.to_vec();
+     ids.push(sender.0);
+     ids.sort_unstable();
+     ids.dedup();
++    let phase = send_breakdown::phase("member_lock");
+     let members = auth::member_queries::lock_send_members(connection, organization, &ids).await?;
++    drop(phase);
+     if !members
+         .iter()
+         .any(|&(id, revision, _)| (id, revision) == sender)
+@@ -271,9 +277,11 @@ pub(crate) async fn authorize_send_targets(
+             accepted_targets: Vec::new(),
+         });
+     };
++    let phase = send_breakdown::phase("grant_lock");
+     let grants: Vec<(Uuid, i64)> = sqlx::query_as(
+         "SELECT member_id,membership_revision FROM channel_members WHERE organization_id=$1 AND channel_id=$2 AND member_id=ANY($3) ORDER BY member_id FOR SHARE",
+     ).bind(organization).bind(channel).bind(&ids).fetch_all(connection).await?;
++    drop(phase);
+     let mut accepted_targets = Vec::new();
+     let mut sender_visible = false;
+     for (id, revision, role) in members {
+diff --git a/server/src/messages/admission.rs b/server/src/messages/admission.rs
+index 09fcdfb8..afb78ee9 100644
+--- a/server/src/messages/admission.rs
++++ b/server/src/messages/admission.rs
+@@ -1,6 +1,6 @@
+ use super::MessageError;
+ use crate::observability::{
+-    Admission as Rejection, admission,
++    Admission as Rejection, admission, send_breakdown,
+     watermark_timing::{Caller, Outcome, Scope, Timer},
+ };
+ use crate::{database::InternalError, lock_ignoring_poison};
+@@ -123,6 +123,8 @@ struct Permit {
+     slots: Option<Arc<Slots>>,
+     channel: Option<OwnedSemaphorePermit>,
+     global: Option<OwnedSemaphorePermit>,
++    channel_timing: Option<send_breakdown::Phase>,
++    global_timing: Option<send_breakdown::Phase>,
+ }
+ 
+ pub(super) struct SendPermit(Permit);
+@@ -135,11 +137,13 @@ impl SendPermit {
+     pub(super) async fn checkout(
+         self,
+     ) -> Result<(crate::database::Checkout, CheckedOutSendPermit), sqlx::Error> {
++        let phase = send_breakdown::phase("writer_checkout");
+         let connection = crate::database::acquire_from(
+             &self.0.admission.send_admitted,
+             crate::database::PoolKind::SendAdmitted,
+         )
+         .await?;
++        drop(phase);
+         Ok((connection, CheckedOutSendPermit { _permit: self.0 }))
+     }
+ }
+@@ -318,6 +322,8 @@ impl Admission {
+             slots: Some(slots),
+             channel: None,
+             global: None,
++            channel_timing: None,
++            global_timing: None,
+         }
+     }
+ }
+@@ -339,6 +345,7 @@ impl Permit {
+         } else {
+             Rejection::WatermarkChannel
+         };
++        let mut phase = send_breakdown::phase("channel_wait");
+         let acquired = acquire(
+             self.channel_slots(send)?,
+             deadline,
+@@ -353,7 +360,11 @@ impl Permit {
+             self.admission
+                 .record_watermark_event(self.key.0, self.key.1, "channel_rejection");
+         }
++        if let Some(phase) = &mut phase {
++            phase.stop();
++        }
+         self.channel = Some(acquired?);
++        self.channel_timing = send_breakdown::phase("channel_hold");
+         Ok(())
+     }
+ 
+@@ -373,6 +384,7 @@ impl Permit {
+         } else {
+             Rejection::WatermarkGlobal
+         };
++        let mut phase = send_breakdown::phase("global_wait");
+         let acquired = acquire(global, deadline, rejection, caller, Scope::Global).await;
+         #[cfg(test)]
+         if !send && acquired.is_err() {
+@@ -380,7 +392,11 @@ impl Permit {
+             self.admission
+                 .record_watermark_event(self.key.0, self.key.1, "global_rejection");
+         }
++        if let Some(phase) = &mut phase {
++            phase.stop();
++        }
+         self.global = Some(acquired?);
++        self.global_timing = send_breakdown::phase("global_hold");
+         Ok(())
+     }
+ }
+@@ -412,7 +428,13 @@ async fn acquire(
+ 
+ impl Drop for Permit {
+     fn drop(&mut self) {
++        if let Some(phase) = &mut self.global_timing {
++            phase.stop();
++        }
+         drop(self.global.take());
++        if let Some(phase) = &mut self.channel_timing {
++            phase.stop();
++        }
+         drop(self.channel.take());
+         let mut channels = lock_ignoring_poison(&self.admission.channels);
+         // Release the registry reference while locked, including concurrent last exits.
+diff --git a/server/src/messages/commit.rs b/server/src/messages/commit.rs
+index 5a950fa9..d27891a8 100644
+--- a/server/src/messages/commit.rs
++++ b/server/src/messages/commit.rs
+@@ -1,5 +1,8 @@
+ use super::admission::{CheckedOutSendPermit, SendPermit, WatermarkPermit};
+-use crate::database::{Checkout, InternalError};
++use crate::{
++    database::{Checkout, InternalError},
++    observability::send_breakdown,
++};
+ use sqlx::{Executor, PgConnection};
+ use uuid::Uuid;
+ 
+@@ -69,15 +72,20 @@ impl Transaction {
+             connection: Some(connection),
+             _permit: permit,
+         };
++        let phase = send_breakdown::phase("begin");
+         tx.connection_mut()?.execute(sql).await?;
++        drop(phase);
+         if let Some(organization) = organization {
++            let _phase = send_breakdown::phase("organization_context");
+             crate::database::set_organization(tx.connection_mut()?, organization).await?;
+         }
+         Ok(tx)
+     }
+ 
+     pub(crate) async fn commit(mut self) -> Result<(), InternalError> {
++        let phase = send_breakdown::phase("commit");
+         self.connection_mut()?.execute("COMMIT").await?;
++        drop(phase);
+         drop(self.connection.take());
+         Ok(())
+     }
+diff --git a/server/src/messages/mentions.rs b/server/src/messages/mentions.rs
+index 7c21a1df..92cb870e 100644
+--- a/server/src/messages/mentions.rs
++++ b/server/src/messages/mentions.rs
+@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
+ use uuid::Uuid;
+ 
+ use super::{Mention, Message};
+-use crate::channels;
++use crate::{channels, observability::send_breakdown};
+ 
+ pub(super) fn extract(body: &str) -> Vec<Uuid> {
+     let mut ids = BTreeSet::new();
+@@ -58,11 +58,15 @@ pub(super) async fn store(
+     message: &mut Message,
+     targets: &[Uuid],
+ ) -> Result<(), sqlx::Error> {
++    let phase = send_breakdown::phase("mention_insert");
+     sqlx::query("INSERT INTO message_mentions (organization_id,channel_id,message_id,member_id) SELECT $1,$2,$3,unnest($4::uuid[])")
+         .bind(organization).bind(message.channel_id).bind(message.id).bind(targets)
+         .execute(&mut *tx).await?;
++    drop(phase);
++    let phase = send_breakdown::phase("mention_lookup");
+     let identities =
+         crate::auth::member_queries::display_identities(tx, organization, targets).await?;
++    drop(phase);
+     message.mentions = Some(
+         identities
+             .into_iter()
+diff --git a/server/src/messages/search/d3r.rs b/server/src/messages/search/d3r.rs
+index 8b98ee7b..f1363b81 100644
+--- a/server/src/messages/search/d3r.rs
++++ b/server/src/messages/search/d3r.rs
+@@ -150,6 +150,7 @@ impl D3rEngine {
+         if terms.len() == 0 {
+             return Ok(());
+         }
++        let _phase = crate::observability::send_breakdown::phase("search_insert");
+         sqlx::query(
+             "INSERT INTO message_search_terms (organization_id, channel_id, term, created_at, message_id)
+              SELECT $1, $2, term, $3::text::timestamptz, $4
+diff --git a/server/src/messages/send.rs b/server/src/messages/send.rs
+index 5e52bcf3..7eb0c09f 100644
+--- a/server/src/messages/send.rs
++++ b/server/src/messages/send.rs
+@@ -13,6 +13,7 @@ use crate::{
+     AppState,
+     auth::{ApiJson, ErrorBody, SendAuth},
+     channels,
++    observability::send_breakdown,
+ };
+ 
+ mod admitted;
+@@ -155,6 +156,7 @@ pub async fn send_message(
+     };
+     #[cfg(test)]
+     let execution = crate::database::test_inherit_acquisitions(execution);
++    let execution = send_breakdown::scope(send_breakdown::capture(), execution);
+     let message = tokio::spawn(execution).await??;
+     Ok(created(message))
+ }
+diff --git a/server/src/messages/send/admitted.rs b/server/src/messages/send/admitted.rs
+index 5e847c50..6877c5ca 100644
+--- a/server/src/messages/send/admitted.rs
++++ b/server/src/messages/send/admitted.rs
+@@ -11,6 +11,7 @@ use crate::{
+         history, log, mentions, message_from_row, replies, require_visible, row::MESSAGE_COLUMNS,
+         search, topics,
+     },
++    observability::send_breakdown,
+ };
+ 
+ pub(in crate::messages) async fn existing<'e, E: sqlx::PgExecutor<'e>>(
+@@ -47,12 +48,13 @@ pub(in crate::messages) async fn persist(
+ ) -> Result<Message, MessageError> {
+     let delivery = &state.message_delivery;
+     let lane = waiter.enter_channel().await?;
+-    let (permit, prepared) = delivery
++    let phase = send_breakdown::phase("preparation");
++    let prepared = delivery
+         .send_preparation
+         .prepare(lane, input, &delivery.work)
+-        .await?
+-        .admit()
+         .await?;
++    drop(phase);
++    let (permit, prepared) = prepared.admit().await?;
+     tokio::time::timeout(
+         admission::WORK_TIMEOUT,
+         persist_admitted(state, organization_id, sender, channel_id, prepared, permit),
+@@ -78,7 +80,10 @@ async fn persist_admitted(
+         terms,
+         targets,
+     } = prepared;
++    let phase = send_breakdown::phase("visibility");
+     require_visible(tx.connection_mut()?, organization_id, sender, channel_id).await?;
++    drop(phase);
++    let phase = send_breakdown::phase("history_generation");
+     let history_generation = history::validate(
+         tx.connection_mut()?,
+         organization_id,
+@@ -87,17 +92,20 @@ async fn persist_admitted(
+         None,
+     )
+     .await?;
++    drop(phase);
+     let member = sender;
+     let sender = sender.0;
+-    if existing(
++    let phase = send_breakdown::phase("existing_key");
++    let exists = existing(
+         tx.connection_mut()?,
+         organization_id,
+         sender,
+         input.client_message_id,
+     )
+     .await?
+-    .is_some()
+-    {
++    .is_some();
++    drop(phase);
++    if exists {
+         drop(terms);
+         tx.rollback().await?;
+         // Reauthorize and resolve names together in the canonical read snapshot.
+@@ -178,7 +186,9 @@ async fn persist_admitted(
+         #[cfg(test)]
+         crate::messages::tests::history::pause(input.client_message_id, "reply_parent").await;
+         // A committed parent may have moved or been deleted while this Reply waited.
++        let phase = send_breakdown::phase("commit_barrier");
+         commit::lock(tx.connection_mut()?, organization_id, channel_id, false).await?;
++        drop(phase);
+         replies::parent_location(
+             tx.connection_mut()?,
+             organization_id,
+@@ -205,7 +215,9 @@ async fn persist_admitted(
+             None => Err(MessageError::MessageDeleted),
+         };
+     }
++    let phase = send_breakdown::phase("sequence");
+     let seq = log::allocate(tx.connection_mut()?, organization_id, channel_id).await?;
++    drop(phase);
+     let topic_id = if let Some(parent) = parent {
+         parent.topic_id
+     } else {
+@@ -228,6 +240,7 @@ async fn persist_admitted(
+             MESSAGE_COLUMNS.as_str(),
+         )
+     });
++    let phase = send_breakdown::phase("message_insert");
+     let message = sqlx::query(INSERT_SQL.as_str())
+         .bind(organization_id)
+         .bind(Uuid::new_v4())
+@@ -243,6 +256,7 @@ async fn persist_admitted(
+         .try_map(|row| message_from_row(&row))
+         .fetch_optional(tx.connection_mut()?)
+         .await?;
++    drop(phase);
+     if let Some(mut message) = message {
+         search::SearchEngine::index_send(&mut tx, organization_id, &message, &terms).await?;
+         drop(terms);
+@@ -264,6 +278,7 @@ async fn persist_admitted(
+                 message.created_seq,
+             )
+             .await?;
++        send_breakdown::committed();
+         delivery.channel_access.activity.message(
+             state.pool.clone(),
+             organization_id,
+diff --git a/server/src/messages/send/preparation.rs b/server/src/messages/send/preparation.rs
+index 5f4780e6..4ab39718 100644
+--- a/server/src/messages/send/preparation.rs
++++ b/server/src/messages/send/preparation.rs
+@@ -17,7 +17,10 @@ use super::super::{
+     mentions,
+     search::extractor::{Terms, normalize},
+ };
+-use crate::{observability, shutdown::Work};
++use crate::{
++    observability::{self, send_breakdown},
++    shutdown::Work,
++};
+ 
+ #[cfg(test)]
+ mod tests;
+@@ -91,7 +94,9 @@ impl Preparation {
+             #[cfg(test)]
+             tests::before_extract(input.client_message_id);
+             let terms = extract(&input.body, stopped)?;
++            let phase = send_breakdown::phase("mention_extraction");
+             let targets = mentions::extract(&input.body);
++            drop(phase);
+             #[cfg(test)]
+             {
+                 super::super::tests::search::terms_extracted(input.client_message_id);
+@@ -193,10 +198,11 @@ impl Preparation {
+                 _work: work.enter(),
+             },
+         );
++        let timing = send_breakdown::capture();
+         let job = tokio::task::spawn_blocking(move || {
+             let (worker, retained) = scheduled;
+             let _worker = worker;
+-            let payload = prepare(&check)?;
++            let payload = send_breakdown::blocking(timing, || prepare(&check))?;
+             (!check.load(Relaxed)).then_some(Prepared { payload, retained })
+         });
+         let _cancel = CancelJob {
+@@ -211,7 +217,11 @@ impl Preparation {
+ 
+ fn extract(body: &str, cancelled: &AtomicBool) -> Option<Terms> {
+     let stopped = || cancelled.load(Relaxed);
+-    Terms::new(normalize(body, stopped)?, stopped)
++    let phase = send_breakdown::phase("normalisation");
++    let normalized = normalize(body, stopped)?;
++    drop(phase);
++    let _phase = send_breakdown::phase("search_extraction");
++    Terms::new(normalized, stopped)
+ }
+ 
+ struct CancelJob {
+diff --git a/server/src/observability.rs b/server/src/observability.rs
+index b4519464..534e4da2 100644
+--- a/server/src/observability.rs
++++ b/server/src/observability.rs
+@@ -22,6 +22,7 @@ pub(crate) mod channel_list_admission;
+ pub(crate) mod notice_permits;
+ pub mod revocation_trace;
+ mod revocation_trace_writer;
++pub(crate) mod send_breakdown;
+ pub(crate) mod watermark_timing;
+ pub use watermark_timing::snapshot as watermark_timing_snapshot;
+ 
+@@ -137,7 +138,8 @@ pub(crate) async fn request(request: Request, next: Next) -> Response {
+         method = method(request.method()),
+         route = request.extensions().get::<MatchedPath>().map_or("<unmatched>", MatchedPath::as_str),
+         status = tracing::field::Empty, duration_ms = tracing::field::Empty);
+-    async move {
++    let diagnostic_id = send_breakdown::request_id(&request);
++    let work = async move {
+         let started = Instant::now();
+         let response = next.run(request).await;
+         let span = tracing::Span::current();
+@@ -146,8 +148,8 @@ pub(crate) async fn request(request: Request, next: Next) -> Response {
+         tracing::info!(target: TARGET, event = "http_completed");
+         response
+     }
+-    .instrument(span)
+-    .await
++    .instrument(span);
++    send_breakdown::request(diagnostic_id, work).await
+ }
+ 
+ fn method(method: &axum::http::Method) -> &'static str {
+diff --git a/server/src/observability/send_breakdown.rs b/server/src/observability/send_breakdown.rs
+new file mode 100644
+index 00000000..b24f2037
+--- /dev/null
++++ b/server/src/observability/send_breakdown.rs
+@@ -0,0 +1,168 @@
++//! D-100 timing in the diagnostic image only.
++use axum::{
++    extract::{MatchedPath, Request},
++    http::Method,
++    response::Response,
++};
++use serde::Serialize;
++use std::{
++    future::Future,
++    sync::{Arc, LazyLock, Mutex},
++    time::{Instant, SystemTime, UNIX_EPOCH},
++};
++
++static ORIGIN: LazyLock<(Instant, u64)> = LazyLock::new(|| {
++    let start = Instant::now();
++    let unix_ms = SystemTime::now()
++        .duration_since(UNIX_EPOCH)
++        .map_or(0, |duration| duration.as_millis() as u64);
++    (start, unix_ms)
++});
++
++pub(crate) fn now() -> u64 {
++    ORIGIN.0.elapsed().as_nanos() as u64
++}
++
++tokio::task_local! {
++    static TRACE: Arc<Trace>;
++}
++
++#[derive(Serialize)]
++struct Record {
++    id: String,
++    origin_ms: u64,
++    status: u16,
++    request: [u64; 2],
++    fresh: bool,
++    phases: Vec<(&'static str, u64, u64)>,
++}
++
++pub(crate) struct Trace(Mutex<Record>);
++
++impl Drop for Trace {
++    fn drop(&mut self) {
++        let record = self.0.get_mut().unwrap_or_else(|error| error.into_inner());
++        let sampled = record
++            .id
++            .rsplit_once('-')
++            .and_then(|(_, iteration)| iteration.parse::<u64>().ok())
++            .is_some_and(|iteration| iteration % 32 == 0);
++        if (record.status == 201
++            || sampled
++            || record.phases.iter().any(|phase| phase.0 == "channel_hold"))
++            && let Ok(record) = serde_json::to_string(record)
++        {
++            tracing::info!(target: "fukulow", parent: None, event = "send_breakdown_1321", record);
++        }
++    }
++}
++
++pub(crate) fn request_id(request: &Request) -> Option<String> {
++    if request.method() != Method::POST
++        || request
++            .extensions()
++            .get::<MatchedPath>()
++            .map(MatchedPath::as_str)
++            != Some("/api/v1/orgs/{org}/channels/{id}/messages")
++    {
++        return None;
++    }
++    let id = request
++        .headers()
++        .get("x-move-diagnostic-id")?
++        .to_str()
++        .ok()?;
++    let iteration = id
++        .strip_prefix("D-100-r1-baseline-send-")
++        .or_else(|| id.strip_prefix("D-100-r1-move-send-"))?;
++    (!iteration.is_empty()
++        && iteration.len() <= 16
++        && iteration.bytes().all(|byte| byte.is_ascii_digit()))
++    .then(|| id.to_owned())
++}
++
++struct RequestEnd(Arc<Trace>, u16);
++
++impl Drop for RequestEnd {
++    fn drop(&mut self) {
++        let end = now();
++        let mut record = crate::lock_ignoring_poison(&self.0.0);
++        record.request[1] = end;
++        record.status = self.1;
++    }
++}
++
++pub(crate) async fn request(id: Option<String>, next: impl Future<Output = Response>) -> Response {
++    let Some(id) = id else {
++        return next.await;
++    };
++    let start = now();
++    let trace = Arc::new(Trace(Mutex::new(Record {
++        id,
++        origin_ms: ORIGIN.1,
++        status: 0,
++        request: [start, start],
++        fresh: false,
++        phases: Vec::new(),
++    })));
++    let mut end = RequestEnd(trace.clone(), 0);
++    let response = TRACE.scope(trace, next).await;
++    end.1 = response.status().as_u16();
++    response
++}
++
++pub(crate) fn capture() -> Option<Arc<Trace>> {
++    TRACE.try_with(Arc::clone).ok()
++}
++
++pub(crate) async fn scope<T>(trace: Option<Arc<Trace>>, work: impl Future<Output = T>) -> T {
++    match trace {
++        Some(trace) => TRACE.scope(trace, work).await,
++        None => work.await,
++    }
++}
++
++pub(crate) fn blocking<T>(trace: Option<Arc<Trace>>, work: impl FnOnce() -> T) -> T {
++    match trace {
++        Some(trace) => TRACE.sync_scope(trace, work),
++        None => work(),
++    }
++}
++
++pub(crate) struct Phase {
++    trace: Arc<Trace>,
++    name: &'static str,
++    start: u64,
++    end: Option<u64>,
++}
++
++impl Phase {
++    // Snapshot before the semaphore release. Store the sample after releasing it.
++    pub(crate) fn stop(&mut self) {
++        self.end = Some(now());
++    }
++}
++
++impl Drop for Phase {
++    fn drop(&mut self) {
++        let end = self.end.unwrap_or_else(now);
++        crate::lock_ignoring_poison(&self.trace.0)
++            .phases
++            .push((self.name, self.start, end));
++    }
++}
++
++pub(crate) fn phase(name: &'static str) -> Option<Phase> {
++    TRACE
++        .try_with(|trace| Phase {
++            start: now(),
++            trace: trace.clone(),
++            name,
++            end: None,
++        })
++        .ok()
++}
++
++pub(crate) fn committed() {
++    let _ = TRACE.try_with(|trace| crate::lock_ignoring_poison(&trace.0).fresh = true);
++}

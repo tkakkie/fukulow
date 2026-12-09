@@ -18,9 +18,9 @@ async fn watermark_stage_outcomes() {
     ] {
         let timing = TimingFixture::new();
         let ((), rejections) = test_admission_counts(timing.scope(async {
-            let admission = Admission::new(20);
+            let admission = Admission::for_test(4, 8);
             let warm = admission
-                .acquire(key.0, key.1, Some(Caller::Projection))
+                .acquire_permit(key.0, key.1, Some(Caller::Projection))
                 .await
                 .unwrap();
             let channel = warm.slots.as_ref().unwrap().watermark.clone();

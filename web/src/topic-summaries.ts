@@ -24,7 +24,7 @@ type SummaryWindow = {
   readonly messages: ReadonlyMap<number, Pick<Message, 'topic_id'>>
   readonly baselines: ReadonlyMap<string, Readonly<TopicBaseline>>
   readonly topics: ReadonlyMap<string, { notFound: boolean }>
-  readonly evidence: { readonly floor: number; readonly sequences: ReadonlyMap<string, readonly { readonly end: number }[]> }
+  readonly evidence: { readonly floor: number; readonly sequences: ReadonlyMap<string, readonly { readonly end: number }[]>; readonly mutations: ReadonlyMap<string, number> }
   readonly evidenceRefresh: Set<string>
   readonly summaryThrough: Map<string, number>
   readonly topicLatestCreate: ReadonlyMap<string, number>
@@ -80,9 +80,10 @@ export function createTopicSummaries<W extends SummaryWindow>(options: SummaryOp
     }
     w.summaryRetries.clear()
   }
+  const summaryFloor = (w: W, topicId: string) => Math.max(w.evidence.floor, w.evidence.mutations.get(topicId) ?? 0)
   const needsSummary = (w: W, topicId: string) => {
     const baseline = w.baselines.get(topicId)
-    if (!baseline || baseline.asOfSeq < w.evidence.floor) return true
+    if (!baseline || baseline.asOfSeq < summaryFloor(w, topicId)) return true
     const known = w.evidence.sequences.get(topicId)?.at(-1)?.end ?? 0
     return known > baseline.summary.latest_message.created_seq && w.messages.get(known)?.topic_id !== topicId &&
       known > (w.summaryThrough.get(topicId) ?? 0)
@@ -110,9 +111,16 @@ export function createTopicSummaries<W extends SummaryWindow>(options: SummaryOp
         through = w.evidence.sequences.get(topic)?.at(-1)?.end ?? 0
         startedCreate = w.topicLatestCreate.get(topic) ?? 0
         const epoch = getChannel(channel)?.versionEpoch
-        const pending = options.api.getTopicSummary(channel, topic, signal)
+        let pending: Promise<Result<TopicSummaryResponse>> | undefined = options.api.getTopicSummary(channel, topic, signal)
         try {
-          const { result } = await readSummary(channel, w, topic, () => pending, false, signal)
+          const { result } = await readSummary(channel, w, topic, () => {
+            if (pending) {
+              const first = pending
+              pending = undefined
+              return first
+            }
+            return options.api.getTopicSummary(channel, topic, signal)
+          }, false, signal)
           if (getChannel(channel)?.versionEpoch !== epoch) return { ok: false, kind: 'network' }
           // A concurrent mutation can make a server-selected summary transiently stale; never turn it into a terminal 4xx.
           return !result.ok && result.kind === 'http' && result.status === 409 && result.error === 'snapshot_expired'
@@ -133,7 +141,7 @@ export function createTopicSummaries<W extends SummaryWindow>(options: SummaryOp
         const baseline = w.baselines.get(topic)
         if (needsSummary(w, topic) && (baseline || w.topics.has(topic))) {
           const attempt = w.summaryRetries.get(topic)?.attempt ?? 0
-          if (!baseline || baseline.asOfSeq >= w.evidence.floor) w.summaryRetries.set(topic, { attempt, terminal: 'non_retryable' })
+          if ((baseline?.asOfSeq ?? response.as_of_seq) >= summaryFloor(w, topic)) w.summaryRetries.set(topic, { attempt, terminal: 'non_retryable' })
           else if (attempt >= MAX_SUMMARY_RETRIES) w.summaryRetries.set(topic, { attempt, terminal: 'retryable' })
           else {
             const timer = setTimeout(() => {
@@ -272,7 +280,8 @@ export function createTopicSummaries<W extends SummaryWindow>(options: SummaryOp
       const baseline = w.baselines.get(topicId)
       if (result.ok && !baseline && !w.topics.has(topicId)) return
       // An evicted baseline cannot be restored by repeatedly fetching the same old Topic.
-      if ((result.ok && (!baseline || baseline.asOfSeq >= w.evidence.floor)) || (!result.ok && !isRetryableSummaryFailure(result))) {
+      if ((result.ok && (baseline?.asOfSeq ?? result.data.as_of_seq) >= summaryFloor(w, topicId)) ||
+        (!result.ok && !isRetryableSummaryFailure(result))) {
         w.summaryRetries.set(topicId, { attempt, terminal: 'non_retryable' })
         return
       }
@@ -313,7 +322,9 @@ export function createTopicSummaries<W extends SummaryWindow>(options: SummaryOp
   function hasActivitySummary(channel: string, topic: string) {
     return activityTargets.has(`topic:${channel}:${topic}`)
   }
-  async function readTopicSummary(channel: string, topic: string, requirement: TopicCountRequirement, allowCached = false): Promise<ActivityRead<TopicSummaryResponse> | undefined> {
+  function readTopicSummary(channel: string, topic: string, requirement: TopicCountRequirement): Promise<ActivityRead<TopicSummaryResponse> | undefined>
+  function readTopicSummary(channel: string, topic: string, requirement: TopicCountRequirement, allowCached: boolean): Promise<ActivityRead<Omit<TopicSummaryResponse, 'observed_seq'>> | undefined>
+  async function readTopicSummary(channel: string, topic: string, requirement: TopicCountRequirement, allowCached = false): Promise<ActivityRead<Omit<TopicSummaryResponse, 'observed_seq'>> | undefined> {
     const w = getWindow(channel)
     if (!current(channel, w)) return
     const target = holdSummary(w, topic)

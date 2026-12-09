@@ -4,6 +4,7 @@ pub(crate) mod generic_plan;
 mod owner;
 mod pool;
 mod ready;
+mod scoped_checkout;
 mod stats;
 mod transaction;
 
@@ -14,12 +15,13 @@ pub(crate) use context::set_organization;
 pub use context::{account, account_read_only, organization, organization_read_only};
 pub(crate) use context::{organization_statement, organization_statement_sql};
 pub use error::InternalError;
-pub use pool::PoolConfig;
-pub use stats::report_pool_periodically;
-pub(crate) use stats::{Checkout, acquire};
+pub use pool::{AppPools, PoolConfig};
+pub use stats::report_app_pools_periodically;
+pub(crate) use stats::{Checkout, PoolKind, acquire, acquire_from};
 #[cfg(test)]
 pub(crate) use stats::{
-    test_acquisitions, test_checkout_peak, test_inherit_acquisitions, test_pool_row,
+    report_pool_periodically, test_acquisitions, test_acquisitions_by_pool, test_checkout_peak,
+    test_inherit_acquisitions, test_pool_row,
 };
 
 pub(crate) use owner::LOCK_TIMEOUT_SQL;
@@ -30,6 +32,7 @@ pub use owner::{
     validate_server_version,
 };
 pub(crate) use ready::ready;
+pub use scoped_checkout::ScopedCheckout;
 pub(crate) use transaction::detached_query;
 pub use transaction::read_only;
 use transaction::{Access, Discard, transaction};

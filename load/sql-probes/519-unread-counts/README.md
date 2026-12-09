@@ -111,3 +111,65 @@ node load/sql-probes/519-unread-counts/final.ts --diagnostic --sends-only --attr
 Attribution requires diagnostic sends-only. Formal v3 supplies the Ubuntu placement and host gates for the same six blocks. Control changes the arm order and caps a block. Rehearsal 2 is reserved for floor qualification. The stability report rejects attribution runs.
 
 The probe checks for 40 GiB free on PostgreSQL's WAL filesystem and retains at least 8 GiB of recent WAL. It writes `block*/attribution.json` plus `attribution-summary.json` and `attribution-summary.md`. Unavailable WAL marks attribution incomplete and preserves the block's statement and function data.
+
+## Channel-list counts plans (`counts-explain.ts`)
+
+DIAGNOSTIC / NOT EVIDENCE. On the idle D-100 r1 baseline, the capture runs serial EXPLAIN/plain pairs, logs the sixth prepared execution with `auto_explain`, and runs pgbench at 1, 4, 8 and 16 clients. It uses `fukulow_app` with FORCE RLS.
+
+From the checkout root, use mise, Docker with Compose and an idle Ubuntu host with the [#796 placement setup](../../harness-core/README.md#796-frequency-validity-v3). Set `RUNS_DIR` to an existing writable directory outside the checkout. The runner claims `HOST-BUSY` there and requires no running containers.
+
+```sh
+docker build --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" -t fukulow-519-counts-explain:local .
+mise exec node@26.13.1 -- node load/sql-probes/519-unread-counts/counts-explain.ts --runs-dir "$RUNS_DIR" --image fukulow-519-counts-explain:local
+```
+
+On Mac, append `--smoke` for a short check. Each run writes `summary.md`, `plan-NN.json`, `plan-summary.json`, `auto-explain.log`, `pgbench-*.log`, `pgbench.json`, `host.json` and `placement.json` in its own directory under `RUNS_DIR`.
+
+### Stored H3 run (2026-12-04)
+
+DIAGNOSTIC / NOT EVIDENCE. The [§14 record](../../../docs/workflow.md#14-focused-sql-measurements) of PR 1392's merge bar, run once with the commands above on the checkout and image of `8f7e3c91`.
+
+- **Result:** plain median 7.99 → 2.670 ms (bar ≤ 5.593). pgbench p95 at 1/4/8/16 clients: 2.641/4.500/8.671/17.176 ms. `LIST_COUNTS_SQL` merged unchanged as `9f8953ed`.
+- **Raw data:** [`runs/2026-12-04-h3/raw.tar.xz`](runs/2026-12-04-h3/raw.tar.xz), 734,488 bytes, synthetic fixture only. SHA-256 `f5318cdb8203fcc27f4febac29f6dd61cdd9ba6e217e3e6b841e908572667fa7`; `SHA256SUMS` inside covers each file. One edit before bundling: the host's output path in `host.json` became `$RUNS_DIR`.
+- **Retention:** until 2027-12-04, and longer while a current result or decision cites it.
+- **Code and image:** commit and image IDs in `source.json`. PostgreSQL `18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42`, every setting in `postgres.json`.
+- **Role:** `fukulow_app`, checked by the runner (it stops unless RLS is forced and active); FORCE RLS on the counts tables, REPEATABLE READ READ ONLY, transaction-local Organization context.
+- **Plans:** `plan_cache_mode=auto`. `pg_prepared_statements` on the serial connection ended at 5 custom and 36 generic plans (`plan-summary.json`).
+- **Cache and repetitions:** warm, one warm-up, then 20 alternating EXPLAIN/plain pairs; pgbench 30 s at each client count. No cold case and no repeat run.
+- **Not stored:** the 7.99 ms "before" run (`e90835f8`, PR 1370).
+
+## Direction 3 set-wise Topic counts
+
+**DIAGNOSTIC / NOT EVIDENCE.** From the repository root on the Mac with the pinned
+Node version and local Docker, run:
+
+```sh
+node load/sql-probes/519-unread-counts/setwise-run.ts /absolute/new/dir/outside/checkout
+```
+
+Pass `--smoke` for three serial pairs and two seconds per pgbench level.
+Use a fresh output directory. The driver migrates and removes an isolated PostgreSQL
+container. It compares the frozen `9146fcab` SQL with the working-tree statement
+on the same settled D-100 r1 counts fixture. The SQL seed reproduces PR #1370's
+200 public Channels, 4,000 Members, four chains (1, 10, 100 and 1,000 Replies),
+100 background Topics on the size-100 Channel, every hundredth Reply tombstoned,
+and the hot reader's 108 unread Topics, 1,208 unread Messages and 1,100 unread
+Mentions. Authentication Sessions and replay data are outside the counts probe.
+
+Each arm uses PR #1370's prepared serial sequence (one warm-up and 20 alternating
+plain/EXPLAIN pairs) and sixth-execution auto_explain capture. pgbench uses
+prepared counts with transaction-local Organization context over TCP loopback,
+with 1, 4, 8 and 16 clients for 30 seconds each and alternating arm order.
+Both use the app role, FORCE RLS, REPEATABLE READ READ ONLY, JIT off and auto
+planning. pgbench binds each occurrence of a variable separately. Mac clients and
+PostgreSQL share the unpinned VM. The output includes SQL, settings, plans,
+plan attribution, prepared-plan counters and raw timing samples.
+
+The CI plan guard also runs the D-1000 shape, with the 100 background Topics
+on the size-1,000 Channel. It adds 20 already-read Topics per other Channel
+in the hot Organization and 20 Topics per Channel in two more Organizations
+(200 Channels each). This yields 24,056 append-counter rows in three
+Organizations. The reader has 108 unread Topics out of 4,028 (2.68%).
+The Ubuntu pre-merge run requires separate maintainer approval. Use PR #1370's
+`counts-explain.ts` with its original D-100 r1 fixture, reviewed PR-head app image
+and host placement.

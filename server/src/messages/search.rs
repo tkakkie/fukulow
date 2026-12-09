@@ -9,6 +9,7 @@ use std::{collections::HashMap, sync::Arc};
 mod admission;
 mod cursor;
 pub(super) mod d3r;
+pub(super) mod delete_terms;
 pub(super) mod extractor;
 pub(super) mod writer_database;
 pub(super) use admission::BURST;
@@ -75,9 +76,45 @@ impl SearchEngine {
         D3rEngine::index_send(tx, organization, message, terms).await
     }
 
+    pub(super) async fn index_edit(
+        tx: &mut PgConnection,
+        organization: Uuid,
+        message: &Message,
+        old_terms: &extractor::Terms,
+        new_terms: &extractor::Terms,
+    ) -> Result<(), crate::database::InternalError> {
+        D3rEngine::index_edit(
+            tx,
+            organization,
+            (message.channel_id, &message.created_at, message.id),
+            old_terms,
+            new_terms,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Own the transaction so a failed Edit cannot leave a partial diff available to commit.
+    #[cfg(test)]
+    pub(super) async fn index_fixture_edit(
+        tx: commit::Transaction,
+        organization: Uuid,
+        message: Uuid,
+        new_body: &str,
+    ) -> Result<(commit::Transaction, EditTermCounts), crate::database::InternalError> {
+        D3rEngine::index_fixture_edit(tx, organization, message, new_body).await
+    }
+
     pub(super) fn index_move(tx: &mut commit::Transaction, event: &MessageMoveEvent) {
         D3rEngine::index_move(tx, event);
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct EditTermCounts {
+    pub(super) deleted: i64,
+    pub(super) inserted: i64,
+    pub(super) unchanged: i64,
 }
 
 struct EngineQuery<'a> {
@@ -225,7 +262,7 @@ async fn visible_scopes(
         .await?
         .ok_or_else(ApiError::organization_unavailable)?;
     if filter.is_some() && scopes.is_empty() {
-        return Err(ApiError(StatusCode::NOT_FOUND, "channel not found", None).into());
+        return Err(ApiError::channel_not_found().into());
     }
     Ok(scopes)
 }
@@ -251,7 +288,8 @@ pub(super) async fn fetch_hits(
          FROM unnest($2::uuid[], $3::text[]) WITH ORDINALITY AS candidate(id, created_at, ordinal)
          CROSS JOIN LATERAL (
              SELECT m.id, m.channel_id, m.seq, m.version, m.deleted, m.client_message_id, m.sender,
-                 m.body, m.topic_id, m.reply_to_id AS reply_to, m.reply_root_id
+                 m.body, m.topic_id, m.reply_to_id AS reply_to, m.reply_root_id,
+                 to_char(m.edited_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS edited_at
              FROM messages m
              WHERE m.organization_id=$1 AND m.id=candidate.id
                  AND m.created_at=candidate.created_at::timestamptz AND NOT m.deleted

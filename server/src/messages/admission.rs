@@ -31,6 +31,7 @@ pub(super) async fn within_work_deadline<T>(
 }
 
 pub(super) struct Admission {
+    send_admitted: sqlx::PgPool,
     send: Arc<Semaphore>,
     watermark: Arc<Semaphore>,
     channels: Mutex<HashMap<ChannelKey, Arc<Slots>>>,
@@ -53,11 +54,8 @@ pub(super) struct SendWaiter {
 }
 
 impl SendWaiter {
-    pub(super) async fn acquire(self) -> Result<Permit, MessageError> {
-        self.admission
-            .acquire(self.key.0, self.key.1, None)
-            .await
-            .map_err(|_| MessageError::AdmissionRejected)
+    pub(super) async fn acquire(self) -> Result<SendPermit, MessageError> {
+        self.enter_channel().await?.admit().await
     }
 
     pub(super) async fn enter_channel(self) -> Result<SendLane, MessageError> {
@@ -87,7 +85,7 @@ impl SendLane {
         self.deadline
     }
 
-    pub(super) async fn admit(mut self) -> Result<Permit, MessageError> {
+    pub(super) async fn admit(mut self) -> Result<SendPermit, MessageError> {
         self.permit
             .acquire_global(None, self.deadline)
             .await
@@ -97,7 +95,7 @@ impl SendLane {
             return Err(MessageError::AdmissionRejected);
         }
         // The queue reservation ends here, while both execution slots stay held.
-        Ok(self.permit)
+        Ok(SendPermit(self.permit))
     }
 }
 
@@ -119,7 +117,7 @@ struct Slots {
     send: Arc<Semaphore>,
 }
 
-pub(super) struct Permit {
+struct Permit {
     admission: Arc<Admission>,
     key: ChannelKey,
     slots: Option<Arc<Slots>>,
@@ -127,7 +125,34 @@ pub(super) struct Permit {
     global: Option<OwnedSemaphorePermit>,
 }
 
+pub(super) struct SendPermit(Permit);
+
+pub(super) struct CheckedOutSendPermit {
+    _permit: Permit,
+}
+
+impl SendPermit {
+    pub(super) async fn checkout(
+        self,
+    ) -> Result<(crate::database::Checkout, CheckedOutSendPermit), sqlx::Error> {
+        let connection = crate::database::acquire_from(
+            &self.0.admission.send_admitted,
+            crate::database::PoolKind::SendAdmitted,
+        )
+        .await?;
+        Ok((connection, CheckedOutSendPermit { _permit: self.0 }))
+    }
+}
+
+pub(super) struct WatermarkPermit {
+    _permit: Permit,
+}
+
 impl Admission {
+    pub(super) async fn close_admitted_pool(&self) {
+        self.send_admitted.close().await;
+    }
+
     #[cfg(test)]
     pub(super) fn record_watermark_event(
         &self,
@@ -162,15 +187,12 @@ impl Admission {
         self.queued.lock().unwrap().total
     }
 
-    pub(super) fn new(connections: u32) -> Arc<Self> {
-        let budget = (connections - connections.div_ceil(5)).min(16) as usize;
-        // Separate FIFO budgets reserve half for watermarks while keeping >=20%
-        // of the pool outside both workloads. Serving both workloads with that
-        // headroom requires >=3 connections: then each budget is at least 1.
-        // Pools of 1/2 have 0 watermark slots (and 0/1 send slots); production uses 20.
+    pub(super) fn new(send_admitted: sqlx::PgPool, watermark: usize) -> Arc<Self> {
+        let send = send_admitted.options().get_max_connections() as usize;
         Arc::new(Self {
-            send: Arc::new(Semaphore::new(budget.div_ceil(2))),
-            watermark: Arc::new(Semaphore::new(budget / 2)),
+            send_admitted,
+            send: Arc::new(Semaphore::new(send)),
+            watermark: Arc::new(Semaphore::new(watermark)),
             channels: Default::default(),
             queued: Default::default(),
             #[cfg(test)]
@@ -178,6 +200,17 @@ impl Admission {
             #[cfg(test)]
             watermark_events: Default::default(),
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(send: u32, watermark: usize) -> Arc<Self> {
+        Self::new(
+            sqlx::postgres::PgPoolOptions::new()
+                .max_connections(send)
+                .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
+                .unwrap(),
+            watermark,
+        )
     }
 
     // Reserve before spawning or registering a work-admission Channel entry.
@@ -207,7 +240,30 @@ impl Admission {
         })
     }
 
+    pub(super) async fn acquire_watermark(
+        self: &Arc<Self>,
+        organization: Uuid,
+        channel: Uuid,
+        caller: Caller,
+    ) -> Result<WatermarkPermit, InternalError> {
+        Ok(WatermarkPermit {
+            _permit: self
+                .acquire_permit(organization, channel, Some(caller))
+                .await?,
+        })
+    }
+
+    #[cfg(test)]
     pub(super) async fn acquire(
+        self: &Arc<Self>,
+        organization: Uuid,
+        channel: Uuid,
+        caller: Option<Caller>,
+    ) -> Result<impl Drop, InternalError> {
+        self.acquire_permit(organization, channel, caller).await
+    }
+
+    async fn acquire_permit(
         self: &Arc<Self>,
         organization: Uuid,
         channel: Uuid,
@@ -293,6 +349,7 @@ impl Permit {
         .await;
         #[cfg(test)]
         if !send && acquired.is_err() {
+            probe::refused("channel_rejection");
             self.admission
                 .record_watermark_event(self.key.0, self.key.1, "channel_rejection");
         }
@@ -319,6 +376,7 @@ impl Permit {
         let acquired = acquire(global, deadline, rejection, caller, Scope::Global).await;
         #[cfg(test)]
         if !send && acquired.is_err() {
+            probe::refused("global_rejection");
             self.admission
                 .record_watermark_event(self.key.0, self.key.1, "global_rejection");
         }
@@ -369,390 +427,9 @@ impl Drop for Permit {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod tests;
 
-    fn assert_queue_empty(admission: &Admission) {
-        let queued = admission.queued.lock().unwrap();
-        assert_eq!(queued.total, 0);
-        assert!(queued.channels.is_empty());
-        assert!(admission.channels.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn held_watermark_timeouts_preserve_caps_and_permit_handoffs() {
-        let admission = Admission::new(20);
-        admission.hold_watermark_timeouts();
-        let organization = Uuid::new_v4();
-        let channel = Uuid::new_v4();
-        let mut held = Vec::new();
-        for _ in 0..4 {
-            held.push(
-                admission
-                    .acquire(organization, channel, Some(Caller::Projection))
-                    .await
-                    .unwrap(),
-            );
-        }
-        let waiting = admission.acquire(organization, channel, Some(Caller::Projection));
-        tokio::pin!(waiting);
-        // Advance virtual time past the real deadline while all Channel slots
-        // stay held. Releasing a slot, rather than runner speed, admits the next.
-        assert!(
-            tokio::time::timeout(ADMISSION_WAIT * 2, &mut waiting)
-                .await
-                .is_err()
-        );
-        assert_eq!(admission.watermark.available_permits(), 4);
-        drop(held.pop());
-        held.push(waiting.await.unwrap());
-        for _ in 0..4 {
-            held.push(
-                admission
-                    .acquire(organization, Uuid::new_v4(), Some(Caller::Projection))
-                    .await
-                    .unwrap(),
-            );
-        }
-        let waiting = admission.acquire(organization, Uuid::new_v4(), Some(Caller::Projection));
-        tokio::pin!(waiting);
-        assert!(
-            tokio::time::timeout(ADMISSION_WAIT * 2, &mut waiting)
-                .await
-                .is_err()
-        );
-        assert_eq!(admission.watermark.available_permits(), 0);
-        drop(held.pop());
-        drop(waiting.await.unwrap());
-        drop(held);
-        assert_queue_empty(&admission);
-        assert_eq!(admission.available_permits(), 16);
-    }
-
-    #[test]
-    fn send_queue_caps_are_exact_and_rejections_never_register_channels() {
-        let admission = Admission::new(20);
-        let organization = Uuid::new_v4();
-        let channel = Uuid::new_v4();
-        let mut queued = Vec::new();
-        for _ in 0..CHANNEL_QUEUE_CAP - 1 {
-            queued.push(admission.reserve_send(organization, channel).unwrap());
-        }
-        queued.push(admission.reserve_send(organization, channel).unwrap());
-        assert!(matches!(
-            admission.reserve_send(organization, channel),
-            Err(super::super::MessageError::AdmissionRejected)
-        ));
-        // Same Channel id in another Organization and another Channel are independent.
-        drop(admission.reserve_send(Uuid::new_v4(), channel).unwrap());
-        drop(
-            admission
-                .reserve_send(organization, Uuid::new_v4())
-                .unwrap(),
-        );
-        // One Organization can consume every global slot across its Channels.
-        for _ in CHANNEL_QUEUE_CAP..GLOBAL_QUEUE_CAP - 1 {
-            queued.push(
-                admission
-                    .reserve_send(organization, Uuid::new_v4())
-                    .unwrap(),
-            );
-        }
-        queued.push(
-            admission
-                .reserve_send(organization, Uuid::new_v4())
-                .unwrap(),
-        );
-        let keys = admission.queued.lock().unwrap().channels.len();
-        assert!(
-            admission
-                .reserve_send(Uuid::new_v4(), Uuid::new_v4())
-                .is_err()
-        );
-        assert_eq!(admission.queued.lock().unwrap().channels.len(), keys);
-        assert!(admission.channels.lock().unwrap().is_empty());
-        drop(queued.pop());
-        drop(
-            admission
-                .reserve_send(Uuid::new_v4(), Uuid::new_v4())
-                .unwrap(),
-        );
-        drop(queued);
-        assert_queue_empty(&admission);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn send_queue_slots_release_on_admission_completion_and_wait_expiry() {
-        let admission = Admission::new(20);
-        let organization = Uuid::new_v4();
-        let channel = Uuid::new_v4();
-        let held = admission
-            .reserve_send(organization, channel)
-            .unwrap()
-            .acquire()
-            .await
-            .unwrap();
-        assert_eq!(admission.queued.lock().unwrap().total, 0);
-        let started = tokio::time::Instant::now();
-        assert!(matches!(
-            admission
-                .reserve_send(organization, channel)
-                .unwrap()
-                .acquire()
-                .await,
-            Err(super::super::MessageError::AdmissionRejected)
-        ));
-        assert_eq!(started.elapsed(), SEND_ADMISSION_WAIT);
-        assert_eq!(admission.queued.lock().unwrap().total, 0);
-        drop(held);
-        assert_queue_empty(&admission);
-    }
-
-    #[tokio::test]
-    async fn send_queue_slots_release_on_cancellation_and_panic() {
-        let admission = Admission::new(20);
-        let organization = Uuid::new_v4();
-        let channel = Uuid::new_v4();
-        let held = admission
-            .reserve_send(organization, channel)
-            .unwrap()
-            .acquire()
-            .await
-            .unwrap();
-        let waiter = admission.reserve_send(organization, channel).unwrap();
-        let task = tokio::spawn(async move { waiter.acquire().await });
-        tokio::task::yield_now().await;
-        task.abort();
-        assert!(matches!(task.await, Err(error) if error.is_cancelled()));
-        assert_eq!(admission.queued.lock().unwrap().total, 0);
-        let waiter = admission.reserve_send(organization, channel).unwrap();
-        let task = tokio::spawn(async move {
-            let _waiter = waiter;
-            panic!("queue reservation panic regression");
-        });
-        assert!(task.await.unwrap_err().is_panic());
-        assert_eq!(admission.queued.lock().unwrap().total, 0);
-        drop(held);
-        // An admitted task panic must also release work permits and registry entries.
-        let permit = admission
-            .reserve_send(organization, channel)
-            .unwrap()
-            .acquire()
-            .await
-            .unwrap();
-        assert!(
-            tokio::spawn(async move {
-                let _permit = permit;
-                panic!("admitted panic regression");
-            })
-            .await
-            .unwrap_err()
-            .is_panic()
-        );
-        assert_eq!(admission.available_permits(), 16);
-        assert_queue_empty(&admission);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn send_admission_has_a_separate_longer_budget_without_holding_global_capacity() {
-        let admission = Admission::new(20);
-        let organization = Uuid::new_v4();
-        let channel = Uuid::new_v4();
-        let held = admission
-            .acquire(organization, channel, None)
-            .await
-            .unwrap();
-        let waiting = admission.acquire(organization, channel, None);
-        tokio::pin!(waiting);
-        assert!(
-            tokio::time::timeout(Duration::from_secs(2), &mut waiting)
-                .await
-                .is_err()
-        );
-        assert_eq!(admission.available_permits(), 15);
-        drop(held);
-        drop(waiting.await.unwrap());
-
-        let held = admission
-            .acquire(organization, channel, None)
-            .await
-            .unwrap();
-        let started = tokio::time::Instant::now();
-        assert!(
-            admission
-                .acquire(organization, channel, None)
-                .await
-                .is_err()
-        );
-        assert_eq!(started.elapsed(), SEND_ADMISSION_WAIT);
-        drop(held);
-        assert_eq!(admission.available_permits(), 16);
-        assert!(admission.channels.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn channel_caps_isolate_organizations_and_release_cancelled_and_rejected_waiters() {
-        let admission = Admission::new(20);
-        let organization = Uuid::new_v4();
-        let channel = Uuid::new_v4();
-        let send = admission
-            .acquire(organization, channel, None)
-            .await
-            .unwrap();
-        let mut watermarks = Vec::new();
-        for _ in 0..4 {
-            watermarks.push(
-                admission
-                    .acquire(organization, channel, Some(Caller::Projection))
-                    .await
-                    .unwrap(),
-            );
-        }
-        for send in [true, false] {
-            assert!(
-                tokio::time::timeout(
-                    Duration::from_millis(1),
-                    admission.acquire(organization, channel, (!send).then_some(Caller::Projection))
-                )
-                .await
-                .is_err()
-            );
-            let error = admission
-                .acquire(organization, channel, (!send).then_some(Caller::Projection))
-                .await
-                .err()
-                .unwrap();
-            assert!(matches!(error, InternalError::Saturated));
-        }
-        // Identical Channel UUID in another Organization has independent limits.
-        drop(
-            admission
-                .acquire(Uuid::new_v4(), channel, None)
-                .await
-                .unwrap(),
-        );
-        drop(
-            admission
-                .acquire(organization, Uuid::new_v4(), Some(Caller::Projection))
-                .await
-                .unwrap(),
-        );
-        assert_eq!(admission.available_permits(), 11);
-        assert_eq!(admission.channels.lock().unwrap().len(), 1);
-        drop((send, watermarks));
-        assert_eq!(admission.available_permits(), 16);
-        assert!(admission.channels.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn separate_budgets_preserve_pool_headroom_without_queueing_for_a_connection() {
-        for (connections, limit) in [
-            (1, 0),
-            (2, 1),
-            (3, 2),
-            (4, 3),
-            (5, 4),
-            (19, 15),
-            (20, 16),
-            (21, 16),
-            (100, 16),
-            (u32::MAX, 16),
-        ] {
-            let admission = Admission::new(connections);
-            assert!(connections - limit as u32 >= connections.div_ceil(5));
-            if connections >= 3 {
-                assert!(admission.watermark.available_permits() >= 1);
-            }
-            let organization = Uuid::new_v4();
-            let mut work = Vec::new();
-            for index in 0..limit {
-                work.push(
-                    admission
-                        .acquire(
-                            organization,
-                            Uuid::new_v4(),
-                            (index % 2 != 0).then_some(Caller::Projection),
-                        )
-                        .await
-                        .unwrap(),
-                );
-            }
-            for send in [true, false] {
-                assert!(
-                    admission
-                        .acquire(
-                            organization,
-                            Uuid::new_v4(),
-                            (!send).then_some(Caller::Projection)
-                        )
-                        .await
-                        .is_err()
-                );
-            }
-            assert_eq!(admission.channels.lock().unwrap().len(), limit);
-            drop(work);
-            assert_eq!(admission.available_permits(), limit);
-            assert!(admission.channels.lock().unwrap().is_empty());
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn send_saturation_cannot_take_reserved_watermark_capacity() {
-        let admission = Admission::new(20);
-        let organization = Uuid::new_v4();
-        let mut sends = Vec::new();
-        for _ in 0..8 {
-            sends.push(
-                admission
-                    .acquire(organization, Uuid::new_v4(), None)
-                    .await
-                    .unwrap(),
-            );
-        }
-        assert!(
-            admission
-                .acquire(organization, Uuid::new_v4(), None)
-                .await
-                .is_err()
-        );
-        let mut watermarks = Vec::new();
-        for _ in 0..8 {
-            watermarks.push(
-                admission
-                    .acquire(Uuid::new_v4(), Uuid::new_v4(), Some(Caller::Projection))
-                    .await
-                    .unwrap(),
-            );
-        }
-        assert_eq!(admission.available_permits(), 0);
-        drop((sends, watermarks));
-        assert_eq!(admission.available_permits(), 16);
-        assert!(admission.channels.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn concurrent_last_exits_remove_idle_channel_entries() {
-        let admission = Admission::new(20);
-        let organization = Uuid::new_v4();
-        let channel = Uuid::new_v4();
-        let mut tasks = tokio::task::JoinSet::new();
-        for _ in 0..128 {
-            let admission = admission.clone();
-            tasks.spawn(async move {
-                let _permit = admission
-                    .acquire(organization, channel, Some(Caller::Projection))
-                    .await
-                    .unwrap();
-                tokio::task::yield_now().await;
-            });
-        }
-        while let Some(result) = tasks.join_next().await {
-            result.unwrap();
-        }
-        assert_eq!(admission.available_permits(), 16);
-        assert!(admission.channels.lock().unwrap().is_empty());
-    }
-}
-
+#[cfg(test)]
+pub(crate) mod probe;
 #[cfg(test)]
 mod timing;

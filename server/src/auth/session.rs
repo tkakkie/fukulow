@@ -1,4 +1,4 @@
-use super::Auth;
+use super::{ApiError, Auth};
 use crate::database::InternalError;
 use crate::{AppState, lock_ignoring_poison};
 use sqlx::PgPool;
@@ -13,6 +13,8 @@ use uuid::Uuid;
 
 use hooks::{ActivityHook, SubscriptionHook};
 pub use hooks::{SubscriptionRecheck, SubscriptionScope};
+
+pub(super) const SESSION_SECONDS: u32 = 30 * 24 * 60 * 60;
 
 const RECHECK_INTERVAL: Duration = Duration::from_secs(30);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -291,10 +293,7 @@ async fn deadline(
     ).await.map_err(|_| InternalError::Deadline)??;
     Ok(match row {
         Some((seconds, active)) if seconds.is_finite() && seconds > 0.0 => (
-            Some(
-                checked_at
-                    + Duration::from_secs_f64(seconds.min(f64::from(super::SESSION_SECONDS))),
-            ),
+            Some(checked_at + Duration::from_secs_f64(seconds.min(f64::from(SESSION_SECONDS)))),
             active,
         ),
         _ => (None, false),
@@ -302,6 +301,25 @@ async fn deadline(
 }
 
 impl Auth {
+    pub(crate) async fn require_current_session(
+        &self,
+        tx: &mut sqlx::PgConnection,
+    ) -> Result<(), ApiError> {
+        let current: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM account_sessions \
+             WHERE token_hash=$1 AND account_id=$2 AND expires_at > now())",
+        )
+        .bind(&self.token_hash)
+        .bind(self.account_id)
+        .fetch_one(tx)
+        .await?;
+        if current {
+            Ok(())
+        } else {
+            Err(ApiError::unauthorized())
+        }
+    }
+
     /// Register revocation before checking SQL, so sign-out during upgrade cannot be missed.
     pub(crate) async fn watch_session(
         &self,

@@ -18,13 +18,13 @@ it('pages the root and siblings from root and descendant anchors without cursor 
     const loading = c.replies.loadMore('A')
     await flush()
     c.event(reply(2)); c.event(reply(3, 'id2')); c.event(recordOther(4)); c.event(reply(5, 'unloaded-parent'))
-    read.resolve(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(5, 'unloaded-parent'), reply(7)]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(5, 'unloaded-parent'), reply(7)], has_more: true })))
+    read.resolve(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(5, 'unloaded-parent'), reply(7)]).at(-1)?.created_seq ?? 0, observed_seq: ([reply(5, 'unloaded-parent'), reply(7)]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(5, 'unloaded-parent'), reply(7)], has_more: true })))
     await loading
     expect(c.listReplyChain).toHaveBeenLastCalledWith('A', anchor.id, {as_of_seq: 3, history_generation: '00000000-0000-4000-8000-000000000515', after_seq: 3 })
     expect(c.replies.get('A').messages.map(m => m.created_seq)).toEqual([1, 2, 3, 5, 7])
     expect(c.sync.get().channels.A).toMatchObject({ cursor: 5, advancing: [], wait: undefined })
     expect(c.sync.get().channels.A.messages.map(m => m.created_seq)).toEqual([1, 2, 3, 4, 5])
-    c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(9)]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(9)], has_more: false })))
+    c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(9)]).at(-1)?.created_seq ?? 0, observed_seq: ([reply(9)]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(9)], has_more: false })))
     await c.replies.loadMore('A')
     expect(c.listReplyChain).toHaveBeenLastCalledWith('A', anchor.id, {as_of_seq: 3, history_generation: '00000000-0000-4000-8000-000000000515', after_seq: 7 })
     await c.replies.loadMore('A'); expect(c.listReplyChain).toHaveBeenCalledTimes(3)
@@ -64,7 +64,7 @@ it('seeks a different same-chain anchor in one page without skipping requested h
   c.listReplyChain.mockImplementation(async (_channel?: unknown, _anchor?: unknown, query?: { after_seq?: number }) => {
     const after = query?.after_seq ?? 0
     queries.push(after)
-    return ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: (Array.from({ length: 50 }, (_, i) => after + i + 1 === 1 ? root() : reply(after + i + 1))).at(-1)?.created_seq ?? 0,  root_id: 'id1', has_more: after + 50 < 450,
+    return ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: (Array.from({ length: 50 }, (_, i) => after + i + 1 === 1 ? root() : reply(after + i + 1))).at(-1)?.created_seq ?? 0, observed_seq: (Array.from({ length: 50 }, (_, i) => after + i + 1 === 1 ? root() : reply(after + i + 1))).at(-1)?.created_seq ?? 0,  root_id: 'id1', has_more: after + 50 < 450,
       messages: Array.from({ length: 50 }, (_, i) => after + i + 1 === 1 ? root() : reply(after + i + 1)) }))
   })
   await c.replies.open('A', root())
@@ -86,8 +86,8 @@ it('live append during an initial page never skips unpaged siblings', async () =
   c.listReplyChain.mockReturnValueOnce(read.promise)
   const opening = c.replies.open('A', root()); await flush()
   c.event(reply(2)); c.event(recordOther(3)); c.event(reply(4, 'unloaded-parent'))
-  read.resolve(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([root(), reply(2)]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [root(), reply(2)], has_more: true }))); await opening
-  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(4, 'id2')]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(4, 'id2')], has_more: false })))
+  read.resolve(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([root(), reply(2)]).at(-1)?.created_seq ?? 0, observed_seq: ([root(), reply(2)]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [root(), reply(2)], has_more: true }))); await opening
+  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(4, 'id2')]).at(-1)?.created_seq ?? 0, observed_seq: ([reply(4, 'id2')]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(4, 'id2')], has_more: false })))
   await c.replies.loadMore('A')
   expect(c.listReplyChain).toHaveBeenLastCalledWith('A', 'id1', {as_of_seq: 2, history_generation: '00000000-0000-4000-8000-000000000515', after_seq: 2 })
   expect(c.replies.get('A').messages.map(m => m.created_seq)).toEqual([1, 2, 4])
@@ -96,13 +96,13 @@ it('live append during an initial page never skips unpaged siblings', async () =
 
 it('ACK page and echo overlap settle only matching own sends and keep canonical copies', async () => {
   const c = replyClient(); await c.boot()
-  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([root()]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [root()], has_more: true })))
+  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([root()]).at(-1)?.created_seq ?? 0, observed_seq: ([root()]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [root()], has_more: true })))
   await c.replies.open('A', root())
   const send = deferred<Result<Message>>()
   c.sendMessage.mockReturnValueOnce(send.promise)
   const sending = c.replies.send('A', 'local'); await flush()
   const canonical = { ...reply(2), sender: 'me', client_message_id: 'send1', body: 'canonical' }
-  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([canonical]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [canonical], has_more: true })))
+  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([canonical]).at(-1)?.created_seq ?? 0, observed_seq: ([canonical]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [canonical], has_more: true })))
   await c.replies.loadMore('A')
   expect(c.sync.get().channels.A.pending).toEqual([])
   expect(c.sync.get().channels.A.cursor).toBe(1)
@@ -117,13 +117,13 @@ it('same-Channel non-chain records cannot settle a pending Reply', async () => {
   const c = replyClient(); await c.boot(); await c.replies.open('A', root())
   c.sendMessage.mockResolvedValueOnce({ ok: false, kind: 'network' })
   await c.replies.send('A', 'hello')
-  const settle = vi.spyOn(c.source, 'settleHistory')
+  const settle = vi.spyOn(c.source, 'settleProjection')
   const unrelated = { ...recordOther(5), sender: 'me', client_message_id: 'send1' }
-  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(4), unrelated]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(4), unrelated], has_more: true })))
+  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(4), unrelated]).at(-1)?.created_seq ?? 0, observed_seq: ([reply(4), unrelated]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(4), unrelated], has_more: true })))
   await c.replies.loadMore('A')
   expect(c.sync.get().channels.A.pending).toMatchObject([{ clientMessageId: 'send1', state: 'unknown' }])
   expect(c.replies.get('A').pending).toHaveLength(1)
-  expect(settle).toHaveBeenLastCalledWith('A', [reply(4)])
+  expect(settle).toHaveBeenLastCalledWith('A', [reply(4)], 5)
   expect(c.replies.get('A').messages.map(m => m.created_seq)).toEqual([1, 3, 4])
   await c.sync.close()
 })
@@ -132,9 +132,9 @@ it('foreign and non-chain high-seq records cannot skip real chain Messages in co
   for (const unrelated of [{ ...reply(999), channel_id: 'B' }, recordOther(999),
     { ...reply(999), reply_root_id: 'another-root' }]) {
     const c = replyClient(); await c.boot(); await c.replies.open('A', root())
-    c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(4), unrelated]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(4), unrelated], has_more: true })))
+    c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(4), unrelated]).at(-1)?.created_seq ?? 0, observed_seq: ([reply(4), unrelated]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(4), unrelated], has_more: true })))
     await c.replies.loadMore('A')
-    c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(5)]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(5)], has_more: false })))
+    c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(5)]).at(-1)?.created_seq ?? 0, observed_seq: ([reply(5)]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(5)], has_more: false })))
     await c.replies.loadMore('A')
     expect(c.listReplyChain).toHaveBeenLastCalledWith('A', 'id1', {as_of_seq: 3, history_generation: '00000000-0000-4000-8000-000000000515', after_seq: 4 })
     expect(c.replies.get('A').messages.map(m => m.created_seq)).toEqual([1, 3, 4, 5])
@@ -146,7 +146,7 @@ it('foreign and non-chain high-seq records cannot skip real chain Messages in co
 it('chain pages without filtered forward progress stop continuation even with has_more', async () => {
   for (const messages of [[], [recordOther(999)], [{ ...reply(999), channel_id: 'B' }], [reply(3)]]) {
     const c = replyClient(); await c.boot(); await c.replies.open('A', root())
-    c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: (messages).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages, has_more: true })))
+    c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: (messages).at(-1)?.created_seq ?? 0, observed_seq: (messages).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages, has_more: true })))
     await c.replies.loadMore('A')
     expect(c.replies.get('A')).toMatchObject({ loading: false, hasMore: false, messages: [root(), reply(3)] })
     await c.replies.loadMore('A')
@@ -177,7 +177,7 @@ it('retry preserves client id body and reply target after timeout from another a
 it('a Topic Message opens through the same controller and sends without Topic intent', async () => {
   const c = topicClient(); await c.boot(); await c.topics.loadTopic('A', 'T')
   const anchor = c.topics.get('A').topic('T').messages[0]
-  const listReplyChain = vi.fn(async () => ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([anchor]).at(-1)?.created_seq ?? 0,  root_id: anchor.id, messages: [anchor], has_more: false })))
+  const listReplyChain = vi.fn(async () => ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([anchor]).at(-1)?.created_seq ?? 0, observed_seq: ([anchor]).at(-1)?.created_seq ?? 0,  root_id: anchor.id, messages: [anchor], has_more: false })))
   const composed = createReplySync({ selfId: 'me', repliesApi: { listReplyChain } }, c.sync)
   await composed.replies.open('A', anchor)
   expect(composed.replies.get('A').topicId).toBe('T')
@@ -252,7 +252,7 @@ it('new records skip rescanning retained Channel Messages and preserve unaffecte
 it('wrong root_id pages fail without merging settling sends or changing continuation', async () => {
   const c = replyClient(); await c.boot(); await c.replies.open('A', root())
   const settle = vi.spyOn(c.source, 'settleHistory')
-  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(9)]).at(-1)?.created_seq ?? 0,  root_id: 'another-root', messages: [reply(9)], has_more: false })))
+  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(9)]).at(-1)?.created_seq ?? 0, observed_seq: ([reply(9)]).at(-1)?.created_seq ?? 0,  root_id: 'another-root', messages: [reply(9)], has_more: false })))
   await c.replies.loadMore('A')
   expect(c.replies.get('A')).toMatchObject({ error: true, loading: false, hasMore: true, messages: [root(), reply(3)] })
   expect(settle).not.toHaveBeenCalled()
@@ -295,13 +295,13 @@ it('Reply controller replacement clears chains before sync teardown and cancels 
   expect(c.sync.get().running).toBe(true)
   expect(c.replies.get('A')).toMatchObject({ rootId: null, anchor: null, messages: [], loading: false })
   await opening
-  read.resolve(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(9)]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(9)], has_more: false }))); await flush()
+  read.resolve(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(9)]).at(-1)?.created_seq ?? 0, observed_seq: ([reply(9)]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(9)], has_more: false }))); await flush()
   expect(c.replies.get('A').messages).toEqual([])
   await c.sync.close()
 })
 
 it('explicit retry of the same chain fences a timed-out page while the new read is pending', async () => {
-  await assertExpiredReadIsFenced(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(99)]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(99)], has_more: false })))
+  await assertExpiredReadIsFenced(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(99)]).at(-1)?.created_seq ?? 0, observed_seq: ([reply(99)]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(99)], has_more: false })))
 })
 
 it('explicit retry of the same chain fences a timed-out 404 while the new read is pending', async () => {
@@ -321,7 +321,7 @@ async function assertExpiredReadIsFenced(response: Result<ReplyChainPage>) {
   expect(c.replies.get('A')).toMatchObject({ loading: true, error: false, hasMore: true, messages: [root()] })
   expect(settle).not.toHaveBeenCalled()
   expect(c.sync.get().channels.A.state).toBe('ready')
-  fresh.resolve(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([root(), reply(2)]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [root(), reply(2)], has_more: false }))); await retrying
+  fresh.resolve(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([root(), reply(2)]).at(-1)?.created_seq ?? 0, observed_seq: ([root(), reply(2)]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [root(), reply(2)], has_more: false }))); await retrying
   expect(c.replies.get('A')).toMatchObject({ loading: false, error: false, messages: [root(), reply(2)] })
   await c.sync.close()
 }
@@ -340,14 +340,14 @@ it('organization_unavailable is C10 and never C9 even when the C10 handler is de
 })
 
 it('superseded reads cannot apply pages or late C9 denials to another chain', async () => {
-  for (const response of [ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(9)]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(9)], has_more: false })),
+  for (const response of [ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(9)]).at(-1)?.created_seq ?? 0, observed_seq: ([reply(9)]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(9)], has_more: false })),
     { ok: false, kind: 'http', status: 403 } as const]) {
     const c = replyClient(); await c.boot()
     const old = deferred<Result<ReplyChainPage>>()
     c.listReplyChain.mockReturnValueOnce(old.promise)
     const first = c.replies.open('A', root()); await flush()
     const anchor = recordOther(10)
-    c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([anchor]).at(-1)?.created_seq ?? 0,  root_id: anchor.id, messages: [anchor], has_more: false })))
+    c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([anchor]).at(-1)?.created_seq ?? 0, observed_seq: ([anchor]).at(-1)?.created_seq ?? 0,  root_id: anchor.id, messages: [anchor], has_more: false })))
     await c.replies.open('A', anchor)
     old.resolve(response); await first
     expect(c.replies.get('A').anchor?.id).toBe(anchor.id)
@@ -358,7 +358,7 @@ it('superseded reads cannot apply pages or late C9 denials to another chain', as
 })
 
 it('session replacement fences pages settlement C9 C10 and late 401 before sync resets', async () => {
-  for (const response of [ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(2)]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(2)], has_more: false })),
+  for (const response of [ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(2)]).at(-1)?.created_seq ?? 0, observed_seq: ([reply(2)]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(2)], has_more: false })),
     { ok: false, kind: 'http', status: 403 } as const,
     { ok: false, kind: 'http', status: 404, error: 'organization_unavailable' } as const,
     { ok: false, kind: 'http', status: 401 } as const]) {
@@ -399,7 +399,7 @@ it('clamp clears the chain and fences old pages while pending Reply intent survi
   c.handlers[0].onClose(1006); await vi.advanceTimersByTimeAsync(1000)
   c.handlers.at(-1)!.onReady()
   c.handlers.at(-1)!.onEvent({ history_generation: '00000000-0000-4000-8000-000000000515', type: 'subscribed', channel_id: 'A', caught_up_seq: 0 }); await flush()
-  read.resolve(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(9)]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(9)], has_more: false }))); await loading
+  read.resolve(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(9)]).at(-1)?.created_seq ?? 0, observed_seq: ([reply(9)]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(9)], has_more: false }))); await loading
   expect(c.replies.get('A').messages).toEqual([])
   expect(c.sync.get().channels.A.pending[0]).toMatchObject({ state: 'unknown', reply_to: 'id1' })
   expect(c.sendMessage).toHaveBeenCalledTimes(1)
@@ -408,12 +408,14 @@ it('clamp clears the chain and fences old pages while pending Reply intent survi
 
 it('Reply pages do not settle another sender or Channel and definite refusals never retry', async () => {
   const c = replyClient(); await c.boot()
-  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([root()]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [root()], has_more: true })))
+  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([root()]).at(-1)?.created_seq ?? 0, observed_seq: ([root()]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [root()], has_more: true })))
   await c.replies.open('A', root())
   c.sendMessage.mockResolvedValueOnce({ ok: false, kind: 'network' })
   await c.replies.send('A', 'hello')
   const canonical = { ...reply(2), sender: 'me', client_message_id: 'send1' }
   c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([
+    { ...canonical, sender: 'someone-else' }, { ...canonical, channel_id: 'B', created_seq: 4, version: 4, deleted: false, id: 'foreign' },
+  ]).at(-1)?.created_seq ?? 0, observed_seq: ([
     { ...canonical, sender: 'someone-else' }, { ...canonical, channel_id: 'B', created_seq: 4, version: 4, deleted: false, id: 'foreign' },
   ]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [
     { ...canonical, sender: 'someone-else' }, { ...canonical, channel_id: 'B', created_seq: 4, version: 4, deleted: false, id: 'foreign' },
@@ -421,7 +423,7 @@ it('Reply pages do not settle another sender or Channel and definite refusals ne
   await c.replies.loadMore('A')
   expect(c.sync.get().channels.A.pending[0].state).toBe('unknown')
   expect(c.replies.get('A').messages.some(m => m.id === 'foreign')).toBe(false)
-  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([{ ...canonical, created_seq: 5, version: 5, deleted: false, id: 'id5' }]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [{ ...canonical, created_seq: 5, version: 5, deleted: false, id: 'id5' }], has_more: false })))
+  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([{ ...canonical, created_seq: 5, version: 5, deleted: false, id: 'id5' }]).at(-1)?.created_seq ?? 0, observed_seq: ([{ ...canonical, created_seq: 5, version: 5, deleted: false, id: 'id5' }]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [{ ...canonical, created_seq: 5, version: 5, deleted: false, id: 'id5' }], has_more: false })))
   await c.replies.loadMore('A')
   expect(c.sync.get().channels.A.pending).toEqual([])
   await c.sync.close()
@@ -437,7 +439,7 @@ it('Reply pages do not settle another sender or Channel and definite refusals ne
 
 it('timed-out or unwatched reads cannot restore pages or cause late C9 after a fresh selection', async () => {
   for (const invalidate of ['timeout', 'unwatch', 'dismiss']) {
-    for (const response of [ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(99)]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(99)], has_more: false })),
+    for (const response of [ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([reply(99)]).at(-1)?.created_seq ?? 0, observed_seq: ([reply(99)]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [reply(99)], has_more: false })),
       { ok: false, kind: 'http', status: 404 } as const]) {
       const c = replyClient(10); await c.boot()
       const read = deferred<Result<ReplyChainPage>>()
@@ -470,10 +472,10 @@ it('same-session C10 after a timed-out read terminates only its Organization', a
 
 it('identifies a live Reply by reply_root_id when its parent is outside all loaded windows', async () => {
   const c = replyClient()
-  c.listMessages.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([{ ...root(), created_seq: 10, version: 10, deleted: false, id: 'id10' }]).at(-1)?.created_seq ?? 0,  messages: [{ ...root(), created_seq: 10, version: 10, deleted: false, id: 'id10' }], has_more: true }))
+  c.listMessages.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([{ ...root(), created_seq: 10, version: 10, deleted: false, id: 'id10' }]).at(-1)?.created_seq ?? 0, observed_seq: ([{ ...root(), created_seq: 10, version: 10, deleted: false, id: 'id10' }]).at(-1)?.created_seq ?? 0,  messages: [{ ...root(), created_seq: 10, version: 10, deleted: false, id: 'id10' }], has_more: true }))
   await c.sync.start(); c.handlers[0].onReady(); await c.sync.watch('A')
   c.handlers[0].onEvent({ history_generation: '00000000-0000-4000-8000-000000000515', type: 'subscribed', channel_id: 'A', caught_up_seq: 10 })
-  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([root()]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [root()], has_more: false })))
+  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ([root()]).at(-1)?.created_seq ?? 0, observed_seq: ([root()]).at(-1)?.created_seq ?? 0,  root_id: 'id1', messages: [root()], has_more: false })))
   await c.replies.open('A', root())
   c.event(reply(11, 'id2'))
   expect(c.replies.get('A').messages.map(m => m.id)).toEqual(['id1', 'id11'])
@@ -487,7 +489,7 @@ it('invalidates a chain opened from a pre-Move anchor until a covering page arri
   const staleAnchor = root('source')
   const moved = { ...staleAnchor, topic_id: 'destination', version: 5 }
   c.listMessages.mockResolvedValueOnce(ok({
-    history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 5, messages: [moved], has_more: false,
+    history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 5, observed_seq: 5, messages: [moved], has_more: false,
   }))
   c.handlers[0].onEvent(moveEvent(5, staleAnchor.id))
   await flush()
@@ -511,6 +513,7 @@ it('invalidates a chain opened from a pre-Move anchor until a covering page arri
   read.resolve(ok(replyPage({
     history_generation: '00000000-0000-4000-8000-000000000515',
     as_of_seq: 5,
+    observed_seq: 5,
     root_id: staleAnchor.id,
     messages: [moved],
     has_more: false,
@@ -529,7 +532,7 @@ it('invalidates a chain opened from a pre-Move anchor until a covering page arri
 it('A9 revoke clears Reply snapshots, blocks opening or paging chains and fences pending chain reads', async () => {
   const c = replyClient(); await c.boot()
   c.listReplyChain.mockResolvedValueOnce(ok(replyPage({
-    history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 2, root_id: 'id1', messages: [root(), reply(2)], has_more: true,
+    history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 2, observed_seq: 2, root_id: 'id1', messages: [root(), reply(2)], has_more: true,
   })))
   await c.replies.open('A', root())
   expect(c.replies.get('A').messages.map(m => m.id)).toEqual(['id1', 'id2'])
@@ -544,7 +547,7 @@ it('A9 revoke clears Reply snapshots, blocks opening or paging chains and fences
 
   // Pending pre-revoke page and new open/paging attempts must not publish or fetch.
   pendingPage.resolve(ok(replyPage({
-    history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, root_id: 'id1', messages: [reply(3)], has_more: false,
+    history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, observed_seq: 3, root_id: 'id1', messages: [reply(3)], has_more: false,
   })))
   await paging
   expect(c.replies.get('A').messages).toEqual([])
@@ -566,20 +569,20 @@ it('re-grant after A9 revoke discards a late pre-revoke Reply chain response', a
 
   c.sync.channelAccess.revoke('A')
   c.listMessages.mockResolvedValueOnce(ok({
-    history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, messages: [root()], has_more: false,
+    history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, observed_seq: 10, messages: [root()], has_more: false,
   }))
   c.sync.channelAccess.grant('A')
   await flush()
 
   const freshReply = { ...reply(10), body: 'post-regrant' }
   c.listReplyChain.mockResolvedValueOnce(ok(replyPage({
-    history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, root_id: 'id1', messages: [root(), freshReply], has_more: false,
+    history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 10, observed_seq: 10, root_id: 'id1', messages: [root(), freshReply], has_more: false,
   })))
   await c.replies.open('A', root())
   expect(c.replies.get('A').messages.map(m => m.id)).toEqual(['id1', 'id10'])
 
   preRevoke.resolve(ok(replyPage({
-    history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 2, root_id: 'id1', messages: [root(), reply(2)], has_more: false,
+    history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 2, observed_seq: 2, root_id: 'id1', messages: [root(), reply(2)], has_more: false,
   })))
   await oldOpen
   expect(c.replies.get('A').messages.map(m => m.id)).toEqual(['id1', 'id10'])
@@ -598,4 +601,248 @@ it('A9 revoke before the next microtask cancels a queued Reply chain transport c
   expect(c.listReplyChain).toHaveBeenCalledTimes(callsBefore)
   expect(c.replies.get('A').messages).toEqual([])
   await c.sync.close()
+})
+
+it('a canceled Reply Latest read settles a send without installing its page', async () => {
+  const c = replyClient()
+  await c.boot()
+  const generation = root().history_generation
+  c.listReplyChain.mockResolvedValueOnce(ok(replyPage({
+    history_generation: generation, as_of_seq: 5, observed_seq: 5, root_id: 'id1', messages: [root()], has_more: true,
+  })))
+  await c.replies.open('A', root())
+  c.sendMessage.mockResolvedValueOnce({ ok: false, kind: 'network' })
+  await c.replies.send('A', 'unknown reply')
+  const page = deferred<Result<ReplyChainPage>>()
+  c.listReplyChain.mockReturnValueOnce(page.promise)
+  let current = true
+  const latest = c.replies.loadLatest('A', () => current)
+  await flush()
+  current = false
+  const own = { ...reply(2), sender: 'me', client_message_id: 'send1', body: 'unknown reply' }
+  page.resolve(ok(replyPage({
+    history_generation: generation, as_of_seq: 5, observed_seq: 5, root_id: 'id1', messages: [own], has_more: false,
+  })))
+  await latest
+  expect(c.sync.get().channels.A.pending).toHaveLength(0)
+  expect(c.replies.get('A')).toMatchObject({ messages: [root()], hasMore: true, loading: false })
+  await c.sync.close()
+})
+
+it('accepts an in-flight same-version Reply page, then keeps only a body-free deleted root', async () => {
+  const c = replyClient(); await c.boot()
+  try {
+    const pending = deferred<Awaited<ReturnType<typeof c.listReplyChain>>>()
+    c.listReplyChain.mockReturnValueOnce(pending.promise)
+    const opening = c.replies.open('A', root())
+    await flush()
+    const edited = { ...reply(3), version: 4, body: 'edited reply', edited_at: '2026-01-02T00:00:00Z' }
+    c.handlers[0].onEvent({ type: 'message', kind: 'edit', seq: 4, message: edited })
+    expect(c.replies.get('A').messages).toEqual([root()])
+    expect(c.sync.get().channels.A.messages).toEqual([root()])
+    pending.resolve(ok(replyPage({ history_generation: edited.history_generation, as_of_seq: 4, observed_seq: 4,
+      root_id: root().id, messages: [root(), edited], has_more: true })))
+    await opening
+    expect(c.replies.get('A').messages).toEqual([root(), edited])
+
+    const stale = deferred<Awaited<ReturnType<typeof c.listReplyChain>>>()
+    const covering = deferred<Awaited<ReturnType<typeof c.listReplyChain>>>()
+    c.listReplyChain.mockReturnValueOnce(stale.promise).mockReturnValueOnce(covering.promise)
+    const paging = c.replies.loadMore('A')
+    await flush()
+    const tombstone = { ...root(), version: 5, deleted: true }
+    c.handlers[0].onEvent({ type: 'message', kind: 'delete', seq: 5, message: tombstone })
+    c.handlers[0].onEvent({ type: 'message', kind: 'delete', seq: 6, message: { ...edited, version: 6, deleted: true } })
+    const [only] = c.replies.get('A').messages
+    expect(c.replies.get('A').messages).toHaveLength(1)
+    expect(only).toMatchObject({ id: root().id, version: 5, deleted: true })
+    expect(only).not.toHaveProperty('body')
+    expect(only).not.toHaveProperty('mentions')
+    expect(c.sync.getTimeline('A').get().messages).toEqual([])
+
+    stale.resolve(ok(replyPage({ history_generation: edited.history_generation, as_of_seq: 4, observed_seq: 4,
+      root_id: root().id, messages: [edited], has_more: false })))
+    await flush()
+    expect(c.replies.get('A').messages).toEqual([only])
+    covering.resolve(ok(replyPage({ history_generation: edited.history_generation, as_of_seq: 6, observed_seq: 6,
+      root_id: root().id, messages: [only], has_more: false })))
+    await paging
+    expect(c.replies.get('A').messages).toEqual([only])
+  } finally { await c.sync.close() }
+})
+
+it('treats an unheld Wasm known-deleted descendant ID as deleted in sendTarget and recovers to the newest live Reply', async () => {
+  const c = replyClient(); await c.boot()
+  try {
+    // Deliver an unheld Delete event for id3: Wasm stores version evidence (deleted=true),
+    // but id3 is NOT inserted into sync.get().channels.A.messages.
+    const deletedDesc = { ...reply(3), version: 4, deleted: true, body: undefined, mentions: undefined }
+    c.handlers[0].onEvent({ type: 'message', kind: 'delete', seq: 4, message: deletedDesc })
+    expect(c.sync.get().channels.A.messages.some(m => m.id === 'id3')).toBe(false)
+
+    const gen = root().history_generation
+    const liveReply = { ...reply(2), body: 'live r2' }
+    c.listReplyChain
+      .mockResolvedValueOnce(ok(replyPage({
+        history_generation: gen, as_of_seq: 4, observed_seq: 4,
+        root_id: root().id, messages: [root()], has_more: true,
+      })))
+      .mockResolvedValueOnce(ok(replyPage({
+        history_generation: gen, as_of_seq: 4, observed_seq: 4,
+        root_id: root().id, messages: [liveReply], has_more: false,
+      })))
+
+    await c.replies.open('A', root())
+    // Cold URL requests deleted descendant id3 while page 2 is still unloaded (hasMore: true).
+    const beforeRecovery = c.replies.sendTarget('A', 'id3')
+    expect(beforeRecovery.sendTargetId).toBeNull()
+
+    await flush()
+    await flush()
+    expect(c.replies.sendTarget('A', 'id3')).toEqual({ sendTargetId: 'id2', noLiveReplyReason: null })
+  } finally { await c.sync.close() }
+})
+
+it('bounds automatic recovery restarts when every continuation expires while fresh first pages succeed', async () => {
+  const c = replyClient(); await c.boot()
+  try {
+    const gen = root().history_generation
+    const deletedRoot = { ...root(), version: 2, deleted: true, body: undefined, mentions: undefined }
+    let calls = 0
+    let alwaysExpire = true
+    c.listReplyChain.mockImplementation(async (...args: unknown[]) => {
+      const query = args[2] as { as_of_seq?: number } | undefined
+      calls++
+      if (calls > 20) return { ok: false, kind: 'network' }
+      if (query?.as_of_seq !== undefined && alwaysExpire) {
+        return { ok: false, kind: 'http', status: 409, error: 'snapshot_expired' }
+      }
+      if (query?.as_of_seq !== undefined) {
+        return ok(replyPage({
+          history_generation: gen, as_of_seq: 5, observed_seq: 5,
+          root_id: deletedRoot.id, messages: [{ ...reply(3), body: 'recovered live' }], has_more: false,
+        }))
+      }
+      return ok(replyPage({
+        history_generation: gen, as_of_seq: 5, observed_seq: 5,
+        root_id: deletedRoot.id, messages: [deletedRoot], has_more: true,
+      }))
+    })
+
+    await c.replies.open('A', deletedRoot)
+    for (let i = 0; i < 10; i++) await flush()
+
+    // Must stop at a small bounded restart count and surface the existing manual retry error
+    expect(calls).toBeLessThanOrEqual(8)
+    expect(c.replies.get('A').error).toBe(true)
+
+    // Manual retry recovers once continuations stop expiring
+    alwaysExpire = false
+    await c.replies.loadMore('A')
+    await flush()
+    expect(c.replies.get('A').error).toBe(false)
+    expect(c.replies.sendTarget('A', deletedRoot.id)).toEqual({ sendTargetId: 'id3', noLiveReplyReason: null })
+  } finally { await c.sync.close() }
+})
+
+it('cancels an armed read deadline when dismiss closes the Reply panel', async () => {
+  vi.useFakeTimers()
+  try {
+    const c = replyClient(1000)
+    await c.boot()
+    c.listReplyChain.mockImplementation(() => new Promise(() => {}))
+    const opening = c.replies.open('A', root())
+    await Promise.resolve()
+    c.replies.dismiss('A')
+    expect(vi.getTimerCount()).toBe(0)
+    await opening
+    await c.sync.close()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('refreshes at most once per read operation on repeated page-2 or page-3+ snapshot_expired, resets on manual retry, and succeeds after one expiry', async () => {
+  const gen = root().history_generation
+  const pageData = (afterSeq: number, asOfSeq: number) => {
+    if (afterSeq === 0) return ok(replyPage({ history_generation: gen, as_of_seq: asOfSeq, observed_seq: asOfSeq, root_id: root().id, messages: [root()], has_more: true }))
+    if (afterSeq === 1) return ok(replyPage({ history_generation: gen, as_of_seq: asOfSeq, observed_seq: asOfSeq, root_id: root().id, messages: [reply(2)], has_more: true }))
+    return ok(replyPage({ history_generation: gen, as_of_seq: asOfSeq, observed_seq: asOfSeq, root_id: root().id, messages: [reply(3)], has_more: false }))
+  }
+
+  // Case 1: page 2 expires every time -> exactly 1 auto-refresh (4 calls: p1, p2-exp, p1, p2-exp), then error; manual retry gets fresh 1-refresh budget
+  {
+    const c = replyClient(); await c.boot()
+    try {
+      let calls = 0
+      c.listReplyChain.mockImplementation(async (...args: unknown[]) => {
+        const q = args[2] as { after_seq?: number; as_of_seq?: number } | undefined
+        calls++
+        if (calls > 20) return { ok: false, kind: 'network' }
+        if ((q?.after_seq ?? 0) === 1 && q?.as_of_seq !== undefined) {
+          return { ok: false, kind: 'http', status: 409, error: 'snapshot_expired' }
+        }
+        return pageData(q?.after_seq ?? 0, 10 + calls)
+      })
+      await c.replies.open('A', root())
+      await c.replies.loadLatest('A')
+      expect(calls).toBe(4)
+      expect(c.replies.get('A').error).toBe(true)
+
+      // Manual retry gets a fresh budget of 1 automatic refresh: p2-exp -> p1 -> p2-exp (+3 calls = 7)
+      await c.replies.loadLatest('A')
+      expect(calls).toBe(7)
+      expect(c.replies.get('A').error).toBe(true)
+    } finally { await c.sync.close() }
+  }
+
+  // Case 2: page 3 expires every time -> successful page 2 must NOT reset budget (6 calls: p1, p2, p3-exp, p1, p2, p3-exp), then error; manual retry succeeds when server stops expiring
+  {
+    const c = replyClient(); await c.boot()
+    try {
+      let calls = 0
+      let expirePage3 = true
+      c.listReplyChain.mockImplementation(async (...args: unknown[]) => {
+        const q = args[2] as { after_seq?: number; as_of_seq?: number } | undefined
+        calls++
+        if (calls > 20) return { ok: false, kind: 'network' }
+        if ((q?.after_seq ?? 0) === 2 && q?.as_of_seq !== undefined && expirePage3) {
+          return { ok: false, kind: 'http', status: 409, error: 'snapshot_expired' }
+        }
+        return pageData(q?.after_seq ?? 0, 20 + calls)
+      })
+      await c.replies.open('A', root())
+      await c.replies.loadLatest('A')
+      expect(calls).toBe(6)
+      expect(c.replies.get('A').error).toBe(true)
+
+      expirePage3 = false
+      await c.replies.loadLatest('A')
+      expect(c.replies.get('A').error).toBe(false)
+      expect(c.replies.get('A').messages.map(m => m.id)).toEqual(['id1', 'id2', 'id3'])
+    } finally { await c.sync.close() }
+  }
+
+  // Case 3: one expiry on page 3, then success on refresh
+  {
+    const c = replyClient(); await c.boot()
+    try {
+      let calls = 0
+      let expiredOnce = false
+      c.listReplyChain.mockImplementation(async (...args: unknown[]) => {
+        const q = args[2] as { after_seq?: number; as_of_seq?: number } | undefined
+        calls++
+        if ((q?.after_seq ?? 0) === 2 && q?.as_of_seq !== undefined && !expiredOnce) {
+          expiredOnce = true
+          return { ok: false, kind: 'http', status: 409, error: 'snapshot_expired' }
+        }
+        return pageData(q?.after_seq ?? 0, 30 + calls)
+      })
+      await c.replies.open('A', root())
+      await c.replies.loadLatest('A')
+      expect(calls).toBe(6)
+      expect(c.replies.get('A').error).toBe(false)
+      expect(c.replies.get('A').messages.map(m => m.id)).toEqual(['id1', 'id2', 'id3'])
+    } finally { await c.sync.close() }
+  }
 })

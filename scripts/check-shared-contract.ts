@@ -29,6 +29,7 @@ export const sharedCodes: Record<string, ('core' | 'web')[]> = {
   dm_peer_access_lapsed: ['web'],
   dm_peer_deactivated: ['web'],
   dm_topics_not_allowed: ['web'],
+  emoji_unknown: ['web'],
   forbidden: ['web'],
   history_generation_changed: ['core', 'web'],
   invalid_cursor: ['web'],
@@ -46,8 +47,12 @@ export const sharedCodes: Record<string, ('core' | 'web')[]> = {
   lock_contention: ['web'],
   member_already_active: ['web'],
   member_not_found: ['web'],
+  message_deleted: ['web'],
+  message_writes_disabled: ['web'],
   operation_conflict: ['web'],
   organization_unavailable: ['core', 'web'],
+  reaction_limit: ['web'],
+  reaction_writes_disabled: ['web'],
   reply_chain_not_found: ['web'],
   search_query_too_short: ['web'],
   search_timeout: ['web'],
@@ -80,8 +85,8 @@ type Limit = {
 
 const textLimits: Record<string, Limit> = {
   'message body': {
-    server: { file: 'server/src/messages/send.rs', pattern: /self\.body\.chars\(\)\.count\(\) > (\d+)/g },
-    openapi: ['SendMessageRequest/properties/body'],
+    server: { file: 'server/src/messages/send.rs', pattern: /\bbody\.chars\(\)\.count\(\) <= (\d+)/g },
+    openapi: ['SendMessageRequest/properties/body', 'EditMessageRequest/properties/body'],
     web: { file: 'web/src/message-rules.ts', name: 'MESSAGE_BODY_MAX' },
   },
   'Topic name': {

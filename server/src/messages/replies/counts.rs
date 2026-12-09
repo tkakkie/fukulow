@@ -89,14 +89,14 @@ pub async fn reply_counts(
         input.history_generation,
         None,
         async |_| Ok(()),
-        async |tx: &mut sqlx::PgConnection, history_generation, w| {
+        async |tx: &mut sqlx::PgConnection, window| {
             #[cfg(test)]
             tests::replies::counts::pause(channel).await;
             let counts = sqlx::query(COUNTS_SQL)
                 .bind(organization)
                 .bind(channel)
                 .bind(&input.ids)
-                .bind(w)
+                .bind(window.as_of_seq)
                 .try_map(|row| {
                     Ok(ReplyCount {
                         message_id: row.try_get("message_id")?,
@@ -107,8 +107,8 @@ pub async fn reply_counts(
                 .fetch_all(&mut *tx)
                 .await?;
             Ok(no_store_json(ReplyCountPage {
-                history_generation,
-                as_of_seq: w,
+                history_generation: window.generation,
+                as_of_seq: window.as_of_seq,
                 counts,
             }))
         },

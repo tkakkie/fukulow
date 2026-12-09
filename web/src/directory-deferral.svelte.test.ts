@@ -51,8 +51,10 @@ function makeWorkspace(options: {
   const self: Member = { id: 'me', name: '自分', role: options.role ?? 'member' }
   if (options.timelineItems) {
     net.timelines.c1 = ok({
+      authors: { identities: [] },
       history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: options.timelineItems.length,
+      observed_seq: options.timelineItems.length,
       has_more: false,
       items: options.timelineItems,
     })
@@ -481,6 +483,7 @@ describe('Deferred Member directory and first-display author resolution (#954 R1
     w.net.pages.c1 = ok({
       history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: allMsgs.length,
+      observed_seq: allMsgs.length,
       messages: allMsgs,
       has_more: false,
     })
@@ -568,6 +571,7 @@ describe('Deferred Member directory and first-display author resolution (#954 R1
     w.net.topicMessages['c1:t1'] = ok({
       history_generation: '00000000-0000-4000-8000-000000000515',
       as_of_seq: 2,
+      observed_seq: 2,
       has_more: false,
       messages: [topicLatest],
     })
@@ -671,10 +675,11 @@ describe('Deferred Member directory and first-display author resolution (#954 R1
       listMembers: listMembersFn,
       lookupAuthors: lookupAuthorsFn,
     })
-    w.net.topicLists.c1 = ok({ history_generation: generation, as_of_seq: 2, has_more: false, topics: [] })
+    w.net.topicLists.c1 = ok({ history_generation: generation, as_of_seq: 2, observed_seq: 2, has_more: false, topics: [] })
     w.net.topicMessages['c1:t1'] = ok({
       history_generation: generation,
       as_of_seq: 2,
+      observed_seq: 2,
       has_more: false,
       messages: [topicMsg],
     })
@@ -691,6 +696,7 @@ describe('Deferred Member directory and first-display author resolution (#954 R1
     const topicSummaryRes = ok({
       history_generation: generation,
       as_of_seq: 2,
+      observed_seq: 2,
       topic: {
         id: 't1',
         name: '設計相談',
@@ -786,6 +792,7 @@ describe('Deferred Member directory and first-display author resolution (#954 R1
     w.net.topicMessages['c1:t1'] = ok({
       history_generation: generation,
       as_of_seq: 2,
+      observed_seq: 2,
       has_more: false,
       messages: [topicLatest],
     })
@@ -858,6 +865,7 @@ describe('Deferred Member directory and first-display author resolution (#954 R1
     w.net.topicMessages['c1:t1'] = ok({
       history_generation: generation,
       as_of_seq: 2,
+      observed_seq: 2,
       has_more: false,
       messages: [topicLatest],
     })

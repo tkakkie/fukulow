@@ -254,7 +254,8 @@ it.each(['Topic Create', 'off-window Edit', 'held Edit'] as const)('never publis
     const query = f.read.mock.lastCall![0]
     expect(query.as_of_seq).toBe(101)
     expect(f.anchor.get()).toMatchObject({ status: 'ready', paging: true, asOfSeq: 100 })
-    expect(f.lines()).toEqual(kind === 'held Edit' ? previous.filter(line => line !== 'm:20') : previous)
+    expect(f.lines()).toEqual(previous)
+    if (kind === 'held Edit') expect(f.anchor.get()?.messages.find(row => row.id === message.id)).toMatchObject(message)
     range.resolve(f.serve(query))
     await flushSearch()
     expect(f.anchor.get()).toMatchObject({ status: 'ready', paging: false, asOfSeq: 101 })

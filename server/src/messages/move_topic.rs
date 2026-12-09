@@ -123,7 +123,7 @@ async fn chain(
     actor: Actor,
     resource: Resource,
 ) -> Result<Chain, MessageError> {
-    let (_, root) = replies::parent_location(
+    let root = replies::parent_location(
         tx,
         request.organization,
         request.channel,
@@ -134,7 +134,8 @@ async fn chain(
         MessageError::ReplyParentNotFound => MessageError::ReplyChainNotFound,
         error => error,
     })?
-    .ok_or(InternalError::Invariant)?;
+    .ok_or(InternalError::Invariant)?
+    .root;
     // Check chain-independent denials before reading the descendants.
     if !authorize(actor, Action::MoveChain { owns_chain: true }, resource).allowed {
         return Err(MessageError::MoveNotAllowed);
@@ -247,11 +248,11 @@ enum Prepared {
 async fn persist(
     state: &AppState,
     request: &Move,
-    permit: admission::Permit,
+    permit: admission::SendPermit,
 ) -> Result<MoveChainResponse, MessageError> {
     let org = request.organization;
     let channel = request.channel;
-    let mut tx = commit::Transaction::begin(&state.pool, permit, "BEGIN", Some(org)).await?;
+    let mut tx = commit::Transaction::begin(permit, "BEGIN", Some(org)).await?;
     let (outcome, event) = match prepare(tx.connection_mut()?, request).await {
         Err(error) => {
             tx.rollback().await?;
@@ -275,7 +276,7 @@ async fn persist(
     delivery
         .channel_access
         .activity
-        .message_moved(state.pool.clone(), org, channel, event.seq);
+        .message_mutated(state.pool.clone(), org, channel, event.seq);
     notification.spawn(state.pool.clone(), ChannelEvent::moved(event));
     Ok(outcome)
 }
@@ -351,7 +352,7 @@ async fn prepare_new(
     let move_seq = if same_topic {
         None
     } else {
-        Some(log::next_move_position(tx, org, channel).await?)
+        Some(log::next_mutation_position(tx, org, channel).await?)
     };
     let version = move_seq.unwrap_or(chain.version);
     if !receipts::record(
@@ -362,6 +363,7 @@ async fn prepare_new(
             version,
             deleted: false,
             event_seq: move_seq,
+            present: None,
         },
     )
     .await?
@@ -430,12 +432,12 @@ async fn apply_move(
     if updated != chain.ids.len() as i64 || consistent != Some(true) {
         return Err(InternalError::Invariant);
     }
-    topics::repair_after_move(
+    topics::repair_membership(
         tx,
         organization,
         event.channel_id,
         chain.source,
-        event.destination_topic_id,
+        Some(event.destination_topic_id),
         live,
     )
     .await?;

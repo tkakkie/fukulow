@@ -54,3 +54,10 @@ it('summarizes rtt-0ms/80ms/250ms cells with 6-decimal nameUpdateLayoutShift per
   expect(summary.firstNamedRowMs).toEqual({ p50: 260, p90: 280, p95: 280, max: 280 })
   expect(summary.nameUpdateLayoutShift).toEqual({ p50: 0.0012, p90: 0.0042, p95: 0.0042, max: 0.0042 })
 })
+
+it('reports init observations alongside first display, including a cached zero duration', () => {
+  const summary = summarizeCell('/o/:org/c/:channel', '/o/a/c/b', 'throttled', 'warm', [
+    { ...base, wasmInitMs: 0 }, { ...base, run: 2, wasmInitMs: 4.25 }, { ...base, run: 3 },
+  ])
+  expect(summary.wasmInitMs).toEqual({ observed: 2, p50: 0, p95: 4.25 })
+})

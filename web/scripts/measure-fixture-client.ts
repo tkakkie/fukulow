@@ -6,9 +6,9 @@
 import type { components } from '../src/api-schema.d.ts'
 import type { Input, SyncView } from '../src/protocol-types.ts'
 import { FIXTURE_GENERATION, fixtureUuid } from './client-core-ids.ts'
-import { fixtureEvents, fixtureMove, type Effect as FixtureEffect, type Observed, type ResolvedInput } from './realtime-fixtures.ts'
+import { fixtureEvents, fixtureMove, type Effect as FixtureEffect, type Observed, type ResolvedInput } from './realtime-scenarios.ts'
 
-export { loadClientScenarios } from './realtime-fixtures.ts'
+export { loadClientScenarios } from './realtime-scenarios.ts'
 
 type Message = components['schemas']['Message']
 
@@ -57,9 +57,13 @@ export function makeProtocolClient(onInput: (input: Input) => void, { initialSta
         case 'events_result': input = { type: i.type, request: e!.id as number,
           page: { history_generation: generation, has_more: i.has_more as boolean,
             events: fixtureEvents(i, channel, generation, message) } }; break
-        case 'history_result': input = { type: i.type, request: e!.id as number,
-          page: { history_generation: generation, as_of_seq: (i.as_of_seq as number | undefined) ?? i.messages!.at(-1)?.created_seq ?? 0,
-            messages: i.messages!.map((m) => message(m, channel)), has_more: i.has_more as boolean } }; break
+        case 'history_result': {
+          const asOfSeq = (i.as_of_seq as number | undefined) ?? i.messages!.at(-1)?.created_seq ?? 0
+          input = { type: i.type, request: e!.id as number,
+            page: { history_generation: generation, as_of_seq: asOfSeq, observed_seq: asOfSeq,
+              messages: i.messages!.map((m) => message(m, channel)), has_more: i.has_more as boolean } }
+          break
+        }
         case 'send_failed': input = { type: i.type, request: e!.id as number,
           status: i.status as number | 'network' | 'timeout', retryAfterMs: i.retry_after_ms as number | undefined }; break
         case 'history_failed': input = { type: i.type, request: e!.id as number,

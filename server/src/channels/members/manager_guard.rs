@@ -37,7 +37,7 @@ pub(super) async fn protect(
     );
     let sql = format!(
         "SELECT count(*) FILTER (WHERE {before}),count(*) FILTER (WHERE u.id<>$3),count(*) FILTER (WHERE (NOT $6 OR u.id<>$3) AND ({after})) FROM channel_members cm JOIN ({}) u ON u.organization_id=cm.organization_id AND u.id=cm.member_id AND u.membership_revision=cm.membership_revision WHERE cm.organization_id=$1 AND cm.channel_id=ANY($2) AND EXISTS(SELECT 1 FROM channels c WHERE c.organization_id=cm.organization_id AND c.id=cm.channel_id AND c.kind='channel') GROUP BY cm.channel_id",
-        auth::members::ACTIVE_SCOPED_MEMBERS_SQL
+        auth::member_queries::ACTIVE_SCOPED_MEMBERS_SQL
     );
     let counts: Vec<(i64, i64, i64)> = sqlx::query_as(&sql)
         .bind(org)
@@ -105,7 +105,7 @@ impl auth::members::RoleChangeGuard for RoleChangeGuard {
         target: Uuid,
         role: Role,
     ) -> Result<(), ApiError> {
-        auth::members::active_target(connection, organization, target)
+        auth::member_queries::active_target(connection, organization, target)
             .await?
             .ok_or_else(ApiError::member_not_found)?;
         protect(

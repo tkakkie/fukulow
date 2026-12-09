@@ -111,8 +111,10 @@ export function fakeNetwork() {
     }
     for (const topic of byTopic.values()) items.push({ kind: 'topic', topic })
     items.sort((a, b) => (a.kind === 'message' ? a.message.created_seq : a.topic.last_seq) - (b.kind === 'message' ? b.message.created_seq : b.topic.last_seq))
-    return { history_generation: '00000000-0000-4000-8000-000000000515',
-      as_of_seq: Math.max(channelId ? (caughtUp[channelId] ?? 0) : 0, page.messages.at(-1)?.created_seq ?? 0),
+    const asOfSeq = Math.max(channelId ? (caughtUp[channelId] ?? 0) : 0, page.messages.at(-1)?.created_seq ?? 0)
+    return { authors: { identities: [] }, history_generation: '00000000-0000-4000-8000-000000000515',
+      as_of_seq: asOfSeq,
+      observed_seq: Math.max(asOfSeq, page.observed_seq),
       has_more: page.has_more,
       items,
     }
@@ -160,18 +162,19 @@ export function fakeNetwork() {
       async listTimeline(channel, query) {
         history.push({ channel, query: query?.before_position !== undefined ? { before_seq: query.before_position } : undefined })
         if (timelines[channel]) return timelines[channel]
-        const page = pages[channel] ?? { ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0,  messages: [], has_more: false } }
+        const page = pages[channel] ?? { ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, observed_seq: 0,  messages: [], has_more: false } }
         return page.ok ? { ok: true, data: toTimelinePage(page.data, channel) } : page
       },
       async listTopics(channel) {
         if (topicLists[channel]) return topicLists[channel]
         const page = pages[channel]
         if (page && !page.ok) return page
-        const tl = toTimelinePage(page?.data ?? { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0,  messages: [], has_more: false }, channel)
+        const tl = toTimelinePage(page?.data ?? { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, observed_seq: 0,  messages: [], has_more: false }, channel)
         return {
           ok: true,
           data: { history_generation: '00000000-0000-4000-8000-000000000515',
             as_of_seq: tl.as_of_seq,
+            observed_seq: tl.observed_seq,
             has_more: false,
             topics: tl.items.flatMap(i => (i.kind === 'topic' ? [i.topic] : [])),
           },
@@ -182,9 +185,9 @@ export function fakeNetwork() {
         if (custom) return custom
         const page = pages[channel]
         if (page && !page.ok) return page
-        const tl = toTimelinePage(page?.data ?? { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0,  messages: [], has_more: false }, channel)
+        const tl = toTimelinePage(page?.data ?? { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, observed_seq: 0,  messages: [], has_more: false }, channel)
         const found = tl.items.find(i => i.kind === 'topic' && i.topic.id === topic)
-        if (found?.kind === 'topic') return { ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: tl.as_of_seq, topic: found.topic } }
+        if (found?.kind === 'topic') return { ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: tl.as_of_seq, observed_seq: tl.observed_seq, topic: found.topic } }
         return { ok: false, kind: 'http', status: 404, error: 'topic_not_found' }
       },
       async listTopicMessages(channel, topic, query) {
@@ -193,10 +196,14 @@ export function fakeNetwork() {
         if (custom) return custom
         const page = pages[channel]
         if (page && !page.ok) return page
+        const messages = (page?.data.messages ?? []).filter(m => m.topic_id === topic)
+        const asOfSeq = messages.at(-1)?.created_seq ?? 0
         return {
           ok: true,
-          data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: ((page?.data.messages ?? []).filter(m => m.topic_id === topic)).at(-1)?.created_seq ?? 0,
-            messages: (page?.data.messages ?? []).filter(m => m.topic_id === topic),
+          data: { history_generation: '00000000-0000-4000-8000-000000000515',
+            as_of_seq: asOfSeq,
+            observed_seq: Math.max(asOfSeq, page?.data.observed_seq ?? 0),
+            messages,
             has_more: false,
           },
         }
@@ -228,7 +235,9 @@ export function fakeNetwork() {
             if (query?.after_seq === undefined || m.created_seq > query.after_seq) messages.push(m)
           }
         }
-        return { ok: true, data: replyPage({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: (messages).at(-1)?.created_seq ?? 0,  root_id: root.id, messages, has_more: false }) }
+        const asOfSeq = messages.at(-1)?.created_seq ?? 0
+        return { ok: true, data: replyPage({ history_generation: '00000000-0000-4000-8000-000000000515',
+          as_of_seq: asOfSeq, observed_seq: asOfSeq, root_id: root.id, messages, has_more: false }) }
       },
     },
     unreadApi: {
@@ -273,9 +282,9 @@ export function fakeNetwork() {
         if (custom) return custom
         const page = pages[channel]
         if (page && !page.ok) return page
-        const tl = toTimelinePage(page?.data ?? { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0,  messages: [], has_more: false }, channel)
+        const tl = toTimelinePage(page?.data ?? { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, observed_seq: 0,  messages: [], has_more: false }, channel)
         const found = tl.items.find(i => i.kind === 'topic' && i.topic.id === topic)
-        if (found?.kind === 'topic') return { ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: tl.as_of_seq, topic: found.topic } }
+        if (found?.kind === 'topic') return { ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: tl.as_of_seq, observed_seq: tl.observed_seq, topic: found.topic } }
         return { ok: false, kind: 'http', status: 404, error: 'topic_not_found' }
       },
     },
@@ -307,7 +316,7 @@ export function fakeNetwork() {
         },
         async listMessages(channel, query) {
           history.push({ channel, query })
-          return pages[channel] ?? { ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0,  messages: [], has_more: false } }
+          return pages[channel] ?? { ok: true, data: { history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 0, observed_seq: 0,  messages: [], has_more: false } }
         },
         sendMessage(channel, body) {
           const d = deferred<Result<Message>>()

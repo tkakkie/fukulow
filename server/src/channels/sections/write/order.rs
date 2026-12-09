@@ -104,11 +104,7 @@ pub(super) async fn channels(
             slot.visible.then_some(next)
         })
         .collect::<Option<_>>()
-        .ok_or(ApiError(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal error",
-            None,
-        ))?;
+        .ok_or_else(ApiError::internal)?;
     sqlx::query(
         "INSERT INTO member_section_placements (organization_id,member_id,channel_id,section_id,position)
          SELECT $1,$2,desired.id,$3,desired.position

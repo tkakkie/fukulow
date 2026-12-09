@@ -53,6 +53,45 @@ async fn migrated_tables_have_not_null_organization_id(pool: PgPool) {
     check_organization_ids(&pool).await.unwrap();
 }
 
+#[sqlx::test(migrations = false)]
+async fn reaction_tables_have_scoped_keys_and_non_cascading_foreign_keys(pool: PgPool) {
+    migrate(&pool).await.unwrap();
+    let keys: Vec<(String, String)> = sqlx::query_as(
+        "SELECT conrelid::regclass::text, pg_get_constraintdef(oid) FROM pg_constraint
+         WHERE conrelid IN ('message_reactions'::regclass, 'message_reaction_counts'::regclass)
+           AND contype IN ('p', 'f') ORDER BY 1, 2",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let expected = [
+        (
+            "message_reaction_counts",
+            "FOREIGN KEY (organization_id, message_id) REFERENCES messages(organization_id, id)",
+        ),
+        (
+            "message_reaction_counts",
+            "PRIMARY KEY (organization_id, message_id, emoji)",
+        ),
+        (
+            "message_reactions",
+            "FOREIGN KEY (organization_id, member_id) REFERENCES users(organization_id, id)",
+        ),
+        (
+            "message_reactions",
+            "FOREIGN KEY (organization_id, message_id) REFERENCES messages(organization_id, id)",
+        ),
+        (
+            "message_reactions",
+            "PRIMARY KEY (organization_id, message_id, member_id, emoji)",
+        ),
+    ];
+    assert_eq!(
+        keys,
+        expected.map(|(table, key)| (table.into(), key.into()))
+    );
+}
+
 #[derive(Debug, PartialEq, sqlx::FromRow)]
 struct Index {
     name: String,

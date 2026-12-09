@@ -7,12 +7,16 @@ import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { createGunzip } from 'node:zlib';
 import { command, docker, type Stack } from '../slice5/stack.ts';
-import { appEvidence, cgroupSample, dbEvidence, dbSampleIntervalMs, k6Evidence, parseDbSample, parseStatements,
+import { appDiagnosticEvents, appEvidence, cgroupSample, dbEvidence, dbSampleIntervalMs, k6Evidence, parseDbSample, parseStatements, steadyCpuUsage,
   statementGroupSql, type DbSample, type Organizations, type Window } from './diagnostic-evidence.ts';
 import { timestamp } from './diagnostic-stream.ts';
 import { diagnosticLabel } from './diagnostic-mode.ts';
+import { samplerAlias } from './breakdown-sql.ts';
+import type { samplerWindows } from './breakdown-control.ts';
+import { sendTimingRecords } from './breakdown-timing-records.ts';
 
 const exec = promisify(execFile);
+export type SteadyCpu = { window: Window; app: ReturnType<typeof steadyCpuUsage>; postgres: ReturnType<typeof steadyCpuUsage> };
 
 export const diagnosticK6Sources = ['load/move/k6-diagnostic.Dockerfile', 'load/move/k6-exact-arrivals.patch'];
 
@@ -22,29 +26,31 @@ export async function buildDiagnosticK6(repo: string, base: string, tag: string,
 }
 
 export async function diagnosticImage(repo: string, scratch: string, tag: string, signal: AbortSignal,
-  target: { commit: string; patch: string }) {
+  target: { commit: string; patch?: string }) {
   const source = join(scratch, 'source');
   const archive = join(scratch, 'source.tar');
-  const patch = join(repo, target.patch);
+  const patch = target.patch && join(repo, target.patch);
   mkdirSync(source);
   command('git', ['-C', repo, 'archive', '--format=tar', `--output=${archive}`, target.commit]);
   command('tar', ['-xf', archive, '-C', source]);
   rmSync(archive);
-  command('git', ['-C', source, 'apply', '--whitespace=error', patch]);
+  if (patch) command('git', ['-C', source, 'apply', '--whitespace=error', patch]);
   signal.throwIfAborted();
   await exec('docker', ['buildx', 'build', '--load', '--tag', tag, '--label', `${diagnosticLabel}=true`,
     '--label', `org.opencontainers.image.revision=${target.commit}`, source],
   { signal, maxBuffer: 16 * 1024 * 1024 });
   const id = docker('image', 'inspect', '--format', '{{.Id}}', tag);
   if (!/^sha256:[a-f0-9]{64}$/.test(id)) throw new Error('Invalid DIAGNOSTIC image ID');
-  return { id, revision: target.commit, patch: target.patch, patchSha256: createHash('sha256').update(readFileSync(patch)).digest('hex') };
+  return { id, revision: target.commit, ...(patch ? { patch: target.patch,
+    patchSha256: createHash('sha256').update(readFileSync(patch)).digest('hex') } : { stockApp: true }) };
 }
 
-const activitySql = `SELECT json_build_object('at', floor(extract(epoch FROM clock_timestamp()) * 1000),
-  'waits', COALESCE(json_agg(json_build_object('id', query_id::text, 'type', kind, 'event', event, 'count', n)), '[]'))
-FROM (SELECT query_id, coalesce(wait_event_type, 'running') AS kind, coalesce(wait_event, 'none') AS event, count(*) AS n
+export const activitySql = (stock: boolean) => `SELECT json_build_object('at', floor(extract(epoch FROM clock_timestamp()) * 1000),
+  'waits', COALESCE(json_agg(json_build_object('id', query_id::text, 'type', kind, 'event', event, 'count', n${stock ? ", 'commit', is_commit" : ''})), '[]'))
+FROM (SELECT query_id, coalesce(wait_event_type, 'running') AS kind, coalesce(wait_event, 'none') AS event${stock ?
+    ", query ~* '^COMMIT[[:space:];]*$' AS is_commit" : ''}, count(*) AS n
   FROM pg_stat_activity WHERE datname = current_database() AND usename = 'fukulow_app' AND state = 'active'
-  GROUP BY 1, 2, 3) AS activity`;
+  GROUP BY 1, 2, 3${stock ? ', 4' : ''}) AS ${stock ? samplerAlias : 'activity'}`;
 
 // Classify within PostgreSQL so no statement text reaches the collector.
 const statementsSql = `SELECT json_build_object('id', queryid::text, 'calls', calls, 'execMs', total_exec_time,
@@ -53,7 +59,7 @@ FROM pg_stat_statements WHERE toplevel AND userid = 'fukulow_app'::regrole
   AND dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
 ORDER BY total_exec_time DESC, queryid`;
 
-function samplePostgres(stack: Stack) {
+function samplePostgres(stack: Stack, schedule?: ReturnType<typeof samplerWindows>) {
   const child = spawn('docker', ['exec', '-i', stack.db, 'psql', '-XAtq', '-v', 'ON_ERROR_STOP=1',
     '-U', 'fukulow', '-d', 'fukulow', '-f', '-'], { stdio: ['pipe', 'pipe', 'ignore'] });
   const samples: DbSample[] = [];
@@ -72,22 +78,28 @@ function samplePostgres(stack: Stack) {
     try { samples.push(parseDbSample(line)); } catch { failures++; }
     pending = false;
   });
+  if (schedule) child.stdin.write("SET statement_timeout = '500ms';\n");
+  const statement = activitySql(Boolean(schedule)) + ';\n';
+  let issued = 0;
   const timer = setInterval(() => {
     if (exited) return;
+    const now = Date.now();
+    if (schedule && (issued >= 320 || !schedule.some(w => w.on && now >= w.start && now < w.end))) return;
     if (pending) {
       skippedTicks++;
       return;
     }
     pending = true;
-    child.stdin.write(activitySql + ';\n');
+    issued++;
+    child.stdin.write(statement);
   }, dbSampleIntervalMs);
   return { async stop() {
     clearInterval(timer);
     child.stdin.end();
-    const deadline = setTimeout(() => child.kill(), 3000);
+    const deadline = setTimeout(() => child.kill(schedule ? 'SIGKILL' : 'SIGTERM'), 3000);
     await closed;
     clearTimeout(deadline);
-    return { samples, failures, skippedTicks };
+    return { samples, failures, skippedTicks, ...(schedule && { issued, schedule }) };
   } };
 }
 
@@ -117,7 +129,7 @@ function sampleContainers(stack: Stack, k6: string) {
     clearInterval(timer);
     await pending;
   };
-  return { pause, async stop(window: Window) {
+  return { pause, async stop(window: Window, steady?: Window) {
     await pause();
     const scoped = samples.filter(sample => sample.at >= window.start && sample.at <= window.end);
     const summary = Object.fromEntries(names.map(name => {
@@ -128,7 +140,12 @@ function sampleContainers(stack: Stack, k6: string) {
         nrThrottledDelta: first && last && present.length > 1 ? last.nr_throttled - first.nr_throttled : null,
         throttledUsecDelta: first && last && present.length > 1 ? last.throttled_usec - first.throttled_usec : null }];
     }));
-    return { samples, summary };
+    const cpu = (name: 'app' | 'postgres') => steady ? steadyCpuUsage(samples.flatMap(({ at, containers }) => {
+      const value = containers[name];
+      return value ? [{ at, usageUsec: value.usage_usec }] : [];
+    }), steady) : null;
+    const steadyCpu: SteadyCpu | undefined = steady && { window: steady, app: cpu('app'), postgres: cpu('postgres') };
+    return { samples, summary, ...(steadyCpu && { steadyCpu }) };
   } };
 }
 
@@ -139,7 +156,7 @@ export function diagnosticOutput(dir: string) {
     file: join(metricsDir, 'k6.json.gz') };
 }
 
-export function appLogAnchor(stdout: string, stderr: string) {
+export function appLogAnchor(stdout: string, stderr: string): { line: string; at: number } | undefined {
   return [stdout.trimEnd().split('\n').at(-1), stderr.trimEnd().split('\n').at(-1)]
     .flatMap(line => {
       const at = timestamp(line?.split(' ', 1)[0]);
@@ -147,7 +164,8 @@ export function appLogAnchor(stdout: string, stderr: string) {
     }).sort((a, b) => b.at - a.at)[0];
 }
 
-export function retainedAppLog(log: string, anchor: ReturnType<typeof appLogAnchor>, window: Window, organizations: Organizations) {
+export function retainedAppLog(log: string, anchor: ReturnType<typeof appLogAnchor>, window: Window, organizations: Organizations,
+  stock = false, timed = false) {
   const lines = log.split('\n');
   const anchorRetained = anchor !== undefined && lines.includes(anchor.line);
   const body = lines.flatMap(line => {
@@ -160,9 +178,10 @@ export function retainedAppLog(log: string, anchor: ReturnType<typeof appLogAnch
     const prefixed = Number.isFinite(timestamp(line.slice(0, split)));
     const message = prefixed ? line.slice(split + 1) : line;
     return (!prefixed || !message.startsWith('{')) &&
-      /move_diag_|http_completed|truncat|error (?:from daemon|while reading)|error grabbing logs|corrupt/i.test(message);
+      (appDiagnosticEvents.test(message) || /truncat|error (?:from daemon|while reading)|error grabbing logs|corrupt/i.test(message));
   }).length;
-  return { ...appEvidence(body.join('\n'), organizations, window), anchorRetained, truncationSigns };
+  return { ...appEvidence(body.join('\n'), organizations, window, stock), anchorRetained, truncationSigns,
+    ...(timed && { sendTiming: sendTimingRecords(body) }) };
 }
 
 function collectorFailure(name: string, error: unknown) {
@@ -211,7 +230,8 @@ async function sampleVmClock(app: string, boundary: 'start' | 'end', failures: s
   }
 }
 
-export async function captureDiagnostic(stack: Stack, name: string, metricsFile: string, organizations: Organizations, fusedRank: boolean) {
+export async function captureDiagnostic(stack: Stack, name: string, metricsFile: string, organizations: Organizations, fusedRank: boolean,
+  schedule?: () => ReturnType<typeof samplerWindows>, timed = false) {
   stack.sql('CREATE EXTENSION IF NOT EXISTS pg_stat_statements; SELECT pg_stat_statements_reset();');
   let anchor: ReturnType<typeof appLogAnchor>;
   const failures: string[] = [];
@@ -222,19 +242,19 @@ export async function captureDiagnostic(stack: Stack, name: string, metricsFile:
     failures.push(collectorFailure('Docker log anchor', error));
   }
   const start = await sampleVmClock(stack.app, 'start', failures);
-  const db = samplePostgres(stack);
+  const db = samplePostgres(stack, schedule?.());
   const resources = sampleContainers(stack, name);
   return { async finish(window: Window, monotonicMs: number, steady?: Window) {
     // Let any in-flight cgroup docker exec finish before timing the clock commands.
     await resources.pause();
     const end = await sampleVmClock(stack.app, 'end', failures);
-    const [postgres, containers] = await Promise.all([db.stop(), resources.stop(window)]);
+    const [postgres, containers] = await Promise.all([db.stop(), resources.stop(window, steady)]);
     const since = new Date((anchor?.at ?? window.start) - 1000).toISOString();
     const [app, generator, statements] = await Promise.allSettled([
       exec('docker', ['logs', '--timestamps', '--since', since, stack.app], { timeout: 15000, maxBuffer: 128 * 1024 * 1024 })
-        .then(({ stdout, stderr }) => retainedAppLog(stdout + '\n' + stderr, anchor, window, organizations)),
+        .then(({ stdout, stderr }) => retainedAppLog(stdout + '\n' + stderr, anchor, window, organizations, Boolean(schedule), timed)),
       readK6(metricsFile, fusedRank),
-      exec('docker', ['exec', stack.db, 'psql', '-XAtq', '-v', 'ON_ERROR_STOP=1', '-U', 'fukulow', '-d', 'fukulow',
+      schedule ? Promise.resolve([]) : exec('docker', ['exec', stack.db, 'psql', '-XAtq', '-v', 'ON_ERROR_STOP=1', '-U', 'fukulow', '-d', 'fukulow',
         '-c', statementsSql], { timeout: 5000 }).then(result => parseStatements(result.stdout.trim())),
     ]);
     const value = <T>(result: PromiseSettledResult<T>, name: string) => {

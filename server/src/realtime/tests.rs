@@ -27,6 +27,9 @@ mod activity;
 mod commit;
 mod contract;
 mod dms;
+mod edit;
+
+mod edit_delete;
 mod fanout;
 mod history;
 pub(super) mod hooks;
@@ -40,6 +43,7 @@ mod mentions;
 mod move_topic;
 mod notification;
 mod observability;
+mod reconnect_probe;
 mod replies;
 mod roles;
 mod round_trips;
@@ -860,5 +864,8 @@ async fn create_envelope_keeps_log_position_when_replay_hydrates_a_newer_version
     assert_eq!(response.status(), StatusCode::OK);
     let history: Value =
         serde_json::from_slice(&to_bytes(response.into_body(), 32768).await.unwrap()).unwrap();
-    assert_eq!(history["messages"][0], hydrated["message"]);
+    assert_eq!(
+        history["messages"][0],
+        crate::test_support::with_empty_reactions(hydrated["message"].clone())
+    );
 }

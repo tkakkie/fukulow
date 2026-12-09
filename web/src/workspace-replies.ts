@@ -5,6 +5,7 @@ import type { Replies } from './replies'
 import type { SearchAnchorView } from './search-anchor-view'
 import type { TimelineState } from './sync'
 import { resolveReplyAnchor } from './workspace-routing'
+import { mergeMessageState } from './identity-order'
 
 type ReplyState = Pick<ReturnType<Replies['get']>, 'anchor' | 'rootId' | 'unavailable'>
 type NavigationTargets = ReturnType<ReturnType<typeof createNavigationTargets>['get']>
@@ -33,7 +34,7 @@ export function resolveReplyTarget(
   return reply && (!reply.targetId || reply.targetId === activeReplyMessageId()) ? reply : { status: 'idle' }
 }
 
-export function createWorkspaceReplies(anchor: { get(): Message | null; set(message: Message): void }) {
+export function createWorkspaceReplies(anchor: { get(): Message | null; set(message: Message | null): void }) {
   // A cold descendant URL can resolve to its root before its own body is paged in.
   let openedReplyTarget = ''
   return {
@@ -52,8 +53,18 @@ export function createWorkspaceReplies(anchor: { get(): Message | null; set(mess
       const { replies } = input
       if (!replies) return
       const selected = input.selected()
-      if (!selected) return
       const messageId = input.activeReplyMessageId()
+      const state = input.state()
+      const remembered = anchor.get()
+      if (remembered) {
+        const current = state?.anchor
+        if (!messageId || remembered.channel_id !== selected?.id || input.organizationUnavailable() || state?.unavailable) anchor.set(null)
+        else if (current?.id === remembered.id) {
+          const updated = mergeMessageState(remembered, current)
+          if (updated !== remembered) anchor.set(updated)
+        }
+      }
+      if (!selected) return
       if (!messageId) {
         openedReplyTarget = ''
         if (input.state()?.anchor) replies.dismiss()
@@ -66,7 +77,6 @@ export function createWorkspaceReplies(anchor: { get(): Message | null; set(mess
       if (!message || message.channel_id !== selected.id) return
       const targetRootId = message.reply_root_id ?? message.id
       const targetKey = `${selected.id}:${messageId}`
-      const state = input.state()
       if (state?.anchor && state.rootId === targetRootId && openedReplyTarget === targetKey) return
       openedReplyTarget = targetKey
       void replies.open(message)

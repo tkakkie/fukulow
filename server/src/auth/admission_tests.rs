@@ -12,6 +12,8 @@ use std::{
 };
 use tower::ServiceExt;
 
+mod password_failures;
+
 fn request(path: &str, email: &str, password: &str) -> Request {
     Request::post(path)
         .extension(ConnectInfo(
@@ -75,14 +77,15 @@ async fn wait_for_queue<T>(
 }
 
 fn app_counting_entropy(
-    state: AppState,
+    mut state: AppState,
     workers: &'static PasswordWorkers,
     calls: Arc<AtomicUsize>,
 ) -> axum::Router {
-    tests::app_with_workers_and_entropy(state, workers, move |bytes| {
+    state.entropy = Entropy::new(move |bytes| {
         calls.fetch_add(1, Ordering::SeqCst);
-        fill_random(bytes)
-    })
+        Entropy::default().fill(bytes)
+    });
+    tests::app_with_workers(state, workers)
 }
 
 async fn assert_no_sessions(pool: &sqlx::PgPool) {
@@ -469,7 +472,14 @@ async fn password_admission_rejections_preserve_known_and_unknown_failure_budget
             let start = tokio::time::Instant::now();
             let error = async {
                 let permit = workers.acquire().await?;
-                check_password("incorrect password".into(), stored, attempt, permit).await
+                check_password(
+                    "incorrect password".into(),
+                    stored,
+                    attempt,
+                    permit,
+                    Entropy::default(),
+                )
+                .await
             }
             .await
             .unwrap_err();
@@ -521,7 +531,13 @@ async fn cancelled_password_work_retains_capacity_and_finishes_throttle_accounti
             gate.recv_timeout(Duration::from_secs(60)).unwrap();
         }));
         let permit = workers.acquire().await.unwrap();
-        let task = tokio::spawn(check_password(password.into(), stored, attempt, permit));
+        let task = tokio::spawn(check_password(
+            password.into(),
+            stored,
+            attempt,
+            permit,
+            Entropy::default(),
+        ));
         tokio::time::timeout(Duration::from_secs(30), running)
             .await
             .unwrap()

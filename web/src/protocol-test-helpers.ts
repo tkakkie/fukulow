@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import type { Message, ServerEvent } from './api'
-import { loadClientScenarios, type ClientScenario } from '../scripts/realtime-fixtures'
+import { loadClientScenarios, type ClientScenario } from '../scripts/realtime-scenarios'
 import { makeProtocolClient, msgFromFixture, observe } from '../scripts/measure-fixture-client'
 import { initialState, step, type Input } from './protocol-driver-test-helpers'
 

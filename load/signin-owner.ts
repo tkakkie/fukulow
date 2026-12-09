@@ -120,7 +120,7 @@ try {
     serverDirty: process.env.SERVER_REF || process.env.LOAD_APP_IMAGE ? null : command('git', ['status', '--porcelain']),
     imageTag: env.LOAD_APP_IMAGE, appImage: docker('inspect', '--format', '{{.Image}}', app),
     started: new Date().toISOString(), platform: platform(), arch: arch(), hostCpus: cpus().length, hostMemory: totalmem(),
-    harness: Object.fromEntries(['load/signin-owner.ts', 'load/signin-owner-judgment.ts', 'load/app-evidence.ts', 'load/compose.yml']
+    harness: Object.fromEntries(['load/signin-owner.ts', 'load/signin-owner-judgment.ts', 'load/app-evidence.ts', 'load/pool-stats-schema.ts', 'load/compose.yml']
       .map(path => [path, createHash('sha256').update(readFileSync(path)).digest('hex')])) }, null, 2));
 
   phase = 'workload';

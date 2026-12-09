@@ -18,6 +18,7 @@ use tracing_subscriber::{
     util::SubscriberInitExt,
 };
 
+pub(crate) mod channel_list_admission;
 pub(crate) mod notice_permits;
 pub mod revocation_trace;
 mod revocation_trace_writer;
@@ -169,6 +170,7 @@ pub(crate) enum Admission {
     SendChannel,
     SendGlobal,
     SendPreparation,
+    SendPreflightPool,
     WatermarkChannel,
     WatermarkGlobal,
     NotificationChannel,
@@ -177,14 +179,19 @@ pub(crate) enum Admission {
     NotificationExecution,
     Socket,
     Password,
+    ChannelListGlobalQueue,
+    ChannelListOrganizationQueue,
+    ChannelListMemberQueue,
+    ChannelListWaitExpired,
 }
 impl Admission {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 18] = [
         Self::SendChannelQueue,
         Self::SendGlobalQueue,
         Self::SendChannel,
         Self::SendGlobal,
         Self::SendPreparation,
+        Self::SendPreflightPool,
         Self::WatermarkChannel,
         Self::WatermarkGlobal,
         Self::NotificationChannel,
@@ -193,6 +200,10 @@ impl Admission {
         Self::NotificationExecution,
         Self::Socket,
         Self::Password,
+        Self::ChannelListGlobalQueue,
+        Self::ChannelListOrganizationQueue,
+        Self::ChannelListMemberQueue,
+        Self::ChannelListWaitExpired,
     ];
     fn name(self) -> &'static str {
         match self {
@@ -201,6 +212,7 @@ impl Admission {
             Self::SendChannel => "send_channel",
             Self::SendGlobal => "send_global",
             Self::SendPreparation => "send_preparation",
+            Self::SendPreflightPool => "send_preflight_pool",
             Self::WatermarkChannel => "watermark_channel",
             Self::WatermarkGlobal => "watermark_global",
             Self::NotificationChannel => "notification_channel",
@@ -209,6 +221,10 @@ impl Admission {
             Self::NotificationExecution => "notification_execution",
             Self::Socket => "socket",
             Self::Password => "password",
+            Self::ChannelListGlobalQueue => "channel_list_global_queue",
+            Self::ChannelListOrganizationQueue => "channel_list_organization_queue",
+            Self::ChannelListMemberQueue => "channel_list_member_queue",
+            Self::ChannelListWaitExpired => "channel_list_wait_expired",
         }
     }
 }

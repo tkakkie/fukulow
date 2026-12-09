@@ -58,13 +58,14 @@ test('admission log keeps the last cumulative value per kind and ignores malform
   assert.deepEqual([...log.admissionRejected], [['send_channel', 3], ['send_reply', 1], ['watermark', 4]]);
 });
 
-test('revocation pool readers retain numeric v1 and v2 inputs', async () => {
+test('revocation pool readers retain numeric legacy and general v3 inputs', async () => {
   const { numericLogFields } = await import('./pool-stats-schema.ts');
   const v1 = { event: 'pool_stats', version: 1, waiting: 5, in_use: 2, acquire_timeout: 0 };
   const v2 = { ...v1, version: 2, checkout_in_use: 0, checkout_in_use_peak: 20, acquire_in_flight_peak: 48,
     sample_started_unix_ms: 1, peak_counts_valid: true, watermark_bins_json: '[0,512]' };
+  const v3 = { ...v2, version: 3, pool: 'general' };
   const log = emptyLog();
-  for (const fields of [v1, v2]) {
+  for (const fields of [v1, v2, v3]) {
     readLogLine(log, JSON.stringify({ fields }), 123);
     const numeric = numericLogFields(fields);
     const { waiting, in_use, acquire_timeout } = numeric;
@@ -73,4 +74,9 @@ test('revocation pool readers retain numeric v1 and v2 inputs', async () => {
     assert.equal(numeric.watermark_bins_json, undefined);
     assert.deepEqual(log.pool.at(-1)?.fields, numeric);
   }
+  for (const fields of [{ ...v3, pool: 'send_admitted' }, { ...v3, pool: 'unknown' },
+    { ...v2, version: 3 }, { ...v2, pool: 'general' }]) {
+    readLogLine(log, JSON.stringify({ fields }), 124);
+  }
+  assert.equal(log.pool.length, 3);
 });

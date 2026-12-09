@@ -1,4 +1,4 @@
-import type { ChannelsState } from './channels'
+import { markPerformance, STARTUP_MARKS, type ChannelsState } from './channels'
 import type { Navigation, SearchResultTarget } from './navigation'
 import type { NavigationTarget, PanelTarget } from './navigation-url'
 import type { SearchTarget } from './search'
@@ -15,8 +15,18 @@ type KnownTopics = {
 
 export function createWorkspaceController() {
   let recoveredSelection = ''
+  let markedList = false
 
   return {
+    observeListDisplay(state: ChannelsState, waitingForSections: boolean) {
+      if (state.startupPending) markedList = false
+      if (markedList || state.startupPending !== false || (state.channels.length > 0 && waitingForSections)) return
+      markedList = true
+      markPerformance(STARTUP_MARKS.listVisible)
+    },
+    channelForRoute(state: ChannelsState, route: NavigationTarget | null, organizationId: string) {
+      return route?.organizationId === organizationId ? route.channelId : state.selectedId
+    },
     initialize(
       status: ChannelsState['status'],
       organizationId: () => string,
@@ -34,8 +44,9 @@ export function createWorkspaceController() {
       organizationId: () => string,
       selectedId: () => string | null,
       selectHint: (channelId: string) => void,
+      startupPending = false,
     ) {
-      if (status !== 'ready') return
+      if (status !== 'ready' && !startupPending) return
       const target = route()
       if (target?.organizationId !== organizationId()) return
       if (target.channelId && target.channelId !== selectedId()) selectHint(target.channelId)
@@ -56,9 +67,10 @@ export function createWorkspaceController() {
         Boolean(input.replies() && input.activeReplyMessageId() && input.inMemoryReplyAnchor())
       void input.load(skipReplyHint ? { ...route, panel: null } : route)
     },
-    syncSearchAnchor(anchor: { open(result: SearchResultTarget | undefined): unknown } | undefined,
-      result: SearchResultTarget | undefined, closeDrawer: () => void) {
-      anchor?.open(result)
+    syncSearchAnchor(anchor: { open(result: SearchResultTarget | undefined, visit?: symbol): unknown } | undefined,
+      result: SearchResultTarget | undefined, closeDrawer: () => void, visit?: symbol) {
+      if (visit === undefined) anchor?.open(result)
+      else anchor?.open(result, visit)
       if (result) closeDrawer()
     },
     syncDmPanel(

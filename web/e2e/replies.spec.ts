@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test'
 import type { components } from '../src/api-schema.d.ts'
 import { createChannel, secretSafe, signInOwner } from './helpers.ts'
 
@@ -34,14 +34,14 @@ test('same-chain navigation preserves cached scroll and list identity and reveal
   }))]
   const base = `/api/v1/orgs/${orgId}/channels/${channelId}`
   const far = messages[8999]!
-  const timeline: components['schemas']['TimelinePage'] = { history_generation,
-    as_of_seq: 10_001, has_more: false,
+  const timeline: components['schemas']['TimelineProjection'] = { history_generation,
+    as_of_seq: 10_001, observed_seq: 10_001, has_more: false,
     items: [root, far, messages.at(-1)!].map(message => ({ kind: 'message', message })),
   }
-  await page.route(url => url.pathname === `/api/v1/orgs/${orgId}/startup` &&
+  await page.route(url => url.pathname === `/api/v1/orgs/${orgId}/initial-timeline` &&
     url.searchParams.get('channel_id') === channelId, async route => {
     const response = await secretSafe(() => route.fetch())
-    const data = await secretSafe(() => response.json()) as components['schemas']['StartupResponse']
+    const data = await secretSafe(() => response.json()) as components['schemas']['InitialTimelineResponse']
     data.timeline!.page = timeline
     await route.fulfill({ response, json: data })
   })
@@ -61,7 +61,7 @@ test('same-chain navigation preserves cached scroll and list identity and reveal
     const after = Number(url.searchParams.get('after_seq') ?? 0)
     reads.push({ anchor: url.pathname.split('/').at(-2)!, after })
     const pageMessages = messages.filter(m => m.created_seq > after).slice(0, Number(url.searchParams.get('limit') ?? 50))
-    const data: components['schemas']['ReplyChainPage'] = { history_generation, as_of_seq: (pageMessages).at(-1)?.created_seq ?? 0,
+    const data: components['schemas']['ReplyChainPage'] = { history_generation, as_of_seq: (pageMessages).at(-1)?.created_seq ?? 0, observed_seq: (pageMessages).at(-1)?.created_seq ?? 0,
       root_id: root.id, chain_version: messages.at(-1)!.version, messages: pageMessages, has_more: pageMessages.at(-1)!.created_seq < 10_001,
     }
     if (after === 150 && heldRead) await heldRead
@@ -245,6 +245,21 @@ test('open a reply chain from a Message, send a reply, receive a live update fro
     await expect(page.getByRole('heading', { level: 1, name: channelName, exact: true })).toBeVisible()
     await expect(page.getByTestId('live-status')).toHaveAttribute('data-live', 'true')
 
+    const moveViewport = async (scroll: Locator, direction: 'top' | 'bottom') => {
+      await scroll.hover()
+      const height = await scroll.evaluate(el => el.scrollHeight)
+      await page.mouse.wheel(0, direction === 'top' ? -height : height)
+      await expect.poll(() => scroll.evaluate((el, edge) =>
+        edge === 'top' ? el.scrollTop : el.scrollHeight - el.clientHeight - el.scrollTop, direction)).toBeLessThanOrEqual(1)
+    }
+    const expectReturnFocus = async (opener: Awaited<ReturnType<Locator['elementHandle']>>) => {
+      if (await opener.evaluate(button => button.isConnected)) {
+        await expect.poll(() => opener.evaluate(button => button === document.activeElement)).toBe(true)
+      } else {
+        await expect(mainComposer(page)).toBeFocused()
+      }
+    }
+    const mainScroll = page.locator('#main-content .timeline-scroll')
     // 1. Load the older main-timeline page so the root Message (seq 1, behind 51 replies + 1 Topic summary)
     // is rendered in the Channel timeline, then open its reply chain.
     await page
@@ -254,6 +269,7 @@ test('open a reply chain from a Message, send a reply, receive a live update fro
     const rootRow = page.locator(`#main-content [data-message-id="${rootMsg.id}"]`)
     await expect(rootRow).toContainText('親メッセージ本文')
     const openReplyButton = rootRow.getByRole('button', { name: /返信/ })
+    const opener = await openReplyButton.elementHandle()
     await Promise.all([
       page.waitForResponse(r => r.url().includes('/messages/' + rootMsg.id + '/chain') && r.ok()),
       openReplyButton.click(),
@@ -294,15 +310,12 @@ test('open a reply chain from a Message, send a reply, receive a live update fro
     const livePeerRow = panel.locator(`[data-message-id="${peerMsg.id}"]`)
     await expect(livePeerRow).toBeInViewport()
     await expect(livePeerRow).toContainText('Bobからのライブ返信')
-    await page.locator('#main-content .timeline-scroll').evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')) })
+    await moveViewport(mainScroll, 'top')
     await expect(rootRow.getByRole('button', { name: '返信 53件›', exact: true })).toBeVisible()
 
     // 4b. Scroll up (unpinned): live reply from second user stays below viewport and exposes 新着 1件 ↓
     const replyScroll = panel.locator('.reply-panel__scroll')
-    await replyScroll.evaluate((el) => {
-      el.scrollTop = 0
-      el.dispatchEvent(new Event('scroll'))
-    })
+    await moveViewport(replyScroll, 'top')
     await expect(panel.locator(`[data-message-id="${rootMsg.id}"]`)).toBeInViewport()
     await expect(panel.locator(`[data-message-id="${rootMsg.id}"]`)).toContainText('親メッセージ本文')
     const unpinnedPeerMsg = await sendApiMessage(peerContext.request, {
@@ -316,18 +329,18 @@ test('open a reply chain from a Message, send a reply, receive a live update fro
     await newArrivalsButton.click()
     await expect(unpinnedPeerRow).toBeInViewport()
     await expect(newArrivalsButton).toHaveCount(0)
-    await page.locator('#main-content .timeline-scroll').evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')) })
+    await moveViewport(mainScroll, 'top')
     await expect(rootRow.getByRole('button', { name: '返信 54件›', exact: true })).toBeVisible()
 
-    // 5. Close with × returns focus to the opener button and removes the panel from the URL
+    // 5. Close with × restores focus to the original opener when its virtual row survived.
     await panel.getByRole('button', { name: 'パネルを閉じる(Esc)', exact: true }).click()
     await expect(panel).toHaveCount(0)
     await expect(page).toHaveURL(new RegExp(`/o/${orgId}/c/${channelId}$`))
-    await expect(mainComposer(page)).toBeFocused()
+    await expectReturnFocus(opener)
 
     // 6. Open a Reply chain from the Topic view and close with ×
     const topicSummary = page.locator(`#main-content button[data-topic-id="${topicRoot.topic_id}"]`)
-    await page.locator('#main-content .timeline-scroll').evaluate(el => { el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event('scroll')) })
+    await moveViewport(mainScroll, 'bottom')
     await expect(topicSummary).toBeVisible()
     await Promise.all([
       page.waitForResponse(r => r.url().includes('/topics/' + topicRoot.topic_id + '/messages') && r.ok()),
@@ -339,9 +352,10 @@ test('open a reply chain from a Message, send a reply, receive a live update fro
     await expect(mainComposer(page)).toBeFocused()
 
     const topicMessageRow = page.locator(`#main-content [data-message-id="${topicRoot.id}"]`)
-    await page.locator('#main-content .topic-view__scroll').evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')) })
+    await moveViewport(page.locator('#main-content .topic-view__scroll'), 'top')
     await expect(topicMessageRow).toContainText('トピック内の親メッセージ')
     const topicReplyOpener = topicMessageRow.getByRole('button', { name: /返信/ })
+    const topicOpener = await topicReplyOpener.elementHandle()
     await Promise.all([
       page.waitForResponse(r => r.url().includes('/messages/' + topicRoot.id + '/chain') && r.ok()),
       topicReplyOpener.click(),
@@ -353,7 +367,7 @@ test('open a reply chain from a Message, send a reply, receive a live update fro
     )
     await expect(replyComposer(page)).toBeFocused()
     // Early history rows are mounted only after scrolling the virtualized panel to that page.
-    await panel.locator('.reply-panel__scroll').evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')) })
+    await moveViewport(panel.locator('.reply-panel__scroll'), 'top')
     await expect(panel.locator(`[data-message-id="${topicRoot.id}"]`)).toContainText(
       'トピック内の親メッセージ',
     )
@@ -368,9 +382,9 @@ test('open a reply chain from a Message, send a reply, receive a live update fro
       .locator('[data-message-id]')
       .filter({ hasText: 'トピック返信パネルからの追記' })
     await expect(confirmedTopicReply).toBeInViewport()
-    await page.locator('#main-content .topic-view__scroll').evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')) })
+    await moveViewport(page.locator('#main-content .topic-view__scroll'), 'top')
     await expect(topicMessageRow.getByRole('button', { name: '返信 50件›', exact: true })).toBeVisible()
-    await panel.locator('.reply-panel__scroll').evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')) })
+    await moveViewport(panel.locator('.reply-panel__scroll'), 'top')
 
     // 6b. Confirmed rows in ReplyPanel expose 返信 / 返信 n件› and Enter/R on a focused reply row replaces the chain and focuses the Reply Composer
     const panelTopicRootItem = panel.locator(`[data-message-id="${topicRoot.id}"]`)
@@ -384,7 +398,7 @@ test('open a reply chain from a Message, send a reply, receive a live update fro
       new RegExp(`/o/${orgId}/c/${channelId}/t/${topicRoot.topic_id}\\?panel=reply:${topicReply.id}$`),
     )
     await expect(replyComposer(page)).toBeFocused()
-    await panel.locator('.reply-panel__scroll').evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')) })
+    await moveViewport(panel.locator('.reply-panel__scroll'), 'top')
     await expect(panelTopicRootItem).toHaveClass(/reply-panel__item--root/)
 
     // A URL-driven change to another anchor in this chain updates the controller and
@@ -415,7 +429,7 @@ test('open a reply chain from a Message, send a reply, receive a live update fro
     await panel.getByRole('button', { name: 'パネルを閉じる(Esc)', exact: true }).click()
     await expect(panel).toHaveCount(0)
     await expect(page).toHaveURL(new RegExp(`/o/${orgId}/c/${channelId}/t/${topicRoot.topic_id}$`))
-    await expect(mainComposer(page)).toBeFocused()
+    await expectReturnFocus(topicOpener)
 
     // 7. Keyboard path: Shift+Tab from a non-empty Topic Composer reaches the roving tabindex=0 Message row, R opens Reply chain without clearing draft, Esc restores focus
     const latestTopicRow = page.locator('#main-content .ui-message-row[data-focusable="true"]').last()
@@ -455,7 +469,7 @@ test('open a reply chain from a Message, send a reply, receive a live update fro
     await expect(page.getByRole('heading', { level: 1, name: channelName, exact: true })).toBeVisible()
     await expect(panel).toBeVisible()
     await expect(panel.getByRole('button', { name: 'さらに返信を読み込む', exact: true })).toBeEnabled()
-    await panel.locator('.reply-panel__scroll').evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')) })
+    await moveViewport(panel.locator('.reply-panel__scroll'), 'top')
     await expect(panel.locator(`[data-message-id="${rootMsg.id}"]`)).toContainText('親メッセージ本文')
     await expect(panel.locator(`[data-message-id="${firstReply.id}"]`)).toContainText('既存の返信-01')
     expect(await panel.locator('[data-message-id]').count()).toBeLessThan(40)

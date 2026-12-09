@@ -50,10 +50,11 @@ async fn old_history(pool: &PgPool) -> (Uuid, Uuid) {
 async fn legacy_wire(pool: &PgPool, org: Uuid, channel: Uuid) -> Vec<u8> {
     let sql = mentions::page_sql(
         r#"SELECT l.event_seq,l.kind,l.message_id,l.source_topic_id,l.destination_topic_id,l.operation_id,
-                  false AS duplicate,l.channel_id AS log_channel_id,
+                  false AS duplicate,l.channel_id AS log_channel_id, 0::bigint AS state_reactions_version,
                   m.id,m.channel_id,m.seq,m.version,m.deleted,m.client_message_id,m.sender,m.body,m.topic_id,
                   m.reply_to_id AS reply_to,m.reply_root_id,
-                  to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at
+                  to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
+                  NULL::text AS edited_at
            FROM (SELECT * FROM channel_log WHERE organization_id=$1 AND channel_id=$2
                  AND event_seq>0 AND event_seq<=3 ORDER BY event_seq LIMIT 50) l
            LEFT JOIN messages m ON m.organization_id=l.organization_id AND m.channel_id=l.channel_id
@@ -97,6 +98,7 @@ async fn create_cutover_preserves_mixed_replay_wire_bytes(pool: PgPool) {
     let (org, channel) = old_history(&pool).await;
     let before = legacy_wire(&pool, org, channel).await;
     cutover(&pool).await.unwrap();
+    migrate_after(&pool, "202611260620_create_from_messages.sql").await;
     let restricted = crate::test_app_pool(pool.clone()).await;
     assert_eq!(
         wire(replay_page(&restricted, org, channel, 0, 3).await.unwrap()),

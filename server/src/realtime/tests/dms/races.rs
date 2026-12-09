@@ -84,7 +84,10 @@ async fn dm_deactivation_first_blocks_both_sender_directions_and_denies_without_
         )
         .await;
         assert_eq!(r.status(), StatusCode::OK);
-        assert_eq!(body(r).await["messages"], json!([history.clone()]));
+        assert_eq!(
+            body(r).await["messages"],
+            json!([crate::test_support::with_empty_reactions(history.clone())])
+        );
         let r = request(
             &f.app,
             "PUT",

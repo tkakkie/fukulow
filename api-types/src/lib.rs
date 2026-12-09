@@ -11,6 +11,14 @@ pub struct Mention {
     pub name: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ReactionCount {
+    pub emoji: String,
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub count: i64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct Message {
@@ -20,7 +28,7 @@ pub struct Message {
     /// Immutable creation position in the Channel log.
     #[cfg_attr(feature = "openapi", schema(minimum = 1))]
     pub created_seq: i64,
-    /// Last Channel event position affecting this state.
+    /// Last Channel event position affecting the body, Topic or deleted state.
     #[cfg_attr(feature = "openapi", schema(minimum = 1))]
     pub version: i64,
     pub deleted: bool,
@@ -32,6 +40,10 @@ pub struct Message {
     pub body: Option<String>,
     #[cfg_attr(feature = "openapi", schema(format = DateTime))]
     pub created_at: String,
+    /// UTC timestamp of the last Edit. Omitted for unedited Messages and tombstones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(format = DateTime, nullable = false))]
+    pub edited_at: Option<String>,
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub topic_id: Option<Uuid>,
     /// Confirmed parent Message; null for a non-Reply.
@@ -44,6 +56,43 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub mentions: Option<Vec<Mention>>,
+    /// Current Reaction counts for a live Message when hydrated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false, max_items = 20))]
+    pub reactions: Option<Vec<ReactionCount>>,
+    /// The authenticated viewer's emoji at the same Reaction version, on per-viewer reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false, max_items = 20))]
+    pub my_reactions: Option<Vec<String>>,
+    /// Last Reaction event position, or zero if the Message has never had a Reaction change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false, minimum = 0))]
+    pub reactions_version: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ReactionResponse {
+    pub history_generation: Uuid,
+    pub operation_id: Uuid,
+    pub message_id: Uuid,
+    pub member_id: Uuid,
+    pub emoji: String,
+    /// Outcome of this operation, including on a retry.
+    pub present: bool,
+    /// Position allocated by the original operation, null for a no-op.
+    #[cfg_attr(feature = "openapi", schema(required = true, minimum = 1))]
+    pub operation_event_seq: Option<i64>,
+    #[cfg_attr(feature = "openapi", schema(minimum = 0))]
+    pub reactions_version: i64,
+    /// Channel position observed alongside the current Reaction state.
+    #[cfg_attr(feature = "openapi", schema(minimum = 0))]
+    pub observed_seq: i64,
+    #[cfg_attr(feature = "openapi", schema(max_items = 20))]
+    pub reactions: Vec<ReactionCount>,
+    #[cfg_attr(feature = "openapi", schema(max_items = 20))]
+    pub my_reactions: Vec<String>,
+    pub deleted: bool,
 }
 
 /// Idempotency key: (organization, sender, client_message_id), derived from the session.
@@ -65,6 +114,42 @@ pub struct SendMessageRequest {
     /// Confirmed parent in this Organization/Channel. Omitted/null is a non-Reply.
     /// A Reply inherits its parent's Topic; topic_name must be omitted/null.
     pub reply_to: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct EditMessageRequest {
+    pub history_generation: Option<Uuid>,
+    pub operation_id: Uuid,
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub expected_version: i64,
+    /// 1..=4000 Unicode scalar values; no NUL or whitespace-only body. Stored without trimming.
+    #[cfg_attr(feature = "openapi", schema(min_length = 1, max_length = 4000))]
+    pub body: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct DeleteMessageRequest {
+    pub history_generation: Option<Uuid>,
+    pub operation_id: Uuid,
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub expected_version: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct MessageMutationResponse {
+    pub operation_id: Uuid,
+    /// Version from this operation's original outcome, including on a retry.
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub outcome_version: i64,
+    /// Deleted state from this operation's original outcome, including on a retry.
+    pub outcome_deleted: bool,
+    /// Current Message or tombstone, which may be newer than the original outcome.
+    pub message: Message,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -103,12 +188,21 @@ pub struct MessagePage {
     /// Trusted committed event watermark; usable as the initial bootstrap cursor.
     #[cfg_attr(feature = "openapi", schema(minimum = 0))]
     pub as_of_seq: i64,
+    /// Committed Channel position seen by the page snapshot, even for a fixed as_of_seq.
+    #[serde(default = "missing_observed_seq")]
+    #[cfg_attr(feature = "openapi", schema(required = true, minimum = 0))]
+    pub observed_seq: i64,
     /// Always ascending created_seq (newest last), including latest and before_seq pages.
     pub messages: Vec<Message>,
     /// More messages exist in the queried direction (older for latest/before_seq,
     /// newer for after_seq). Continue after_seq with the last created_seq or before_seq
     /// with the first created_seq; continue the latest page toward older messages with before_seq.
     pub has_more: bool,
+}
+
+// An absent observation must fall below every valid coverage start.
+fn missing_observed_seq() -> i64 {
+    -1
 }
 
 /// Bounded ascending Channel log page, with the same envelopes as WebSocket replay.
@@ -188,6 +282,39 @@ pub struct MessageMoveEvent {
     pub source_topic_id: Option<Uuid>,
     pub destination_topic_id: Uuid,
     pub operation_id: Uuid,
+}
+
+/// A Reaction position carrying its original delta and the current aggregate.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct MessageReactionEvent {
+    #[serde(rename = "type")]
+    pub event_type: MessageEventType,
+    pub kind: ReactionEventKind,
+    pub history_generation: Uuid,
+    pub channel_id: Uuid,
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub seq: i64,
+    pub message_id: Uuid,
+    pub actor_member_id: Uuid,
+    pub emoji: String,
+    pub present: bool,
+    pub operation_id: Uuid,
+    /// The current Reaction version, which may be ahead of this replayed position.
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub reactions_version: i64,
+    pub deleted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false, max_items = 20))]
+    pub reactions: Option<Vec<ReactionCount>>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ReactionEventKind {
+    Reaction,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -271,4 +398,6 @@ pub enum ServerEvent {
     },
     #[serde(untagged)]
     Move(MessageMoveEvent),
+    #[serde(untagged)]
+    Reaction(MessageReactionEvent),
 }

@@ -76,6 +76,7 @@ fn measure_live_frame_serialization_and_sharing() {
         sender: Uuid::new_v4(),
         body: Some("日本語 \"quoted\"\\\n".repeat(64)),
         created_at: "2026-11-15T00:00:00Z".into(),
+        edited_at: None,
         topic_id: Some(Uuid::new_v4()),
         reply_to: Some(Uuid::new_v4()),
         reply_root_id: Some(Uuid::new_v4()),
@@ -83,6 +84,9 @@ fn measure_live_frame_serialization_and_sharing() {
             member_id: Uuid::new_v4(),
             name: "Current name".into(),
         }]),
+        reactions: None,
+        my_reactions: None,
+        reactions_version: None,
     };
     eprintln!(
         "body_bytes={} frame_bytes={}",

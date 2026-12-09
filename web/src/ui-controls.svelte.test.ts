@@ -291,6 +291,7 @@ describe('MessageRow.svelte timestamp formatting (#833)', () => {
     const instance = mount(MessageRow, {
       target: host as unknown as Element,
       props: {
+        bodyId: 'test-message',
         body: '本文',
         createdAt: iso,
       },
@@ -308,7 +309,7 @@ describe('MessageRow.svelte timestamp formatting (#833)', () => {
   function renderedTime(createdAt: string): string | null | undefined {
     const host = dom.doc.createElement('div')
     dom.doc.body.appendChild(host)
-    const row = mount(MessageRow, { target: host as unknown as Element, props: { body: '本文', createdAt } })
+    const row = mount(MessageRow, { target: host as unknown as Element, props: { bodyId: 'test-message', body: '本文', createdAt } })
     flushSync()
     const text = host.querySelector('time.ui-message-row__time')?.textContent
     void unmount(row)
@@ -366,7 +367,7 @@ describe('MessageRow.svelte timestamp formatting (#833)', () => {
       dom.doc.body.appendChild(hostTokyo)
       const tokyoRow = mount(MessageRow, {
         target: hostTokyo as unknown as Element,
-        props: { body: '本文', createdAt: iso },
+        props: { bodyId: 'test-message', body: '本文', createdAt: iso },
       })
       flushSync()
       expect(hostTokyo.querySelector('time.ui-message-row__time')?.textContent).toBe('2026/1/2 12:04:05')
@@ -377,7 +378,7 @@ describe('MessageRow.svelte timestamp formatting (#833)', () => {
       dom.doc.body.appendChild(hostLa)
       const laRow = mount(MessageRow, {
         target: hostLa as unknown as Element,
-        props: { body: '本文', createdAt: iso },
+        props: { bodyId: 'test-message', body: '本文', createdAt: iso },
       })
       flushSync()
       expect(hostLa.querySelector('time.ui-message-row__time')?.textContent).toBe('2026/1/1 19:04:05')

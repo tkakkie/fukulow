@@ -8,11 +8,12 @@ import {
   holdPageSockets,
   installSocketCloseHook,
   inviteAndSignInPeerViaUi,
+  panelOpener,
   type Message,
   releasePageSockets,
   secretSafe,
   sendFixtureMessage,
-  type StartupResponse,
+  type InitialTimelineResponse,
   type TimelinePage,
   type TopicPage,
   type TopicSummaryResponse,
@@ -98,7 +99,7 @@ test('Invite and Guest visibility', async ({ browser, baseURL }) => {
     // Owner grants one initial Channel via the UI Member panel; Guest reloads and sees only that granted Channel.
     await ownerPage.reload()
     await ownerPage.getByRole('button', { name: `# ${initialGranted.name}`, exact: true }).click()
-    await ownerPage.getByRole('button', { name: 'パネルを開く(⌘.)', exact: true }).click()
+    await panelOpener(ownerPage).click()
     await ownerPage.getByRole('tab', { name: 'メンバー', exact: true }).click()
     const memberPanel = ownerPage.getByRole('region', { name: 'チャンネルのメンバー', exact: true })
     await memberPanel.getByRole('button', { name: `${guest.name}を追加`, exact: true }).click()
@@ -288,18 +289,17 @@ test('Main-timeline paging (P2, P5)', async ({ browser, baseURL }) => {
 
     const initialTimelineRespPromise = ownerPage.waitForResponse((res) => {
       const url = new URL(res.url())
-      return (
-        res.request().method() === 'GET' &&
-        url.pathname === `/api/v1/orgs/${orgId}/startup` &&
-        url.searchParams.get('channel_id') === channel.id
+      // Staged startup may fall back from a slow /initial-timeline to the Channel's /timeline (#1367).
+      return res.ok() && res.request().method() === 'GET' && (
+        (url.pathname === `/api/v1/orgs/${orgId}/initial-timeline` && url.searchParams.get('channel_id') === channel.id) ||
+        (url.pathname === `/api/v1/orgs/${orgId}/channels/${channel.id}/timeline` && !url.searchParams.has('before_position'))
       )
     })
     await ownerPage.goto(`/o/${orgId}/c/${channel.id}`)
     await peerPage.goto(`/o/${orgId}/c/${channel.id}`)
     const initialTimelineResp = await initialTimelineRespPromise
-    expect(initialTimelineResp.ok()).toBe(true)
-    const initialStartup = (await secretSafe(() => initialTimelineResp.json())) as StartupResponse
-    const initialTimelinePage = initialStartup.timeline!.page
+    const initialBody = (await secretSafe(() => initialTimelineResp.json())) as InitialTimelineResponse | TimelinePage
+    const initialTimelinePage = 'timeline' in initialBody ? initialBody.timeline!.page : initialBody
     const initialWatermark = initialTimelinePage.as_of_seq
     expect(initialWatermark).toBe(lastSeededMsg!.created_seq)
 
@@ -703,7 +703,7 @@ test('Unread (P8)', async ({ browser, baseURL }) => {
 
     await ownerPage.reload()
     await ownerPage.getByRole('button', { name: `# ${lobbyChannel.name}`, exact: true }).click()
-    await ownerPage.getByRole('button', { name: 'パネルを開く(⌘.)', exact: true }).click()
+    await panelOpener(ownerPage).click()
     await ownerPage.getByRole('tab', { name: 'メンバー', exact: true }).click()
     const memberPanel = ownerPage.getByRole('region', { name: 'チャンネルのメンバー', exact: true })
     await memberPanel.getByRole('button', { name: `${guest.name}を追加`, exact: true }).click()

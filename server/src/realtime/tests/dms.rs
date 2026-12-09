@@ -1,10 +1,11 @@
 use super::{hooks::Phase, *};
+use crate::test_support::http::body;
 
 mod denials;
 mod open_grants;
 mod races;
 
-async fn open(f: &Fixture, peer: Uuid) -> Uuid {
+pub(super) async fn open(f: &Fixture, peer: Uuid) -> Uuid {
     let r = request(
         &f.app,
         "POST",
@@ -217,10 +218,6 @@ async fn dm_two_client_discovery_without_notices_sees_delayed_send_commit_and_re
     subscribe(&mut reconnected, c, 0).await;
     assert_eq!(event(&mut reconnected).await["message"], canonical);
     ready(&mut reconnected, c, 1).await;
-}
-
-async fn body(r: Response) -> Value {
-    serde_json::from_slice(&to_bytes(r.into_body(), 256 * 1024).await.unwrap()).unwrap()
 }
 
 #[fukulow_test::test]

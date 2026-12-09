@@ -1,5 +1,5 @@
 import { setTimeout } from 'node:timers/promises'
-import { expect, type APIRequestContext, type Browser, type BrowserContext, type Page, type WebSocket as ObservedWebSocket } from '@playwright/test'
+import { expect, type APIRequestContext, type Browser, type BrowserContext, type Page, type Response, type WebSocket as ObservedWebSocket } from '@playwright/test'
 import type { components } from '../src/api-schema.d.ts'
 import { secretSafe } from '../e2e/helpers.ts'
 
@@ -17,6 +17,7 @@ export type InviteResponse = components['schemas']['InviteResponse']
 export type Message = components['schemas']['Message']
 export type ReadPosition = components['schemas']['ReadPosition']
 export type Role = components['schemas']['Role']
+export type InitialTimelineResponse = components['schemas']['InitialTimelineResponse']
 export type SendMessageRequest = components['schemas']['SendMessageRequest']
 export type SetupStatus = components['schemas']['SetupStatus']
 export type StartupResponse = components['schemas']['StartupResponse']
@@ -26,6 +27,9 @@ export type TopicSummaryResponse = components['schemas']['TopicSummaryResponse']
 export type UnreadChannel = components['schemas']['UnreadChannel']
 
 export const owner = { email: 'owner@example.com', password: 'correct horse battery' }
+
+export const panelOpener = (page: Page) =>
+  page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/ })
 
 export function requireSetupToken(): string {
   if (!process.env.E2E_SETUP_TOKEN) throw new Error('Set E2E_SETUP_TOKEN for the disposable stack')
@@ -204,26 +208,29 @@ export async function sendApiMessage(
 }
 
 export async function waitForChannelListLoad(page: Page, action: () => Promise<unknown>): Promise<UnreadChannel[]> {
-  const responses: Promise<UnreadChannel[]>[] = []
-  const onResponse = (res: import('@playwright/test').Response) => {
-    if (res.request().method() === 'GET' && /\/api\/v1\/orgs\/[^/]+\/channels$/.test(new URL(res.url()).pathname)) {
-      responses.push(
-        (async () => {
-          expect(res.ok()).toBe(true)
-          const body = (await secretSafe(() => res.json())) as ChannelList
-          return body.channels
-        })(),
-      )
+  let latest: { response: Response; endpoint: string } | undefined
+  const onResponse = (response: Response) => {
+    if (response.request().method() !== 'GET' || !response.ok()) return
+    const { pathname, searchParams } = new URL(response.url())
+    const endpoint = /^\/api\/v1\/orgs\/[^/]+\/(startup|channels)$/.exec(pathname)?.[1]
+    if (endpoint === 'channels' && searchParams.size !== 0
+      && !(searchParams.size === 1 && searchParams.has('history_generation'))) return
+    if (endpoint) {
+      latest = { response, endpoint }
     }
   }
   page.on('response', onResponse)
   try {
     await action()
-    await expect.poll(() => responses.length).toBeGreaterThanOrEqual(2)
-    const results = await Promise.all(responses)
-    await expect(page.locator('#channel-content')).toBeVisible()
-    await expect(page.locator('#channel-content [aria-label="チャンネルを読み込み中"]')).toHaveCount(0)
-    return results.at(-1)!
+    // An empty list is valid for a Guest. Require a successful snapshot as well as the rendered column.
+    await expect.poll(() => latest !== undefined, { message: 'Expected a successful Channel list response' }).toBe(true)
+    const column = page.locator('#channel-content')
+    await expect(column).toBeVisible()
+    await expect(column.locator('[aria-label="チャンネルを読み込み中"]')).toHaveCount(0)
+    await expect(column.getByText('チャンネルを読み込めませんでした。', { exact: true })).toHaveCount(0)
+    const { response, endpoint } = latest!
+    const body = await secretSafe(() => response.json())
+    return endpoint === 'startup' ? (body as StartupResponse).channel_list.channels : (body as ChannelList).channels
   } finally {
     page.off('response', onResponse)
   }

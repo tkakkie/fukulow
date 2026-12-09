@@ -7,13 +7,13 @@ import test from 'node:test';
 import { stages } from '../harness-core/stages.ts';
 import { diagnosticMode } from './diagnostic-mode.ts';
 import type { Seeded } from './fixture.ts';
-import { armInvalid, infrastructureFailure, judge, type Measurement, type Result } from './judge.ts';
+import { armInvalid, firstArmInvalid, infrastructureFailure, judge, rehearsalChecks, statusFlags, type Measurement, type Result } from './judge.ts';
 import { storage } from './measure.ts';
 import type { Lane } from './metrics.ts';
 import { moveInterval, plan, rehearsalCell, rehearsalPlan, rehearsalSeconds, rehearsalSteps, stepId, steps, type Plan, type Step } from './plan.ts';
 import { render } from './report.ts';
 import { selectRun } from './run-selection.ts';
-import { canRerun, diagnosticStatusChecks, firstArmInvalid, generator, k6Started, rehearsalChecks, scheduledWork, statusFlags } from './run.ts';
+import { canRerun, diagnosticStatusChecks, generator, k6Started, scheduledWork } from './run.ts';
 import type { Stack } from '../slice5/stack.ts';
 import { workloadOptions } from './workload-options.ts';
 

@@ -37,12 +37,13 @@ impl LiveMessage {
             },
         }
         let frame = match &event.payload {
-            log::Payload::Create(message) => serde_json::to_string(&Event::Message {
+            log::Payload::State(state) => serde_json::to_string(&Event::Message {
                 seq: event.seq,
-                kind: fukulow_api::MessageStateKind::Create,
-                message,
+                kind: state.kind,
+                message: &state.message,
             }),
             log::Payload::Move(event) => serde_json::to_string(event),
+            log::Payload::Reaction(event) => serde_json::to_string(event),
         }?
         .into();
         Ok(Self { event, frame })

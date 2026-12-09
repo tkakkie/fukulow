@@ -113,7 +113,7 @@ fn load_older_splices_prepend_and_trim_the_main_window_tail() -> serde_json::Res
     let page = |request: &Value, first, last, has_more| {
         json!({
             "type": "history_result", "request": request,
-            "page": { "history_generation": id, "as_of_seq": as_of, "has_more": has_more,
+            "page": { "history_generation": id, "as_of_seq": as_of, "observed_seq": as_of, "has_more": has_more,
                 "messages": (first..=last).map(|seq| message(seq, seq)).collect::<Vec<_>>() }
         })
     };
@@ -182,6 +182,7 @@ fn message_delta_matches_populated_message_and_tombstone() -> serde_json::Result
         sender: Uuid::from_u128(6),
         deleted: false,
         body: Some("Message body".into()),
+        edited_at: Some("2026-12-08T03:04:05.123456Z".into()),
         topic_id: Some(Uuid::from_u128(7)),
         reply_to: Some(Uuid::from_u128(8)),
         reply_root_id: Some(Uuid::from_u128(9)),
@@ -189,6 +190,12 @@ fn message_delta_matches_populated_message_and_tombstone() -> serde_json::Result
             member_id: Uuid::from_u128(10),
             name: "Mentioned Member".into(),
         }]),
+        reactions: Some(vec![ReactionCount {
+            emoji: "👍".into(),
+            count: 2,
+        }]),
+        my_reactions: Some(vec!["👍".into()]),
+        reactions_version: Some(4),
         ..tombstone.clone()
     };
     let mut bodies = Bodies::default();
@@ -302,6 +309,7 @@ fn channel_patch_metadata_matches_the_channel_view() -> serde_json::Result<()> {
         mutation_seq: 3,
         move_seq: Some(4),
         move_epoch: Some(5),
+        reactions: Rc::default(),
         moved_roots: Rc::default(),
         retired_move_through: 0,
         messages: Rc::new(vec![message(1, 1)]),
@@ -367,7 +375,7 @@ fn deltas_omit_unchanged_arrays_reuse_messages_and_intern_bodies_once() -> Resul
         message
     };
     let history = step(
-        json!({"type":"history_result", "request":3, "page":{"history_generation":Uuid::nil(),"as_of_seq":1,"messages":[message(1)], "has_more":false}}),
+        json!({"type":"history_result", "request":3, "page":{"history_generation":Uuid::nil(),"as_of_seq": 1, "observed_seq": 1,"messages":[message(1)], "has_more":false}}),
     )?;
     assert_eq!(history["bodies"], json!(["one body"]));
     assert_eq!(

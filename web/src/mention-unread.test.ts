@@ -99,9 +99,9 @@ it('Move refetches Unread and Mention unread at a covering watermark and preserv
   c.unreadApi.listChannels.mockReturnValueOnce(stale.promise).mockReturnValueOnce(fresh.promise)
   const pending = c.unread.refresh(); await flush()
   const topic = { ...destination, first_seq: 1, message_count: 2 }
-  c.unreadApi.getTopicSummary.mockResolvedValue(ok({ history_generation, as_of_seq: 4, topic }))
-  c.topicsApi.listTimeline.mockResolvedValue(ok({ history_generation, as_of_seq: 4, has_more: false, items: [{ kind: 'topic', topic }] }))
-  c.topicsApi.listTopicMessages.mockResolvedValue(ok({ history_generation, as_of_seq: 4, has_more: false, messages: [{ ...mentioned(1, 'T'), version: 4 }, mentioned(2, 'T')] }))
+  c.unreadApi.getTopicSummary.mockResolvedValue(ok({ history_generation, as_of_seq: 4, observed_seq: 4, topic }))
+  c.topicsApi.listTimeline.mockResolvedValue(ok({ authors: { identities: [] }, history_generation, as_of_seq: 4, observed_seq: 4, has_more: false, items: [{ kind: 'topic', topic }] }))
+  c.topicsApi.listTopicMessages.mockResolvedValue(ok({ history_generation, as_of_seq: 4, observed_seq: 4, has_more: false, messages: [{ ...mentioned(1, 'T'), version: 4 }, mentioned(2, 'T')] }))
   c.handlers[0].onEvent(event)
   expect(c.unread.get('A')).toMatchObject({ unreadCount: null, mentionUnreadCount: null })
   stale.resolve(ok({ history_generation, channels: c.rows })); await pending; await flush()
@@ -121,15 +121,15 @@ it('a Move can revive a held empty Topic without resetting its Unread or Mention
   const absent = { ok: false as const, kind: 'http' as const, status: 404, error: 'topic_not_found' }
   c.unreadApi.getTopicSummary.mockResolvedValue(absent)
   c.topicsApi.listTopicMessages.mockResolvedValue(absent)
-  c.topicsApi.listTimeline.mockResolvedValue(ok({ history_generation, as_of_seq: 4, has_more: false, items: [] }))
+  c.topicsApi.listTimeline.mockResolvedValue(ok({ authors: { identities: [] }, history_generation, as_of_seq: 4, observed_seq: 4, has_more: false, items: [] }))
   c.rows[0] = row({ as_of_seq: 4 })
   c.handlers[0].onEvent({ ...moveEvent(4, 'id2'), source_topic_id: 'T', destination_topic_id: 'U' }); await flush()
   expect(c.unread.get('A').topics.T).toMatchObject({ position: 1, stopped: true, unreadCount: null, mentionUnreadCount: null })
 
   const revived = { ...source, latest_message: { ...mentioned(2, 'T'), version: 5 } }
-  c.unreadApi.getTopicSummary.mockResolvedValue(ok({ history_generation, as_of_seq: 5, topic: revived }))
-  c.topicsApi.listTopicMessages.mockResolvedValue(ok({ history_generation, as_of_seq: 5, has_more: false, messages: [revived.latest_message] }))
-  c.topicsApi.listTimeline.mockResolvedValue(ok({ history_generation, as_of_seq: 5, has_more: false, items: [{ kind: 'topic', topic: revived }] }))
+  c.unreadApi.getTopicSummary.mockResolvedValue(ok({ history_generation, as_of_seq: 5, observed_seq: 5, topic: revived }))
+  c.topicsApi.listTopicMessages.mockResolvedValue(ok({ history_generation, as_of_seq: 5, observed_seq: 5, has_more: false, messages: [revived.latest_message] }))
+  c.topicsApi.listTimeline.mockResolvedValue(ok({ authors: { identities: [] }, history_generation, as_of_seq: 5, observed_seq: 5, has_more: false, items: [{ kind: 'topic', topic: revived }] }))
   c.rows[0] = row({ as_of_seq: 5 })
   c.handlers[0].onEvent({ ...moveEvent(5, 'id2'), source_topic_id: 'U', destination_topic_id: 'T' }); await flush()
   expect(c.unread.get('A').topics.T).toMatchObject({ position: 1, stopped: false, unreadCount: 1, mentionUnreadCount: 1 })
@@ -169,7 +169,7 @@ it.each(['mention_unread_count', 'main_mention_unread_count'] as const)('Mention
 it('Mention coverage rejects an Unread-only Topic response and recovers both fields', async () => {
   const c = client(); await c.boot()
   const t = { ...summary('T', 5, 5, 0) }; Reflect.deleteProperty(t, 'mention_unread_count')
-  c.unreadApi.getTopicSummary.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 5, topic: t }))
+  c.unreadApi.getTopicSummary.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 5, observed_seq: 5, topic: t }))
   c.handlers[0].onClose(1006); await vi.advanceTimersByTimeAsync(250); c.handlers.at(-1)!.onReady(); await flush()
   expect(c.unread.get('A').topics.T).toMatchObject({ mentionUnreadCount: null, error: true })
   await vi.advanceTimersByTimeAsync(500)
@@ -193,10 +193,10 @@ it('Mention eviction stays unresolved until sufficient baselines and retains no 
 
 it('Mention Topic projection minima are independent of Unread and never rise on an equal stale response', async () => {
   const c = client(); await c.boot()
-  c.topicsApi.listTopics.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, has_more: true, topics: [{ ...summary('T', 2, 0, 3), mention_unread_count: 0 }] }))
+  c.topicsApi.listTopics.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, observed_seq: 3, has_more: true, topics: [{ ...summary('T', 2, 0, 3), mention_unread_count: 0 }] }))
   await c.topics.loadList('A'); await flush()
   expect(c.unread.get('A').topics.T).toMatchObject({ unreadCount: 1, mentionUnreadCount: 0 })
-  c.topicsApi.listTopics.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, has_more: false, topics: [{ ...summary('T', 2, 0, 0), mention_unread_count: 1 }] }))
+  c.topicsApi.listTopics.mockResolvedValueOnce(ok({ history_generation: '00000000-0000-4000-8000-000000000515', as_of_seq: 3, observed_seq: 3, has_more: false, topics: [{ ...summary('T', 2, 0, 0), mention_unread_count: 1 }] }))
   await c.topics.loadList('A'); await flush()
   expect(c.unread.get('A').topics.T).toMatchObject({ unreadCount: 0, mentionUnreadCount: 0 })
   expect(c.topics.get('A').topics.find(t => t.topicId === 'T')?.baseline?.summary.mention_unread_count).toBe(0)
@@ -241,7 +241,14 @@ it('Unread replaces Mention evidence by version for edits and tombstones of the 
   expect(c.unread.get('A').main.mentionUnreadCount).toBe(1)
   c.event({ ...mentioned(4), version: 6 }); await flush()
   expect(c.unread.get('A').main.mentionUnreadCount).toBe(2)
+  const covering = deferred<Result<ChannelList>>()
+  c.unreadApi.listChannels.mockReturnValueOnce(covering.promise)
   c.event({ ...mentioned(4), version: 7, deleted: true }); await flush()
+  expect(c.unread.get('A').main).toMatchObject({ unreadCount: null, mentionUnreadCount: null })
+  covering.resolve(ok({ history_generation: mentioned(4).history_generation, channels: [
+    row({ as_of_seq: 7, main_mention_unread_count: 1, mention_unread_count: 3 }),
+  ] }))
+  await flush()
   expect(c.unread.get('A').main).toMatchObject({ unreadCount: 1, mentionUnreadCount: 1 })
   await c.sync.close()
 })

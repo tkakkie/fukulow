@@ -23,12 +23,23 @@ pub enum MessageError {
     HistoryGenerationChanged,
     SnapshotExpired,
     MoveNotAllowed,
+    DeleteNotAllowed,
+    EditNotAllowed,
     ChannelArchived,
+    MessageDeleted,
+    EmojiUnknown,
+    ReactionNotOwn,
+    ReactionLimit,
+    ReactionThrottled(u64),
+    ReactionLimiterUnavailable,
+    ReactionWritesDisabled,
+    MessageWritesDisabled,
     VersionConflict,
     OperationConflict,
     ChainTooLarge,
     Conflict,
     AdmissionRejected,
+    SendAdmissionUnavailable,
     PreparationFailed,
     ProjectionAdmissionRejected,
     /// Over the per-Member send limit: seconds until the next token.
@@ -68,7 +79,17 @@ impl MessageError {
             Self::HistoryGenerationChanged => Self::HistoryGenerationChanged,
             Self::SnapshotExpired => Self::SnapshotExpired,
             Self::MoveNotAllowed => Self::MoveNotAllowed,
+            Self::DeleteNotAllowed => Self::DeleteNotAllowed,
+            Self::EditNotAllowed => Self::EditNotAllowed,
             Self::ChannelArchived => Self::ChannelArchived,
+            Self::MessageDeleted => Self::MessageDeleted,
+            Self::EmojiUnknown => Self::EmojiUnknown,
+            Self::ReactionNotOwn => Self::ReactionNotOwn,
+            Self::ReactionLimit => Self::ReactionLimit,
+            Self::ReactionThrottled(seconds) => Self::ReactionThrottled(*seconds),
+            Self::ReactionLimiterUnavailable => Self::ReactionLimiterUnavailable,
+            Self::ReactionWritesDisabled => Self::ReactionWritesDisabled,
+            Self::MessageWritesDisabled => Self::MessageWritesDisabled,
             Self::VersionConflict => Self::VersionConflict,
             Self::OperationConflict => Self::OperationConflict,
             Self::ChainTooLarge => Self::ChainTooLarge,
@@ -77,7 +98,8 @@ impl MessageError {
             Self::ProjectionAdmissionRejected => Self::ProjectionAdmissionRejected,
             Self::Throttled(seconds) => Self::Throttled(*seconds),
             Self::LimiterSaturated => Self::LimiterSaturated,
-            Self::Internal(_)
+            Self::SendAdmissionUnavailable
+            | Self::Internal(_)
             | Self::DmDatabase(_)
             | Self::PreparationFailed
             | Self::ReplayedFailure => Self::ReplayedFailure,
@@ -118,8 +140,34 @@ impl IntoResponse for MessageError {
             Self::HistoryGenerationChanged => (StatusCode::CONFLICT, "history_generation_changed"),
             Self::SnapshotExpired => (StatusCode::CONFLICT, "snapshot_expired"),
             Self::MoveNotAllowed => (StatusCode::FORBIDDEN, "move_not_allowed"),
+            Self::DeleteNotAllowed => (StatusCode::FORBIDDEN, "delete_not_allowed"),
+            Self::EditNotAllowed => (StatusCode::FORBIDDEN, "edit_not_allowed"),
             Self::VersionConflict => (StatusCode::CONFLICT, "version_conflict"),
             Self::ChannelArchived => (StatusCode::CONFLICT, "channel_archived"),
+            Self::MessageDeleted => (StatusCode::CONFLICT, "message_deleted"),
+            Self::EmojiUnknown => (StatusCode::UNPROCESSABLE_ENTITY, "emoji_unknown"),
+            Self::ReactionNotOwn => (StatusCode::FORBIDDEN, "reaction_not_own"),
+            Self::ReactionLimit => (StatusCode::UNPROCESSABLE_ENTITY, "reaction_limit"),
+            Self::ReactionThrottled(seconds) => {
+                return retry_later(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    seconds,
+                    "reaction_rate_limited",
+                );
+            }
+            Self::ReactionLimiterUnavailable => {
+                return retry_later(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    1,
+                    "reaction limiter unavailable",
+                );
+            }
+            Self::ReactionWritesDisabled => {
+                (StatusCode::SERVICE_UNAVAILABLE, "reaction_writes_disabled")
+            }
+            Self::MessageWritesDisabled => {
+                (StatusCode::SERVICE_UNAVAILABLE, "message_writes_disabled")
+            }
             Self::OperationConflict => (StatusCode::CONFLICT, "operation_conflict"),
             Self::ChainTooLarge => (StatusCode::CONFLICT, "chain_too_large"),
             Self::InvalidInput => (StatusCode::BAD_REQUEST, "invalid input"),
@@ -156,6 +204,14 @@ impl IntoResponse for MessageError {
                     StatusCode::SERVICE_UNAVAILABLE,
                     1,
                     "send limiter unavailable",
+                );
+            }
+            Self::SendAdmissionUnavailable => {
+                crate::observability::admission(crate::observability::Admission::SendPreflightPool);
+                return retry_later(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    rand::random_range(1..=5_u64),
+                    "send admission unavailable",
                 );
             }
             rejection @ (Self::AdmissionRejected | Self::ProjectionAdmissionRejected) => {

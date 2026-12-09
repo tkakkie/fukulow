@@ -122,7 +122,7 @@ async function check() {
   'organizations', (SELECT json_agg(to_jsonb(t) - 'history_generation' ORDER BY organization_id) FROM organizations t),
   'accounts', (SELECT json_agg(t ORDER BY id) FROM accounts t),
   'members', (SELECT json_agg(t ORDER BY organization_id, id) FROM users t),
-  'messages', (SELECT json_agg(to_jsonb(t) - 'version' - 'send_digest' - 'deleted' ORDER BY organization_id, id) FROM messages t),
+  'messages', (SELECT json_agg(to_jsonb(t) - 'version' - 'send_digest' - 'deleted' - 'reactions_version' - 'edited_at' ORDER BY organization_id, id) FROM messages t),
   'sessions', (SELECT json_agg(t ORDER BY token_hash) FROM account_sessions t))`))
 
   const archiveEnv = { PATH: env.PATH }
@@ -139,8 +139,10 @@ volumes:
     name: ${project}-data
 `)
     const revision = execFileSync('git', ['rev-parse', oldRevision], { cwd, env: archiveEnv, encoding: 'utf8' }).trim()
-    const archive = execFileSync('git', ['archive', revision], { cwd, env: archiveEnv, maxBuffer: 32 * 1024 * 1024 })
-    execFileSync('tar', ['-x', '-C', source], { env: archiveEnv, input: archive })
+    // Write the archive to a file: the tree outgrew an in-memory buffer.
+    const archive = `${source}.tar`
+    execFileSync('git', ['archive', '--output', archive, revision], { cwd, env: archiveEnv })
+    execFileSync('tar', ['-x', '-f', archive, '-C', source], { env: archiveEnv })
     const oldConfig = JSON.parse(docker([...compose, '-f', join(source, 'compose.yml'), 'config', '--format', 'json']))
     const hasMigrate = Object.hasOwn(oldConfig.services, 'migrate')
     writeFileSync(mainOverride, `services:
@@ -207,7 +209,7 @@ ${hasMigrate ? `  migrate:\n    image: ${oldImage}\n` : ''}volumes:
     }
     dc('exec', '-T', 'app', 'fukulow-server', 'probe')
     assert.deepEqual(snapshot(), before)
-    assert.equal(sql("SELECT count(*) FROM messages WHERE version = seq AND octet_length(send_digest) = 32 AND deleted IS FALSE"), '1')
+    assert.equal(sql("SELECT count(*) FROM messages WHERE version = seq AND octet_length(send_digest) = 32 AND deleted IS FALSE AND edited_at IS NULL"), '1')
     await request(url, `/orgs/${organization}/me`, undefined, session.token)
     // An older/newer binary must fail before listening, even with the same row count.
     sql('UPDATE _sqlx_migrations SET version = version + 1 WHERE version = (SELECT max(version) FROM _sqlx_migrations)')
@@ -230,7 +232,8 @@ ${hasMigrate ? `  migrate:\n    image: ${oldImage}\n` : ''}volumes:
     assert.ok(Number.isSafeInteger(createdSeq) && createdSeq > 0)
     const historyGeneration = sql(`SELECT history_generation FROM organizations WHERE organization_id='${organization}'`)
     assert.match(historyGeneration, /^[0-9a-f-]{36}$/)
-    upgraded = { ...upgraded, history_generation: historyGeneration }
+    // A Message without Reactions is served with empty Reaction state at version 0 (#629).
+    upgraded = { reactions: [], my_reactions: [], reactions_version: 0, ...upgraded, history_generation: historyGeneration }
     assert.deepEqual(history.messages, [upgraded])
     assert.equal(history.history_generation, historyGeneration)
     assert.equal(history.as_of_seq, createdSeq)
@@ -243,7 +246,9 @@ ${hasMigrate ? `  migrate:\n    image: ${oldImage}\n` : ''}volumes:
     const upgradedMessage = await request(url, `/orgs/${organization}/channels/${channel.id}/messages`,
       { body: 'Sent after read-only upgrade and restart', client_message_id: randomUUID() }, session.token, 201)
     const upgradedHistory = await request(url, `/orgs/${organization}/channels/${channel.id}/messages`, undefined, session.token)
-    assert.deepEqual(upgradedHistory.messages, [upgraded, upgradedMessage])
+    // The send response is not Reaction-hydrated; history reads are.
+    const hydrated = { reactions: [], my_reactions: [], reactions_version: 0, ...upgradedMessage }
+    assert.deepEqual(upgradedHistory.messages, [upgraded, hydrated])
     assert.equal(docker(['diff', dc('ps', '-q', 'app')]), '')
     for (const statement of [
       'ALTER TABLE users DISABLE TRIGGER protect_member_identity',

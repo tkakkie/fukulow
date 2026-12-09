@@ -13,6 +13,7 @@ use tower::ServiceExt;
 
 mod access;
 mod archive;
+mod order_failure;
 mod races;
 mod rest;
 mod storage;

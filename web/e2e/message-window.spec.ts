@@ -50,7 +50,7 @@ test('bounded timelines keep keyboard navigation and anchors across refetch and 
   })
 
   await expect(main.getByRole('button', { name: '以前のメッセージを読み込む', exact: true })).toBeEnabled()
-  await scroll.evaluate(el => { el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event('scroll')) })
+  await expect.poll(() => scroll.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1)
   const cdp = await page.context().newCDPSession(page)
   await cdp.send('Performance.enable')
   const beforeMetrics = await cdp.send('Performance.getMetrics')
@@ -68,20 +68,22 @@ test('bounded timelines keep keyboard navigation and anchors across refetch and 
   expect(dom).toBeLessThan(40)
   await keyboardWindow(page, '#main-content', composer)
   await composer.fill('窓を越えた送信')
-  // #1298: a POST that finishes after the WebSocket confirmation can still scroll to the bottom.
   const [response] = await Promise.all([
     page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === `${base}/messages`),
     main.getByRole('button', { name: '送信', exact: true }).click(),
   ])
   expect(response.status()).toBe(201)
   const ownMessage = await secretSafe(() => response.json()) as Message
-  // #1298: a stale scroll event can cancel the submit jump even when the confirmed row is mounted.
   await expect(scroll.locator(`[data-message-id="${ownMessage.id}"][data-confirmed-seq]`)).toBeAttached()
   await expect(composer).toBeFocused()
-  await scroll.evaluate(el => { el.scrollTop = el.scrollHeight / 2; el.dispatchEvent(new Event('scroll')) })
+  await expect.poll(() => scroll.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1)
+  await scroll.hover()
+  await page.mouse.wheel(0, -(await scroll.evaluate(el => el.scrollTop / 2)))
+  await expect.poll(() => scroll.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeGreaterThan(64)
   const anchor = await stableAnchor(scroll)
   await batch(450, i => ({ body: `未ピン到着 ${i}` }))
-  await expect(main.getByRole('button', { name: '新着 450件 ↓', exact: true })).toBeVisible()
+  // POSTs confirm persistence. Under CPU throttling, browser catch-up can take about 46 s.
+  await expect(main.getByRole('button', { name: '新着 450件 ↓', exact: true })).toBeVisible({ timeout: 60_000 })
   const anchorAfter = scroll.locator(`[data-message-id="${anchor.id}"]`)
   await expect(anchorAfter).toBeAttached()
   const offsetAfter = await anchorAfter.evaluate(el =>
@@ -125,7 +127,8 @@ test('bounded timelines keep keyboard navigation and anchors across refetch and 
     await expect(main.locator('.topic-view__item').last()).toContainText('トピック')
     await navigate(`/o/${org}/c/${channel.id}?panel=reply:${root.id}`)
     await expect(panel.getByRole('button', { name: 'さらに返信を読み込む', exact: true })).toBeEnabled()
-    await panel.locator('.reply-panel__scroll').evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')) })
+    await panel.locator('.reply-panel__scroll').hover()
+    await page.mouse.wheel(0, -50000)
     await expect(panel.locator(`[data-message-id="${root.id}"]`)).toBeAttached()
   }
   const frames = await page.evaluate(() => {

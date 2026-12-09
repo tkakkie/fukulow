@@ -7,6 +7,12 @@ use crate::{AppState, auth::Auth};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+pub(super) struct Window {
+    pub generation: Uuid,
+    pub as_of_seq: i64,
+    pub observed_seq: i64,
+}
+
 /// Check visibility before returning the pending history snapshot read.
 /// The cheap check runs eagerly so a denied caller never takes a watermark slot;
 /// wrap only the returned read in `within_work_deadline`. Admission resolves prior
@@ -18,7 +24,7 @@ pub(super) async fn prepare_snapshot<T>(
     requested: Option<Uuid>,
     fixed_w: Option<i64>,
     before_page: impl AsyncFnOnce(&mut PgConnection) -> Result<(), MessageError>,
-    body: impl AsyncFnOnce(&mut PgConnection, Uuid, i64) -> Result<T, MessageError>,
+    body: impl AsyncFnOnce(&mut PgConnection, Window) -> Result<T, MessageError>,
 ) -> Result<impl Future<Output = Result<T, MessageError>>, MessageError> {
     let organization = auth.identity.organization.organization_id;
     let member = (auth.identity.member.id, auth.membership_revision);
@@ -32,8 +38,8 @@ pub(super) async fn prepare_snapshot<T>(
             async |tx: &mut PgConnection| {
                 require_visible(&mut *tx, organization, member, channel).await?;
                 before_page(tx).await?;
-                let (generation, w) = page(tx, organization, channel, requested, fixed_w).await?;
-                body(tx, generation, w).await
+                let window = page(tx, organization, channel, requested, fixed_w).await?;
+                body(tx, window).await
             },
         )
         .await
@@ -48,7 +54,7 @@ pub(super) async fn page(
     channel: Uuid,
     requested: Option<Uuid>,
     fixed_w: Option<i64>,
-) -> Result<(Uuid, i64), MessageError> {
+) -> Result<Window, MessageError> {
     let generation = validate(tx, organization, channel, requested, None).await?;
     let (latest, floor) = sqlx::query_as::<_, (i64, i64)>(
         "SELECT seq, mutation_seq FROM channel_message_sequences WHERE organization_id=$1 AND channel_id=$2",
@@ -62,7 +68,11 @@ pub(super) async fn page(
     }
     #[cfg(test)]
     super::tests::history::pause(channel, "snapshot").await;
-    Ok((generation, w))
+    Ok(Window {
+        generation,
+        as_of_seq: w,
+        observed_seq: latest,
+    })
 }
 
 /// Call after authorization in the same fresh snapshot as the page data.
@@ -73,7 +83,7 @@ pub(crate) async fn validate(
     requested: Option<Uuid>,
     fixed_w: Option<i64>,
 ) -> Result<Uuid, MessageError> {
-    let generation = crate::auth::history::generation(tx, organization).await?;
+    let generation = crate::auth::organizations::generation(tx, organization).await?;
     if requested.is_some_and(|requested| requested != generation) {
         return Err(MessageError::HistoryGenerationChanged);
     }
@@ -100,7 +110,7 @@ pub(crate) async fn authorized_generation(
     let sql = format!(
         "SELECT ({}) AS visible, ({}) AS history_generation",
         crate::channels::member_visibility_sql(false),
-        crate::auth::history::GENERATION_SQL
+        crate::auth::organizations::GENERATION_SQL
     );
     let (visible, generation): (Option<bool>, Option<Uuid>) =
         crate::database::organization_statement(

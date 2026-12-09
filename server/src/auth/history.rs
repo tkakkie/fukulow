@@ -1,18 +1,7 @@
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-pub(crate) const GENERATION_SQL: &str =
-    "SELECT history_generation FROM organizations WHERE organization_id=$1";
-
-pub(crate) async fn generation(
-    tx: &mut PgConnection,
-    organization: Uuid,
-) -> Result<Uuid, sqlx::Error> {
-    sqlx::query_scalar(GENERATION_SQL)
-        .bind(organization)
-        .fetch_one(tx)
-        .await
-}
+use super::organizations::generation;
 
 pub(crate) async fn validate(
     tx: &mut PgConnection,

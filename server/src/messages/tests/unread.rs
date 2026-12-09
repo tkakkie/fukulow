@@ -1,5 +1,6 @@
 use super::*;
 
+mod admission;
 pub(crate) mod baseline;
 
 async fn channels(app: &Router, token: &str) -> Value {
@@ -416,4 +417,12 @@ async fn unread_topic_counts_respect_w_and_current_persisted_positions(pool: PgP
     assert_eq!(after["topics"][0]["last_seq"], 2);
     assert_eq!(after["topics"][0]["read_seq"], 3);
     assert_eq!(after["topics"][0]["unread_count"], 0);
+}
+
+mod snapshots;
+
+pub(crate) use snapshots::{enable_snapshot_fixture, pause_snapshot_mark, set_snapshot_visibility};
+
+pub(crate) async fn snapshot_pause(member: Uuid, phase: &'static str) {
+    snapshots::GATES.pause((member, phase)).await;
 }

@@ -10,14 +10,15 @@ import {
 import type { DraftStore } from './drafts'
 import * as api from './api'
 import { createRequestDeadlines } from './request-deadlines'
-import type { ListMessagesQuery, Message, MessagePage, Result, SendMessageRequest } from './api'
+import type { ListMessagesQuery, Message, MessagePage, ReactionResponse, Result, SendMessageRequest } from './api'
 import { connectRealtime, type Connection, type RealtimeHandlers } from './realtime'
 import { createCore, inputMessages } from '#sync-core'
 import { accessOutcome, syncDelay } from './core-wasm'
+import { clearMessageFormatCache, clearMessageFormatCacheForDeletedBodies, discardPendingMessageFormats } from './message-format'
 import { messageBodyError, topicNameError } from './message-rules'
 import { createSendObservers, type SendObserver, type SubmitReceipt } from './send-observers'
 import type { SyncCore } from './protocol-types'
-import type { AccessLifetime, ChannelState, Effect, HistoryObservation, HistoryObservationResult, Input, MoveVersion } from './protocol-types'
+import type { AccessLifetime, ChannelState, Effect, HistoryObservation, HistoryObservationResult, Input, MoveVersion, ReactionUpdates } from './protocol-types'
 
 export { foldTopicName, MESSAGE_BODY_MAX, messageBodyError, TOPIC_NAME_MAX, topicNameError } from './message-rules'
 export type { ChannelComposerState, TopicComposerState }
@@ -42,6 +43,7 @@ export type SyncOptions = {
   checkMembership?: () => Promise<Result<unknown>>
   api?: TimelineApi
   connect?: (handlers: RealtimeHandlers) => Connection
+  connectGate?: Promise<void>
   newId?: () => string
   onSessionEnded?: () => void
   reportSyncAccess?: (result: Result<unknown>, source?: SyncAccessSource) => void
@@ -75,7 +77,8 @@ export type TimelineState = {
   olderError: boolean
 }
 
-type SyncListener = (changedChannels: ReadonlySet<string>, records?: ReadonlyMap<string, Message[]>, moves?: readonly MoveVersion[]) => void
+type SyncListener = (changedChannels: ReadonlySet<string>, records?: ReadonlyMap<string, Message[]>,
+  moves?: readonly MoveVersion[], reactionUpdates?: ReactionUpdates, mutations?: ReadonlySet<string>) => void
 
 /** One controller per signed-in session; subscribers only observe, never control its lifetime. */
 export function createSync(options: SyncOptions) {
@@ -108,6 +111,10 @@ export function createSync(options: SyncOptions) {
   const noticeListeners = new Set<(notice: ActivityNotice, connection: number) => void>()
   const inputListeners = new Set<(input: Input, result: ReturnType<SyncCore['step']>, previous: ReturnType<SyncCore['get']>) => void>()
   const listeners = new Set<SyncListener>()
+  const viewports = new Map<string, Set<{ retire(): void; records(messages: Message[]): void }>>()
+  function retireViewports(channel: string) {
+    viewports.get(channel)?.forEach(viewport => viewport.retire())
+  }
   const channelListeners = new Map<string, Set<() => void>>()
   const timelines = new Map<string, ReturnType<typeof timeline>>()
   const olderErrors = new Set<string>()
@@ -146,7 +153,10 @@ export function createSync(options: SyncOptions) {
       input = { ...input, refreshMentionNames: true }
     const previous = state
     if (input.type === 'session_start' || input.type === 'session_replaced') sessionEpoch++
-    if (input.type === 'unwatch') sendObservers.closeChannel(input.channel)
+    if (input.type === 'unwatch') {
+      retireViewports(input.channel)
+      sendObservers.closeChannel(input.channel)
+    }
     if (input.type === 'stop') {
       composerDrafts.detachSubmitted((channel, id) => {
         const request = previous.channels[channel]?.pending.find(p => p.clientMessageId === id)?.request
@@ -156,6 +166,12 @@ export function createSync(options: SyncOptions) {
     const previousRequest = input.type === 'history_failed' ? core.request(input.request) : undefined
     const result = core.step(input)
     state = core.get()
+    if (state.historyEpoch !== previous.historyEpoch) clearMessageFormatCache()
+    else {
+      if (result.deletedBodies) clearMessageFormatCacheForDeletedBodies(result.deletedBodies, result.learnedDeletion === true)
+      const confirmed = result.sendTransitions?.flatMap(t => t.confirmation === 'confirmed' ? [t.client_message_id] : [])
+      if (confirmed?.length) discardPendingMessageFormats(confirmed)
+    }
     if (input.type === 'session_start' || input.type === 'session_replaced' || input.type === 'stop') {
       for (const channel of Object.keys(previous.channels)) channelAccess.setUnavailable(channel, false)
     }
@@ -188,6 +204,7 @@ export function createSync(options: SyncOptions) {
     const extraChanged = new Set<string>()
     let notifyChangedComposers: (() => void) | undefined
     if (input.type === 'session_start' || input.type === 'session_replaced' || input.type === 'stop') {
+      clearMessageFormatCache()
       for (const channel of olderErrors) extraChanged.add(channel)
       olderErrors.clear()
       pendingTopics.clear()
@@ -215,8 +232,33 @@ export function createSync(options: SyncOptions) {
         }
       }
     }
+    for (const [channel, listeners] of viewports) {
+      const before = previous.channels[channel], after = state.channels[channel]
+      if (state.historyEpoch !== previous.historyEpoch || input.type === 'session_replaced' || state.running !== previous.running ||
+          state.organization !== previous.organization || after?.state === 'unavailable' ||
+          (before?.cursor != null && after?.cursor === null)) retireViewports(channel)
+      const records = result.records.get(channel)
+      if (records) {
+        const arrivals = records.filter(message => message.version === message.created_seq &&
+          message.created_seq > (before?.cursor ?? Infinity))
+        listeners.forEach(listener => listener.records(arrivals))
+      }
+    }
     if (result.sendTransitions) sendObservers.publish(result.sendTransitions, channelAccess.isBlocked)
-    if (result.stateChanged) listeners.forEach(l => l(result.changedChannels, result.records, result.moves))
+    if (result.stateChanged) {
+      let mutations: Set<string> | undefined
+      if (input.type === 'history_result' || input.type === 'settle_history') {
+        for (const records of result.records.values()) for (const message of records) if (message.deleted) {
+          ;(mutations ??= new Set()).add(message.id)
+        }
+      } else {
+        const events = input.type === 'event' ? [input.event] : input.type === 'events_result' ? input.page.events : []
+        for (const event of events) if (event.type === 'message' && 'message' in event && (event.kind !== 'create' || event.message.deleted)) {
+          ;(mutations ??= new Set()).add(event.message.id)
+        }
+      }
+      listeners.forEach(l => l(result.changedChannels, result.records, result.moves, result.reactionUpdates, mutations))
+    }
     for (const channel of result.changedChannels) {
       channelListeners.get(channel)?.forEach(l => l())
     }
@@ -232,6 +274,12 @@ export function createSync(options: SyncOptions) {
     let decision: HistoryObservationResult | undefined
     void dispatch(input, result => { decision = result.historyObservation })
     return decision
+  }
+
+  function settleHistory(channel: string, messages: Message[], observedSeq?: number,
+    observe?: (result: ReturnType<SyncCore['step']>) => void) {
+    if (channelAccess.isRevoked(channel)) return Promise.resolve()
+    return dispatch({ type: 'settle_history', channel, messages, observed_seq: observedSeq }, observe)
   }
 
   async function request<T>(run: () => Promise<Result<T>>): Promise<Result<T>> {
@@ -291,6 +339,11 @@ export function createSync(options: SyncOptions) {
   async function execute(effect: Effect): Promise<void> {
     switch (effect.type) {
       case 'connect': {
+        if (options.connectGate) {
+          const epoch = sessionEpoch
+          await options.connectGate
+          if (epoch !== sessionEpoch || !state.running || state.connection !== effect.id || state.organization !== 'available') break
+        }
         socket?.transport.close()
         try {
           let opened = false
@@ -515,7 +568,7 @@ export function createSync(options: SyncOptions) {
         snapshot = {
           // Content visibility depends on the base; subscription confirmation drives the separate live indicator.
           status: c?.state === 'unavailable' ? 'unavailable' : c?.historyError ? 'error' : c && c.cursor !== null ? 'ready' : 'loading',
-          messages: revoked ? [] : c?.messages ?? [],
+          messages: revoked ? [] : (c?.messages ?? []).filter(message => !message.deleted),
           pending: (c?.pending ?? []).map(p => ({
             clientMessageId: p.clientMessageId,
             body: p.body,
@@ -536,6 +589,16 @@ export function createSync(options: SyncOptions) {
       composer: {
         get: (): ChannelComposerState => composerDrafts.getChannel(channel),
         subscribe: (listener: () => void) => composerDrafts.subscribe(channelTarget, listener),
+      },
+      observeViewport(retire: () => void, records: (messages: Message[]) => void) {
+        let listeners = viewports.get(channel)
+        if (!listeners) viewports.set(channel, listeners = new Set())
+        const viewport = { retire, records }
+        listeners.add(viewport)
+        return () => {
+          listeners.delete(viewport)
+          if (listeners.size === 0) viewports.delete(channel)
+        }
       },
       loadLatest: () => channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'refresh', channel }),
       loadOlder: () => channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'load_older', channel }),
@@ -567,8 +630,29 @@ export function createSync(options: SyncOptions) {
     }
   }
 
+  async function reactionBaselineStale(channel: string, observedSeq?: number, awaitBootstrap = true) {
+    const bootstrapping = () => {
+      const c = state.channels[channel]
+      return c?.cursor === null && c.latest !== undefined && c.watched && c.state !== 'unavailable'
+    }
+    if (awaitBootstrap && bootstrapping()) {
+      await new Promise<void>(resolve => {
+        const check = () => {
+          if (bootstrapping()) return
+          listeners.delete(check)
+          resolve()
+        }
+        listeners.add(check)
+      })
+    }
+    return core.reactionBaselineStale(channel, observedSeq)
+  }
+
   const stopAccess = channelAccess.subscribe(change => {
-    if (change.kind === 'revoke') sendObservers.closeChannel(change.channelId)
+    if (change.kind === 'revoke') {
+      retireViewports(change.channelId)
+      sendObservers.closeChannel(change.channelId)
+    }
     if (change.kind === 'grant' && change.wasRevoked && state.running && state.channels[change.channelId]) {
       void dispatch({ type: 'channel_reset', channel: change.channelId })
       return
@@ -620,8 +704,17 @@ export function createSync(options: SyncOptions) {
     observeHistoryGeneration(generation?: string) {
       return dispatchObservation({ type: 'history_generation', generation }) !== 'reset'
     },
-    settleHistory: (channel: string, messages: Message[]) =>
-      channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'settle_history', channel, messages }),
+    reactionBaselineStale,
+    messageKnownDeleted: (channel: string, messageId: string) => core.messageKnownDeleted(channel, messageId),
+    applyReactionAck: (channel: string, response: ReactionResponse, issue: number, subscription: number) =>
+      channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'reaction_ack', channel, response, issue, subscription }),
+    settleHistory,
+    settleProjection(channel: string, messages: Message[], observedSeq: number) {
+      // Send proof can cancel placement synchronously, before the projection has rows to receive these updates.
+      let reactions: ReactionUpdates[string] = {}
+      void settleHistory(channel, messages, observedSeq, result => { reactions = result.reactionUpdates?.[channel] ?? {} })
+      return reactions
+    },
     hasUnsavedChanges(): boolean {
       return composerDrafts.hasDrafts() || core.hasPending()
     },

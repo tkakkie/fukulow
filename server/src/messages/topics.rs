@@ -10,12 +10,9 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use super::{
-    ListMessagesQuery, Message, MessageError, MessagePage, ValidateListMessages, history, mentions,
-    no_store_json,
-    page::DirectionalPage,
-    reject_dm_topics,
-    row::{MESSAGE_COLUMNS, message_from_row},
-    valid_page_limit,
+    ListMessagesQuery, Message, MessageError, MessagePage, ValidateListMessages,
+    authors::AuthorIdentities, history, mentions, no_store_json, page::DirectionalPage,
+    reactions::read, reject_dm_topics, row::MESSAGE_COLUMNS, valid_page_limit,
 };
 use crate::{
     AppState,
@@ -52,19 +49,49 @@ pub enum TimelineItem {
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
-pub struct TimelinePage {
+pub struct TimelineProjection {
     pub history_generation: Uuid,
     pub as_of_seq: i64,
+    /// Committed Channel position observed in the same snapshot as this page.
+    #[schema(minimum = 0)]
+    pub observed_seq: i64,
     /// Ascending W-relative positions. Continue older from the first or newer from the last.
     pub items: Vec<TimelineItem>,
     /// More items exist at W in the requested direction (older for the initial page).
     pub has_more: bool,
 }
 
+impl TimelineProjection {
+    pub(super) fn senders(&self) -> Vec<Uuid> {
+        let mut senders: Vec<_> = self
+            .items
+            .iter()
+            .map(|item| match item {
+                TimelineItem::Message { message } => message.sender,
+                TimelineItem::Topic { topic } => topic.latest_message.sender,
+            })
+            .collect();
+        senders.sort_unstable();
+        senders.dedup();
+        senders
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct TimelinePage {
+    #[serde(flatten)]
+    pub projection: TimelineProjection,
+    /// Readable display identities for distinct senders represented in this page.
+    pub authors: AuthorIdentities,
+}
+
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct TopicPage {
     pub history_generation: Uuid,
     pub as_of_seq: i64,
+    /// Committed Channel position observed in the same snapshot as this page.
+    #[schema(minimum = 0)]
+    pub observed_seq: i64,
     /// Ascending W-relative positions. Continue older from the first or newer from the last.
     pub topics: Vec<TopicSummary>,
     /// More Topics exist at W in the requested direction (older for the initial page).
@@ -75,11 +102,14 @@ pub struct TopicPage {
 pub struct TopicSummaryResponse {
     pub history_generation: Uuid,
     pub as_of_seq: i64,
+    /// Committed Channel position observed in the same snapshot as this summary.
+    #[schema(minimum = 0)]
+    pub observed_seq: i64,
     pub topic: TopicSummary,
 }
 
 /// A fixed immutable-Message projection; never an unfiltered sync-cursor page.
-#[derive(Debug, Serialize, Deserialize, IntoParams, ToSchema)]
+#[derive(Debug, Default, Serialize, Deserialize, IntoParams, ToSchema)]
 #[into_params(parameter_in = Query)]
 pub struct ListProjectionQuery {
     pub history_generation: Option<Uuid>,
@@ -103,8 +133,12 @@ pub struct ListProjectionQuery {
 }
 
 impl ListProjectionQuery {
+    fn page_limit(&self) -> u16 {
+        self.limit.unwrap_or(50)
+    }
+
     fn validate(&self) -> Result<u16, MessageError> {
-        let limit = self.limit.unwrap_or(50);
+        let limit = self.page_limit();
         if !valid_page_limit(limit)
             || self.as_of_seq.is_some_and(|w| w < 0)
             || self.before_position.is_some_and(|p| p < 1)
@@ -182,12 +216,12 @@ pub(super) async fn record(
     Ok(())
 }
 
-pub(super) async fn repair_after_move(
+pub(super) async fn repair_membership(
     tx: &mut sqlx::PgConnection,
     organization: Uuid,
     channel: Uuid,
     source: Option<Uuid>,
-    destination: Uuid,
+    destination: Option<Uuid>,
     count: i64,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
@@ -206,6 +240,21 @@ pub(super) async fn repair_after_move(
     .execute(tx)
     .await?;
     Ok(())
+}
+
+pub(super) fn history_page_sql(ascending: bool) -> String {
+    let (comparison, order) = if ascending {
+        (">", "ASC")
+    } else {
+        ("<=", "DESC")
+    };
+    let sql = format!(
+        "SELECT {columns}, reactions_version \
+         FROM messages WHERE organization_id = $1 AND channel_id = $2 AND topic_id = $3 AND NOT deleted AND seq {comparison} $4 AND seq <= $6 \
+         ORDER BY seq {order} LIMIT $5",
+        columns = MESSAGE_COLUMNS.as_str(),
+    );
+    mentions::page_sql(&sql, &format!("p.seq {order}"))
 }
 
 /// Topic-filtered history is cursor-neutral; use unfiltered GET /messages for gap fill.
@@ -237,37 +286,33 @@ pub async fn topic_history(
         query.history_generation,
         query.as_of_seq,
         async |tx| reject_dm_topics(tx, organization, channel).await,
-        async |tx: &mut sqlx::PgConnection, history_generation, w| {
+        async |tx: &mut sqlx::PgConnection, window| {
             let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM topics WHERE organization_id = $1 AND channel_id = $2 AND id = $3)")
                 .bind(organization).bind(channel).bind(topic).fetch_one(&mut *tx).await?;
             if !exists {
                 return Err(MessageError::TopicNotFound);
             }
             let page = DirectionalPage::new(&query, limit);
-            let (comparison, order) = if page.ascending {
-                (">", "ASC")
-            } else {
-                ("<=", "DESC")
-            };
-            let sql = format!(
-                "SELECT {columns} \
-                FROM messages WHERE organization_id = $1 AND channel_id = $2 AND topic_id = $3 AND seq {comparison} $4 AND seq <= $6 \
-                ORDER BY seq {order} LIMIT $5",
-                columns = MESSAGE_COLUMNS.as_str(),
-            );
-            let sql = mentions::page_sql(&sql, &format!("p.seq {order}"));
+            let sql = history_page_sql(page.ascending);
             let messages = sqlx::query(&sql)
                 .bind(organization)
                 .bind(channel)
                 .bind(topic)
                 .bind(page.cursor)
                 .bind(page.fetch_limit())
-                .bind(w)
-                .try_map(|row| message_from_row(&row))
+                .bind(window.as_of_seq)
+                .try_map(|row| read::message_with_version(&row))
                 .fetch_all(&mut *tx)
                 .await?;
-            let (messages, has_more) = page.finish(messages);
-            Ok(no_store_json(MessagePage { history_generation, as_of_seq: w, messages, has_more }))
+            let (mut messages, has_more) = page.finish(messages);
+            read::hydrate(tx, organization, auth.identity.member.id, messages.iter_mut()).await?;
+            Ok(no_store_json(MessagePage {
+                history_generation: window.generation,
+                as_of_seq: window.as_of_seq,
+                observed_seq: window.observed_seq,
+                messages,
+                has_more,
+            }))
         },
     )
     .await?;

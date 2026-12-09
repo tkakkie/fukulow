@@ -48,7 +48,7 @@ function client(target: Target, { complete = true, organization = 'org', history
     if (!completeFields) Reflect.deleteProperty(value, 'mention_unread_count')
     return value
   }
-  net.pages[id] = ok({ history_generation: currentGeneration, as_of_seq: 1, has_more: false, messages: [first] })
+  net.pages[id] = ok({ history_generation: currentGeneration, as_of_seq: 1, observed_seq: 1, has_more: false, messages: [first] })
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     const { pathname } = new URL(input, 'http://localhost')
     const listPath = `/api/v1/orgs/${organization}/channels`
@@ -75,7 +75,7 @@ function client(target: Target, { complete = true, organization = 'org', history
   const session = createSession({ repliesApi, sectionsApi,
     selfId: 'me', organizationId: organization, onEnded,
     topicsApi: { ...topicsApi!, listTopics: async () => isDm ? http(400, 'dm_topics_not_allowed') :
-      ok({ history_generation: currentGeneration, as_of_seq: 1, has_more: false, topics: [] }) },
+      ok({ history_generation: currentGeneration, as_of_seq: 1, observed_seq: 1, has_more: false, topics: [] }) },
     replyCountsApi: async (channel, body, signal) => {
       const r = await replyCountsApi!(channel, body, signal)
       return r.ok ? ok({ ...r.data, history_generation: currentGeneration }) : r
@@ -126,8 +126,8 @@ function client(target: Target, { complete = true, organization = 'org', history
     rotateHistory() {
       currentGeneration = nextGeneration
       const m = { ...first, history_generation: currentGeneration }
-      net.pages[id] = ok({ history_generation: currentGeneration, as_of_seq: 1, has_more: false, messages: [m] })
-      net.timelines[id] = ok({ history_generation: currentGeneration, as_of_seq: 1, has_more: false, items: [{ kind: 'message', message: m }] })
+      net.pages[id] = ok({ history_generation: currentGeneration, as_of_seq: 1, observed_seq: 1, has_more: false, messages: [m] })
+      net.timelines[id] = ok({ authors: { identities: [] }, history_generation: currentGeneration, as_of_seq: 1, observed_seq: 1, has_more: false, items: [{ kind: 'message', message: m }] })
       session.sync.observeHistoryGeneration(currentGeneration)
     },
   }

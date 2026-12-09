@@ -159,7 +159,7 @@ async fn reply_chain_watermark_saturation_preserves_denial_precedence_and_retry_
     for _ in 0..4 {
         permits.push(
             delivery
-                .admission(&pool)
+                .admission()
                 .acquire(
                     org,
                     private,

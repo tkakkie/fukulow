@@ -70,11 +70,11 @@ test('authoritative totals survive partial history and cold child navigation and
   for (let i = 0; i < 4; i++) children.push(await send(`既存の返信 ${i + 1}`, root.id))
   const child = children.at(-1)!
   // Only a child is loaded in main; the real count endpoint still returns the whole chain.
-  const timeline: components['schemas']['TimelinePage'] = { history_generation: root.history_generation, as_of_seq: children.at(-1)!.created_seq, has_more: false, items: [{ kind: 'message', message: child }] }
-  await page.route(url => url.pathname === `/api/v1/orgs/${org}/startup` &&
+  const timeline: components['schemas']['TimelineProjection'] = { history_generation: root.history_generation, as_of_seq: child.created_seq, observed_seq: child.created_seq, has_more: false, items: [{ kind: 'message', message: child }] }
+  await page.route(url => url.pathname === `/api/v1/orgs/${org}/initial-timeline` &&
     url.searchParams.get('channel_id') === channel.id, async route => {
     const response = await secretSafe(() => route.fetch())
-    const data = await secretSafe(() => response.json()) as components['schemas']['StartupResponse']
+    const data = await secretSafe(() => response.json()) as components['schemas']['InitialTimelineResponse']
     data.timeline!.page = timeline
     await route.fulfill({ response, json: data })
   })
@@ -104,6 +104,7 @@ test('authoritative totals survive partial history and cold child navigation and
     await expect(page.getByTestId('live-status')).toHaveAttribute('data-live', 'true')
     const mainChild = page.locator(`#main-content [data-message-id="${child.id}"]`)
     const panel = page.locator('#panel-content')
+    await expect(page.locator(`#main-content [data-message-id="${root.id}"]`)).toHaveCount(0)
     await expect(panel.locator(`[data-message-id="${root.id}"]`)).toBeVisible()
     await expect(mainChild.getByRole('button', { name: '返信', exact: true })).toBeVisible()
     const live = await send('基準取得後の返信', child.id)

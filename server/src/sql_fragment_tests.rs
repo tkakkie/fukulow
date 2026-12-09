@@ -3,7 +3,7 @@ use crate::{auth, channels, database};
 #[test]
 fn active_members_sql_is_pinned() {
     assert_eq!(
-        auth::ACTIVE_MEMBERS_SQL,
+        auth::member_queries::ACTIVE_MEMBERS_SQL,
         "SELECT id, membership_revision, role FROM users WHERE organization_id = $1 AND deactivated_at IS NULL"
     );
 }
@@ -11,14 +11,17 @@ fn active_members_sql_is_pinned() {
 #[test]
 fn current_member_sql_is_pinned() {
     let read = "SELECT id, membership_revision, role FROM users WHERE organization_id = $1 AND deactivated_at IS NULL AND id = $2 AND membership_revision = $3";
-    assert_eq!(auth::current_member_sql(false), read);
-    assert_eq!(auth::current_member_sql(true), format!("{read} FOR SHARE"));
+    assert_eq!(auth::member_queries::current_member_sql(false), read);
+    assert_eq!(
+        auth::member_queries::current_member_sql(true),
+        format!("{read} FOR SHARE")
+    );
 }
 
 #[test]
 fn candidate_members_sql_is_pinned() {
     assert_eq!(
-        auth::candidate_members_sql(),
+        auth::member_queries::candidate_members_sql(),
         "SELECT id, membership_revision, role FROM users WHERE organization_id = $1 AND deactivated_at IS NULL AND id = ANY($3)"
     );
 }
@@ -26,11 +29,11 @@ fn candidate_members_sql_is_pinned() {
 #[test]
 fn candidate_member_sql_is_pinned() {
     assert_eq!(
-        auth::candidate_member_sql("candidate.id", "candidate.revision"),
+        auth::member_queries::candidate_member_sql("candidate.id", "candidate.revision"),
         "SELECT id, membership_revision, role FROM users WHERE organization_id = $1 AND deactivated_at IS NULL AND id = candidate.id AND membership_revision = candidate.revision"
     );
     assert_eq!(
-        auth::candidate_member_sql("r.member_id", "r.revision"),
+        auth::member_queries::candidate_member_sql("r.member_id", "r.revision"),
         "SELECT id, membership_revision, role FROM users WHERE organization_id = $1 AND deactivated_at IS NULL AND id = r.member_id AND membership_revision = r.revision"
     );
 }
@@ -40,7 +43,7 @@ fn candidate_member_sql_is_pinned() {
 #[test]
 fn notice_members_sql_is_pinned() {
     assert_eq!(
-        auth::notice_members_sql(),
+        auth::member_queries::notice_members_sql(),
         "SELECT u.organization_id,u.id,u.role,u.membership_revision,s.token_hash FROM users u JOIN account_sessions s ON s.account_id=u.account_id WHERE u.deactivated_at IS NULL AND s.expires_at>clock_timestamp()"
     );
 }
@@ -72,7 +75,7 @@ fn channel_manager_roles_sql_is_pinned() {
 #[test]
 fn active_scoped_members_sql_is_pinned() {
     assert_eq!(
-        auth::members::ACTIVE_SCOPED_MEMBERS_SQL,
+        auth::member_queries::ACTIVE_SCOPED_MEMBERS_SQL,
         "SELECT organization_id,id,name,role,membership_revision FROM users WHERE deactivated_at IS NULL"
     );
 }
@@ -80,7 +83,7 @@ fn active_scoped_members_sql_is_pinned() {
 #[test]
 fn retained_identities_sql_is_pinned() {
     assert_eq!(
-        auth::members::RETAINED_IDENTITIES_SQL,
+        auth::member_queries::RETAINED_IDENTITIES_SQL,
         "SELECT organization_id,id,name FROM users WHERE organization_id=$1"
     );
 }
@@ -88,7 +91,7 @@ fn retained_identities_sql_is_pinned() {
 #[test]
 fn member_revisions_sql_is_pinned() {
     assert_eq!(
-        auth::members::MEMBER_REVISIONS_SQL,
+        auth::member_queries::MEMBER_REVISIONS_SQL,
         "SELECT organization_id,id,membership_revision FROM users"
     );
 }
@@ -96,7 +99,7 @@ fn member_revisions_sql_is_pinned() {
 #[test]
 fn generation_sql_is_pinned() {
     assert_eq!(
-        auth::history::GENERATION_SQL,
+        auth::organizations::GENERATION_SQL,
         "SELECT history_generation FROM organizations WHERE organization_id=$1"
     );
 }

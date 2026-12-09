@@ -138,7 +138,7 @@ async fn measure_visibility_reads_and_candidate_plan(pool: PgPool) {
     );
     let sql = format!(
         "SELECT u.id, u.membership_revision FROM UNNEST($3::uuid[], $4::bigint[]) candidate(id, revision) JOIN ({}) u ON u.id = candidate.id AND u.membership_revision = candidate.revision JOIN channels c ON c.organization_id = $1 AND c.id = $2 WHERE c.visibility = 'public' OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.organization_id = c.organization_id AND cm.channel_id = c.id AND cm.member_id = u.id AND cm.membership_revision = u.membership_revision)",
-        auth::ACTIVE_MEMBERS_SQL
+        auth::member_queries::ACTIVE_MEMBERS_SQL
     );
     for count in [1_i64, 128, 1024] {
         let ids: Vec<Uuid> = sqlx::query_scalar(
@@ -153,8 +153,11 @@ async fn measure_visibility_reads_and_candidate_plan(pool: PgPool) {
             let sql = match shape {
                 "old" => sql.clone(),
                 "bounded" => sql.replace(
-                    auth::ACTIVE_MEMBERS_SQL,
-                    &format!("{} AND id=ANY($3)", auth::ACTIVE_MEMBERS_SQL),
+                    auth::member_queries::ACTIVE_MEMBERS_SQL,
+                    &format!(
+                        "{} AND id=ANY($3)",
+                        auth::member_queries::ACTIVE_MEMBERS_SQL
+                    ),
                 ),
                 _ => visible_members_sql(),
             };

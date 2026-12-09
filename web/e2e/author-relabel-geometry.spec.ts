@@ -150,18 +150,28 @@ test('narrow-width sender relabel from メンバー to a long deactivated name c
   const authorsGate = new Promise<void>((resolve) => { releaseAuthors = resolve })
   let authorLookupSeen = false
 
-  // Strip startup-seeded authors (json.timeline.authors) so the row first renders with the メンバー placeholder.
-  await page.route(`**/api/v1/orgs/${org}/startup*`, async (route) => {
+  // Hold sender names until after the row has rendered with the メンバー placeholder.
+  await page.route(url => url.pathname === `/api/v1/orgs/${org}/initial-timeline` &&
+    url.searchParams.get('channel_id') === channel.id, async (route) => {
     const response = await route.fetch()
     if (!response.ok()) {
       await route.fulfill({ response })
       return
     }
-    const json = (await response.json()) as components['schemas']['StartupResponse']
+    const json = (await response.json()) as components['schemas']['InitialTimelineResponse']
     if (json.timeline?.authors) {
       json.timeline.authors = { identities: [] }
     }
     await route.fulfill({ response, json })
+  })
+  await page.route(`**/api/v1/orgs/${org}/channels/${channel.id}/timeline*`, async (route) => {
+    const response = await route.fetch()
+    if (!response.ok()) {
+      await route.fulfill({ response })
+      return
+    }
+    const json = (await response.json()) as components['schemas']['TimelinePage']
+    await route.fulfill({ response, json: { ...json, authors: { identities: [] } } })
   })
   await page.route(`**/api/v1/orgs/${org}/message-authors`, async (route) => {
     authorLookupSeen = true

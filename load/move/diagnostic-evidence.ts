@@ -1,5 +1,9 @@
 import { diagnosticScenarios as scenarios, diagnosticStream, timestamp as time } from './diagnostic-stream.ts';
-import { requestScenario, type ClientOutcome, type Dispatch, type ServerOutcome } from './diagnostic-requests.ts';
+import { channelList503Reasons, requestLane, requestScenario, type ClientOutcome, type Dispatch, type ServerOutcome } from './diagnostic-requests.ts';
+import { parseProductionPoolLine, type PoolSample } from '../pool-stats-schema.ts';
+import { parseChannelListAdmissionLine, type ChannelListAdmissionSample } from '../channel-list-admission-schema.ts';
+
+export const appDiagnosticEvents = /move_diag_|http_completed|pool_stats|channel_list_admission/;
 
 export const diagnosticScope = {
   sendLane: 'Main-timeline sends',
@@ -19,6 +23,20 @@ export function cgroupSample(raw: string) {
   const sample = { usage_usec: value('usage_usec'), nr_throttled: value('nr_throttled'),
     throttled_usec: value('throttled_usec'), memoryBytes: value('memory.current') };
   return Object.values(sample).every(integer) ? sample : null;
+}
+
+export function steadyCpuUsage(samples: { at: number; usageUsec: number }[], window: Window) {
+  const begin = samples.findLastIndex(sample => sample.at <= window.start);
+  const end = samples.findIndex(sample => sample.at >= window.end);
+  if (!(window.end > window.start) || begin < 0 || end <= begin) return null;
+  const span = samples.slice(begin, end + 1);
+  if (span.some((point, i) => i > 0 && (point.at <= span[i - 1].at || point.usageUsec < span[i - 1].usageUsec))) return null;
+  const first = span[0], last = span[span.length - 1];
+  const interpolate = (a: typeof first, b: typeof first, at: number) =>
+    a.usageUsec + (b.usageUsec - a.usageUsec) * (at - a.at) / (b.at - a.at);
+  const usageUsec = interpolate(span[span.length - 2], last, window.end) - interpolate(first, span[1], window.start);
+  return { usageUsec, meanCores: usageUsec / ((window.end - window.start) * 1000), samples: span.length,
+    startBracketMs: [first.at, span[1].at], endBracketMs: [span[span.length - 2].at, last.at] };
 }
 
 export function distributions(numbers: number[]) {
@@ -49,20 +67,25 @@ const sendChildren = [
   'send_topic_record', 'send_notification_arm', 'commit_sql', 'send_commit_connection_return',
   'send_activity_schedule', 'send_notification_schedule',
 ] as const;
+const channelListTimingPhases = ['channel_list_auth_hold', 'channel_list_data_hold', 'channel_counts_sql'] as const;
 const phases = ['before_admission', 'channel_admission_wait', 'global_admission_wait', 'admitted_work', 'pool_acquire',
   ...sendChildren, 'move_access_sql', 'move_chain_lookup', 'move_apply',
   'topic_visible_scoped', 'topic_dm_check', 'topic_barrier', 'topic_page_tx', 'topic_page_sql',
-  'channel_list_total', 'channel_visible_sql', 'channel_history_sql', 'channel_counts_sql'] as const;
+  'channel_list_total', 'channel_visible_sql', 'channel_history_sql', ...channelListTimingPhases,
+  'send_preparation_mention_extract'] as const;
 const reasons = ['global_queue_full', 'channel_queue_full', 'channel_admission_timeout', 'global_admission_timeout',
   'channel_admission_closed', 'global_admission_closed', 'watermark_channel_timeout', 'watermark_global_timeout',
   'watermark_channel_closed', 'watermark_global_closed',
   'limiter_duplicate_waiters_cap', 'limiter_pending_cap', 'limiter_member_buckets_cap', 'shutdown', 'unclassified'] as const;
+const splitPoolReasons = ['send_preflight_pool', ...channelList503Reasons] as const;
+const allReasons = [...reasons, ...splitPoolReasons] as const;
 const member = <T extends string>(list: readonly T[], input: unknown): input is T => list.includes(input as T);
 
 export type Organizations = { partD: string; reader: string };
 type Timing = { at: number; lane: ServerLane; phase: typeof phases[number]; us: number; interrupted: boolean;
   requestId?: number; diagnosticId?: string; sendChildren?: number };
-type PhaseSummary = ReturnType<typeof distributions> & { interrupted: number; incomplete?: number };
+type PhaseSummary = ReturnType<typeof distributions> & { interrupted: number; incomplete?: number; mean?: number | null };
+export const reportOnlyPhases = ['channel_list_auth_hold', 'channel_list_data_hold', 'send_preparation_mention_extract'];
 
 function serverLane(lane: unknown, organization: unknown, organizations?: Organizations): ServerLane | undefined {
   if (lane !== 'channels') return member(serverLanes, lane) && lane !== 'reader' ? lane : undefined;
@@ -73,6 +96,36 @@ function serverLane(lane: unknown, organization: unknown, organizations?: Organi
 
 export type Window = { start: number; end: number };
 const inside = (at: number, window?: Window) => !window || (at >= window.start && at <= window.end);
+const insideSteady = (at: number, window: Window) => at >= window.start && at < window.end;
+
+export function steadyRequestRates(window: Window, dispatches: Dispatch[], outcomes: ClientOutcome[]) {
+  const seconds = (window.end - window.start) / 1000;
+  return Object.fromEntries(['send', 'channels', 'topics', 'reader', 'move'].flatMap(lane => {
+    const inLane = (record: Dispatch | ClientOutcome) => requestLane(record.scenario) === lane;
+    const inSteady = (record: Dispatch | ClientOutcome) => insideSteady(record.at, window);
+    const sent = dispatches.filter(inLane), finished = outcomes.filter(inLane);
+    if (!sent.length && !finished.length) return [];
+    const dispatched = sent.filter(inSteady).length, completed = finished.filter(inSteady).length;
+    return [[lane, { dispatched, completed, dispatchPerSecond: dispatched / seconds, completionPerSecond: completed / seconds }]];
+  }));
+}
+
+function phaseSummaries(timing: Timing[], lane: ServerLane, selectedPhases: readonly Timing['phase'][]) {
+  return Object.fromEntries<PhaseSummary>(selectedPhases.flatMap(phase => {
+    const points = timing.filter(sample => sample.lane === lane && sample.phase === phase);
+    if (!points.length) return [];
+    const finished = points.filter(sample => !sample.interrupted).map(sample => sample.us);
+    return [[phase, { ...distributions(finished), interrupted: points.length - finished.length,
+      ...((reportOnlyPhases.includes(phase) || phase === 'channel_counts_sql') &&
+        { mean: finished.length ? finished.reduce((sum, us) => sum + us, 0) / finished.length : null }) }]];
+  }));
+}
+
+export function steadyChannelListTimings(window: Window, timing: Timing[]) {
+  const steady = timing.filter(sample => insideSteady(sample.at, window));
+  return { channels: phaseSummaries(steady, 'channels', channelListTimingPhases),
+    reader: phaseSummaries(steady, 'reader', channelListTimingPhases) };
+}
 
 const routes = {
   'POST /api/v1/orgs/{org}/channels/{id}/messages': 'send',
@@ -81,17 +134,44 @@ const routes = {
   'GET /api/v1/orgs/{org}/channels': 'channels',
 } as const;
 
-export function appEvidence(log: string, organizations?: Organizations, window?: Window) {
+export function appEvidence(log: string, organizations?: Organizations, window?: Window, stock = false) {
   const timing: Timing[] = [];
-  const unavailable: { at: number; lane: ServerLane; reason: typeof reasons[number] }[] = [];
+  const unavailable: { at: number; lane: ServerLane; reason: typeof allReasons[number] }[] = [];
   const requests: ServerOutcome[] = [];
+  const poolStats: PoolSample[] = [];
+  const channelListAdmission: ChannelListAdmissionSample[] = [];
+  const channelQueue: { at: number; count: number }[] = [];
   let invalidLines = 0, outsideWindow = 0;
   for (const line of log.split('\n')) {
-    if (!line.includes('move_diag_') && !line.includes('http_completed')) continue;
+    if (!appDiagnosticEvents.test(line) && !(stock && line.includes('admission_rejected'))) continue;
     let entry: Record<string, unknown>;
     try { entry = parseLine(line); } catch { invalidLines++; continue; }
     const at = time(entry.timestamp);
-    const { event, lane: tagged, organization, phase, us, interrupted, reason, request_id, diagnostic_id, send_children } = object(entry.fields);
+    const { event, version, lane: tagged, organization, phase, us, interrupted, reason, request_id, diagnostic_id, send_children } = object(entry.fields);
+    if (stock && event === 'admission_rejected') {
+      const { kind, count } = object(entry.fields);
+      if (kind === 'send_channel_queue' && Number.isFinite(at) && inside(at, window) && integer(count)) channelQueue.push({ at, count });
+      continue;
+    }
+    if (stock && event === 'http_completed') continue;
+    if (event === 'pool_stats' || event === 'channel_list_admission') {
+      // Legacy single-pool records (v1/v2) carry no per-pool data; any other non-v3 version is invalid evidence.
+      if (event === 'pool_stats' && (version === 1 || version === 2)) continue;
+      if (event === 'pool_stats' && version !== 3) { invalidLines++; continue; }
+      if (!Number.isFinite(at)) { invalidLines++; continue; }
+      if (!inside(at, window)) continue;
+      if (event === 'pool_stats') {
+        const sample = parseProductionPoolLine(line);
+        if (sample) poolStats.push(sample);
+        else invalidLines++;
+      } else {
+        const sample = parseChannelListAdmissionLine(line);
+        if (sample) channelListAdmission.push(sample);
+        else invalidLines++;
+      }
+      continue;
+    }
+    if (!line.includes('move_diag_') && !line.includes('http_completed')) continue;
     if (event === 'http_completed' || event === 'move_diag_cancelled') {
       const span = object(entry.span);
       const { method, route, diagnostic_id: id, diagnostic_organization: org } = span;
@@ -102,7 +182,9 @@ export function appEvidence(log: string, organizations?: Organizations, window?:
       const status = cancelled ? 0 : span.status;
       const terminalReason = cancelled ? reason : span.diagnostic_reason;
       const validReason = cancelled ? terminalReason === 'handler_dropped'
-        : (status !== 503 && terminalReason === 'response') || member(reasons, terminalReason);
+        : (status !== 503 && terminalReason === 'response') || member(reasons, terminalReason) ||
+          (status === 503 && ((lane === 'send' && terminalReason === 'send_preflight_pool') ||
+          ((lane === 'channels' || lane === 'reader') && member(channelList503Reasons, terminalReason))));
       if (typeof id !== 'string' || !requestScenario(id) || !lane || !Number.isFinite(at) ||
           !integer(status) || (!cancelled && (status < 100 || status > 599)) || !validReason) {
         invalidLines++;
@@ -110,7 +192,7 @@ export function appEvidence(log: string, organizations?: Organizations, window?:
       }
       if (!inside(at, window)) outsideWindow++;
       requests.push({ id, lane, at, status, reason: terminalReason as string });
-      if (status === 503 && member(reasons, terminalReason)) unavailable.push({ at, lane, reason: terminalReason });
+      if (status === 503 && member(allReasons, terminalReason)) unavailable.push({ at, lane, reason: terminalReason });
       continue;
     }
     const lane = serverLane(tagged, organization, organizations);
@@ -125,17 +207,16 @@ export function appEvidence(log: string, organizations?: Organizations, window?:
     }
   }
   const byLane = Object.fromEntries(serverLanes.map(lane => [lane, {
-    reasons: Object.fromEntries(reasons.map(reason => [reason, unavailable.filter(sample => sample.lane === lane && sample.reason === reason).length])),
-    phasesUs: Object.fromEntries<PhaseSummary>(phases.flatMap(phase => {
-      const points = timing.filter(sample => sample.lane === lane && sample.phase === phase);
-      return points.length ? [[phase, { ...distributions(points.filter(sample => !sample.interrupted).map(sample => sample.us)),
-        interrupted: points.filter(sample => sample.interrupted).length }]] : [];
+    reasons: Object.fromEntries(allReasons.flatMap(reason => {
+      const count = unavailable.filter(sample => sample.lane === lane && sample.reason === reason).length;
+      return member(reasons, reason) || count ? [[reason, count]] : [];
     })),
+    phasesUs: phaseSummaries(timing, lane, phases),
   }]));
   const send = sendBreakdown(timing);
   if (send) byLane.send.phasesUs.send_unattributed = send;
   return {
-    timing, unavailable, byLane, requests, invalidLines, outsideWindow,
+    timing, unavailable, byLane, requests, poolStats, channelListAdmission, invalidLines, outsideWindow, ...(stock && { channelQueue }),
     writeUnavailable: unavailable.filter(sample => member(lanes, sample.lane)).length,
   };
 }
@@ -235,7 +316,8 @@ export async function k6Evidence(lines: AsyncIterable<string>, fusedRank = false
     if (type === 'Metric') continue;
     const { time: timestamp, value, tags } = object(data);
     const at = time(timestamp);
-    const { scenario, status, diagnostic_id: id, terminal } = object(tags);
+    const { scenario, status, diagnostic_id: id, terminal, move_operation_id: operationId, move_accepted: accepted,
+      move_destination_topic_id: destinationTopicId } = object(tags);
     if (metric === 'move_request_dispatch' || metric === 'move_request_outcome_ms') {
       const valid = type === 'Point' && Number.isFinite(at) && member(scenarios, scenario) &&
         typeof id === 'string' && requestScenario(id) === scenario;
@@ -249,7 +331,12 @@ export async function k6Evidence(lines: AsyncIterable<string>, fusedRank = false
       } else if (metric === 'move_request_outcome_ms' && nonnegative(value) && typeof status === 'string' &&
           (/^[1-5]\d\d$/.test(status) && terminal === 'response' || status === '0' &&
             (terminal === 'timeout' || terminal === 'cancelled' || terminal === 'transport_error'))) {
-        requestOutcomes.push({ id, scenario, at, status: Number(status), terminal, durationMs: value });
+        const move = scenario === 'move' && typeof operationId === 'string' && typeof destinationTopicId === 'string' &&
+          (accepted === 'false' || (accepted === 'true' && status === '200'))
+          ? { operationId, accepted: accepted === 'true', destinationTopicId } : undefined;
+        if (!move && (scenario === 'move' || operationId !== undefined || accepted !== undefined || destinationTopicId !== undefined))
+          invalidRequests++;
+        requestOutcomes.push({ id, scenario, at, status: Number(status), terminal, durationMs: value, ...(move && { move }) });
       } else {
         invalidRequests++;
       }
@@ -286,7 +373,7 @@ export async function k6Evidence(lines: AsyncIterable<string>, fusedRank = false
 
 const queryId = (id: unknown): id is string => typeof id === 'string' && /^-?\d{1,20}$/.test(id);
 export const dbSampleIntervalMs = 100;
-export type DbSample = { at: number; waits: { queryId: string | null; type: string; event: string; count: number }[] };
+export type DbSample = { at: number; waits: { queryId: string | null; type: string; event: string; count: number; commit?: boolean }[] };
 export type Statement = { queryId: string; group: string; calls: number; execMs: number };
 const waitTypes = ['Lock', 'LWLock', 'IO', 'BufferPin', 'Client', 'IPC', 'Timeout', 'Extension', 'Activity', 'running'] as const;
 // First match wins. Read-lane groups follow the write groups so those keep their membership;
@@ -329,10 +416,11 @@ export function parseDbSample(line: string): DbSample {
   const { at, waits } = parseLine(line);
   if (!nonnegative(at) || !Array.isArray(waits)) throw new Error('Invalid PostgreSQL activity sample');
   const rows: DbSample['waits'] = waits.map(raw => {
-    const { id, type, event, count } = object(raw);
+    const { id, type, event, count, commit } = object(raw);
     if (!(id === null || queryId(id)) || !integer(count)) throw new Error('Invalid PostgreSQL activity row');
     return { queryId: id, type: member(waitTypes, type) ? type : 'other',
-      event: typeof event === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(event) ? event : 'other', count };
+      event: typeof event === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(event) ? event : 'other', count,
+      ...(commit === true && { commit }) };
   });
   return { at, waits: rows };
 }

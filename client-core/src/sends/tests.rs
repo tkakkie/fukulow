@@ -24,7 +24,7 @@ fn clamp_and_generation_reset_cancel_retry_waits_in_pending_order() {
         feed(
             &mut core,
             json!({"type":"history_result","request":history,"page":{
-                "history_generation":generation,"as_of_seq":10,"messages":[],"has_more":false
+                "history_generation":generation,"as_of_seq":10,"observed_seq":10,"messages":[],"has_more":false
             }}),
         );
 
@@ -141,7 +141,7 @@ fn boot() -> Core {
     feed(
         &mut core,
         json!({"type":"history_result","request":request,"page":{
-            "history_generation":GENERATION,"as_of_seq":100,"has_more":false,"messages":[]
+            "history_generation":GENERATION,"as_of_seq":100,"observed_seq":100,"has_more":false,"messages":[]
         }}),
     );
     core
@@ -281,7 +281,7 @@ fn c5_reports_first_proof_once_in_each_order() {
                     feed(
                         &mut core,
                         json!({"type":"history_result","request":request,"page":{
-                            "history_generation":GENERATION,"as_of_seq":101,"has_more":false,"messages":[canonical]
+                            "history_generation":GENERATION,"as_of_seq":101,"observed_seq":101,"has_more":false,"messages":[canonical]
                         }}),
                     )
                 }

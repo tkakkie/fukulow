@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { appEvidence, k6Evidence, parseStatements, requiredReadPhases } from './diagnostic-evidence.ts';
+import { appEvidence, k6Evidence, parseStatements, requiredReadPhases, steadyChannelListTimings } from './diagnostic-evidence.ts';
 import { diagnosticCounters } from './diagnostic-stream.ts';
-import { diagnosticRunComplete, reconcileDiagnostic, statementProblems } from './diagnostic-reconcile.ts';
+import { diagnosticRunComplete, reconcileDiagnostic, statementProblems, verifyDiagnosticMoves } from './diagnostic-reconcile.ts';
 import { appLogAnchor, retainedAppLog, selectVmClockReading } from './diagnostic.ts';
 import { rehearsalPlan, stepId, type Step } from './plan.ts';
-import { remainingArmsSkipped } from './diagnostic-mode.ts';
-import { canRerun, statusFlags } from './run.ts';
+import { remainingArmsSkipped, type ReadLanes } from './diagnostic-mode.ts';
+import { statusFlags } from './judge.ts';
+import { canRerun } from './run.ts';
 import { renderDiagnostic } from './report.ts';
 import type { DiagnosticSummary } from './diagnostic-integrity.ts';
+import { reconcileRequests, type ClientOutcome, type Dispatch, type ServerOutcome } from './diagnostic-requests.ts';
+import { committedMoveOperations } from './fixture.ts';
+import type { Stack } from '../slice5/stack.ts';
 
 const p = rehearsalPlan();
 const step: Step = { part: 'D', arm: 'move', size: 100, round: 1 };
@@ -30,25 +34,35 @@ const complete = (lane: keyof typeof route, status: number, id: string, reason =
     diagnostic_organization: lane === 'reader' ? organizations.reader : organizations.partD,
   } });
 const requestId = (arm: Step, scenario: string, iteration: number) => `${stepId(arm)}-${scenario}-${iteration}`;
+const requestTimeoutMs = { send: 10_000, channels: 10_000, topics: 10_000, reader: 10_000, move: 10_000 };
+const operationId = (iteration: number) => `00000000-0000-4000-8000-${String(iteration).padStart(12, '0')}`;
+const moveDestination = (iteration: number) => operationId(1003 + iteration % 2);
 
 async function fixture(arm = step, send: { attempted: number; rejected503: number; dropped: number; samples: number; early503?: number; clientTimeouts?: number } =
-  { attempted: 19, rejected503: 2, dropped: 1, samples: 1 }) {
+  { attempted: 19, rejected503: 2, dropped: 1, samples: 1 }, readLanes: ReadLanes = 'all', moveTimeouts = 0) {
   // Small arrival rates keep unit fixtures short. D0's production plan still uses the existing rates.
   const plan = { ...p, sendRate: (send.attempted + send.dropped) / p.seconds, channelRate: 1, readerRate: 1 };
   const lane = (attempted: number, rejected503 = 0, droppedIterations = 0) => ({
     attempted, rejected503, droppedIterations, accepted: attempted - rejected503,
     rejected429: 0, otherErrors: 0, clientTimeouts: 0, transportErrors: 0, p95: 1, p99: 1,
   });
+  const topicReaders = readLanes === 'all' ? [2, 2, 2, 2] : [];
   const summary: DiagnosticSummary = {
-    lanes: { send: lane(send.attempted, send.rejected503, send.dropped), reader: lane(31), channels: lane(20), topics: lane(8),
+    lanes: { send: lane(send.attempted, send.rejected503, send.dropped), reader: lane(31), channels: lane(20),
+      ...(readLanes === 'all' && { topics: lane(8) }),
       ...(arm.arm === 'move' && { move: lane(19, 1, 1) }) },
-    started: at, topicReaders: [2, 2, 2, 2],
-    scenarioDrops: { send: send.dropped, ...(arm.arm === 'move' && { move: 1 }), reader: 0, channels: 0, topic0: 0, topic1: 0, topic2: 0, topic3: 0 },
+    started: at, topicReaders, requestTimeoutMs,
+    scenarioDrops: { send: send.dropped, ...(arm.arm === 'move' && { move: 1 }), reader: 0, channels: 0,
+      ...(readLanes === 'all' && { topic0: 0, topic1: 0, topic2: 0, topic3: 0 }) },
     committedMoves: arm.arm === 'move' ? 18 : undefined, moveVerified: arm.arm === 'move' ? true : undefined,
   };
   const sendLane = summary.lanes.send!;
   sendLane.clientTimeouts = send.clientTimeouts ?? 0;
   sendLane.accepted -= sendLane.clientTimeouts;
+  if (summary.lanes.move) {
+    summary.lanes.move.clientTimeouts = moveTimeouts;
+    summary.lanes.move.accepted -= moveTimeouts;
+  }
   const timeoutAt = at + 11_000;
   const points: string[] = [];
   const log: string[] = [];
@@ -67,7 +81,9 @@ async function fixture(arm = step, send: { attempted: number; rejected503: numbe
       nextIteration[scenario] = iteration + 1;
       const id = requestId(arm, scenario, iteration);
       point('move_request_dispatch', 1, scenario, undefined, undefined, { diagnostic_id: id });
-      point('move_request_outcome_ms', 1, scenario, code, when, { diagnostic_id: id, terminal: code === '0' ? 'timeout' : 'response' });
+      point('move_request_outcome_ms', 1, scenario, code, when, { diagnostic_id: id, terminal: code === '0' ? 'timeout' : 'response',
+        ...(lane === 'move' && { move_operation_id: operationId(iteration), move_accepted: String(code === '200'),
+          move_destination_topic_id: moveDestination(iteration) }) });
       if (code !== '0') {
         const reason = code !== '503' ? 'response' : lane === 'send' && i < (send.early503 ?? 0) ? 'limiter_pending_cap' : 'channel_queue_full';
         log.push(complete(lane, Number(code), id, reason));
@@ -90,7 +106,7 @@ async function fixture(arm = step, send: { attempted: number; rejected503: numbe
     }
     for (let i = 0; i < row.accepted; i++) point('move_success_ms', 1, label);
   }
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < topicReaders.length; i++) {
     point('move_scenario_start_ms', at, `topic${i}`, undefined, at);
     attempts(`topic${i}`, 2, '200');
   }
@@ -100,7 +116,7 @@ async function fixture(arm = step, send: { attempted: number; rejected503: numbe
     phase('send', 'channel_admission_wait'),
     phase('send', 'admitted_work', { us: 20, request_id: 32, send_children: 1 }),
     phase('send', 'send_topic_record', { request_id: 32 }),
-    ...requiredReadPhases.topics.map(name => phase('topics', name)),
+    ...(readLanes === 'all' ? requiredReadPhases.topics.map(name => phase('topics', name)) : []),
     ...requiredReadPhases.channels.map(name => phase('channels', name, { organization: 'a' })),
     phase('channels', 'channel_list_total', { organization: 'b' }),
     ...Array.from({ length: 5 }, () => phase('channels', 'channel_list_total', { organization: 'a' })));
@@ -125,7 +141,7 @@ async function fixture(arm = step, send: { attempted: number; rejected503: numbe
     containers: { samples: [], summary: Object.fromEntries(['app', 'postgres', 'k6'].map(name => [name, {
       samples: 2, missing: 1, peakMemoryBytes: 10, nrThrottledDelta: 0, throttledUsecDelta: 0 }])) },
   };
-  return { plan, summary, capture, check: () => reconcileDiagnostic(plan, arm, selection, summary, capture) };
+  return { plan, summary, capture, check: () => reconcileDiagnostic(plan, arm, { ...selection, readLanes }, summary, capture) };
 }
 
 test('diagnostic collectors reconcile summary, stream and app through each lane window', async () => {
@@ -148,6 +164,52 @@ test('matched send timeout gets its own report state and still fails the origina
   const withCollectorFault = check();
   assert.equal(withCollectorFault.sendTimeout.matches.length, 1);
   assert.equal(withCollectorFault.sendTimeout.collectorFault, true);
+});
+
+test('channels-only sends match k6 timeouts to the same app handler drop', async () => {
+  const { capture, summary, check } = await fixture(baseline,
+    { attempted: 19, rejected503: 2, dropped: 1, samples: 1, clientTimeouts: 1 }, 'channels');
+  const id = requestId(baseline, 'send', 18);
+  const app = appEvidence(event({ event: 'move_diag_cancelled', reason: 'handler_dropped' }, {
+    timestamp: iso(at + 11_010), span: { method: route.send[0], route: route.send[1], diagnostic_id: id },
+  }));
+  assert.equal(app.invalidLines, 0);
+  const [cancelled] = app.requests;
+  capture.app.requests.push(cancelled);
+  const result = check();
+  assert.deepEqual(result.problems, []);
+  assert.equal(diagnosticRunComplete(true, 1, [result]), true);
+  assert.equal(result.sendTimeout.state, 'client timeout, server work continued');
+  assert.equal(result.requestOutcomes.counts.find(row => row.client === 'timeout')?.server, 'cancelled');
+  assert.deepEqual(Object.keys(result.windows), ['send', 'reader', 'channels']);
+
+  const mismatch = 'app request outcomes disagree with k6 for Main-timeline sends';
+  summary.lanes.send!.clientTimeouts = 0;
+  assert.ok(check().problems.includes(mismatch));
+  summary.lanes.send!.clientTimeouts = 1;
+  capture.app.requests.push(cancelled);
+  assert.ok(check().problems.includes(mismatch));
+  capture.app.requests.pop();
+  capture.app.requests[capture.app.requests.length - 1] = { ...cancelled, id: requestId(baseline, 'send', 999) };
+  assert.ok(check().problems.includes(mismatch));
+  capture.app.requests[capture.app.requests.length - 1] = { ...cancelled, status: 201, reason: 'response' };
+  assert.ok(check().problems.includes(mismatch));
+
+  // Offset 0 + round trip 20 / 2 + 1 ms gives 11 ms of measured clock uncertainty.
+  const client = capture.k6.requestOutcomes.find(row => row.id === id)!;
+  const dispatch = capture.k6.requestDispatches.find(row => row.id === id)!;
+  const deadline = dispatch.at + requestTimeoutMs.send;
+  for (const [dropAt, matched] of [
+    [deadline - 12, false], [deadline - 11, true], [deadline - 10, true],
+    [client.at + 10, true], [client.at + 11, true], [client.at + 12, false],
+  ] as const) {
+    capture.app.requests[capture.app.requests.length - 1] = { ...cancelled, at: dropAt };
+    assert.deepEqual(check().problems, matched ? [] : [mismatch], `drop at ${dropAt - deadline} ms from deadline`);
+  }
+  // A drop logged before the dispatch cannot explain the timeout.
+  capture.app.requests[capture.app.requests.length - 1] = { ...cancelled, at: client.at };
+  dispatch.at = client.at + 1;
+  assert.ok(check().problems.includes(mismatch));
 });
 
 test('an equal-status 503 on the wrong lane is a mismatch', async () => {
@@ -345,8 +407,18 @@ test('diagnostic report labels main-timeline sends and excludes Topic sends and 
   assert.deepEqual(checks.find(row => row.metric.includes('send_topic_record')), {
     metric: 'Main-timeline sends send_topic_record no-op hook on the main timeline', status: 'EVALUATED', reasons: [],
   });
-  const markdown = renderDiagnostic([{ step, checks, clock, diagnostics: { sendTimeout, utilisation, requestOutcomes,
+  const window = { start: at, end: at + 60_000 };
+  const app = appEvidence([
+    phase('channels', 'channel_list_auth_hold', { organization: organizations.partD }),
+    phase('channels', 'channel_list_data_hold', { organization: organizations.reader, us: 200 }),
+    phase('channels', 'channel_counts_sql', { organization: organizations.reader, us: 500 }),
+    event({ event: 'move_diag_timing', lane: 'channels', organization: organizations.reader,
+      phase: 'channel_counts_sql', us: 10, interrupted: false }, { timestamp: iso(window.end + 100) }),
+  ].join('\n'), organizations, { start: at, end: window.end + 11_000 });
+  const markdown = renderDiagnostic([{ step, checks, clock, server: app.byLane, diagnostics: { sendTimeout, utilisation, requestOutcomes,
     committedMessages: { at, count: 0 },
+    steadyCpu: { window, app: null, postgres: null },
+    steadyChannelList: steadyChannelListTimings(window, app.timing),
     postgres: { tableSnapshots: 2, logAutovacuumMinDurationMs: 0, activitySamples: 5, sampleSeconds: 5,
       countsIntervals: 4, log: { file: 'diag-postgres.log', vacuumEvents: 2 }, failures: ['pg_stat_activity / pg_stat_statements'] },
     host: { records: 2, thermalSamples: 6, sampleSeconds: 5 },
@@ -358,6 +430,10 @@ test('diagnostic report labels main-timeline sends and excludes Topic sends and 
   assert.match(markdown, /NOT EVALUATED\*\* — send-time topics_last_seq update/);
   assert.match(markdown, /Topic record operation is a no-op/);
   assert.match(markdown, /\*\*Report only\*\*/);
+  assert.match(markdown, /Channel list \(full arm window, including drain\) · Auth checkout mean 0\.010 ms \(n=1\)/);
+  assert.match(markdown, /Channel list \(steady interval used for CPU and request rates\) · Auth checkout mean 0\.010 ms \(n=1\)/);
+  assert.match(markdown, /Second-Organization Channel list \(full arm window, including drain\).*Sampled count SQL mean 255\.0 µs, p50\/p95 10\.0\/500\.0 µs \(n=2\)/);
+  assert.match(markdown, /Second-Organization Channel list \(steady interval used for CPU and request rates\).*data checkout mean 0\.200 ms \(n=1\).*Sampled count SQL mean 500\.0 µs, p50\/p95 500\.0\/500\.0 µs \(n=1\)/);
   assert.match(markdown, /Committed Messages in the hot Channel observed after the arm · 0/);
   assert.match(markdown, /Per-Channel utilisation .*with admitted_work p50 20 µs and one permit/);
   assert.match(markdown, /2\/2 table snapshots.*5 all-backend activity samples, 4 usable Channel-list counts statement intervals/);
@@ -370,6 +446,14 @@ test('diagnostic report claims the Topic-list change only when Topic reads run',
   for (const readLanes of ['all', 'topics'] as const)
     assert.match(renderDiagnostic([], [], false, readLanes), /and the Topic-list change/);
   assert.doesNotMatch(renderDiagnostic([], [], false, 'channels'), /and the Topic-list change/);
+});
+
+test('diagnostic report shows the calibrated send rate before any arm capture', () => {
+  const attribution = 'CALIBRATED SEND RATE (160/s, target 250/s); not the Part D Done-when load';
+  const defaultReport = renderDiagnostic([], [], false, 'all', undefined);
+  assert.doesNotMatch(defaultReport, /CALIBRATED SEND RATE|Part D Done-when load/);
+  const calibratedReport = renderDiagnostic([], [], false, 'all', attribution);
+  assert.equal(calibratedReport, defaultReport.replace('# Part D diagnostic\n\n', `# Part D diagnostic\n\n**${attribution}**\n\n`));
 });
 
 test('a failed baseline stops before Move and an incomplete diagnostic arm cannot produce success or retry', async () => {
@@ -433,13 +517,12 @@ test('exchanged HTTP statuses are mismatches even when the status totals agree',
   assert.equal(diagnosticRunComplete(true, 1, [check()]), false);
 });
 
-test('warm-a shape identifies five app 503s that k6 observed as timeouts', async () => {
+test('warm-a shape identifies five early app 503s that k6 observed as timeouts', async () => {
   const { capture, check } = await fixture(baseline,
     { attempted: 1600, rejected503: 338, dropped: 0, samples: 50, clientTimeouts: 964 });
   const timeouts = capture.k6.requestOutcomes.filter(row => row.scenario === 'send' && row.terminal === 'timeout');
   const ids = timeouts.slice(0, 5).map(row => row.id);
-  // Some handlers produce a response after k6's timer fires.
-  capture.app.requests.push(...ids.map(id => ({ id, lane: 'send' as const, at: at + 11_100, status: 503, reason: 'channel_queue_full' })));
+  capture.app.requests.push(...ids.map(id => ({ id, lane: 'send' as const, at: at + 10_088, status: 503, reason: 'channel_queue_full' })));
   const client503 = capture.k6.requestOutcomes.filter(row => row.scenario === 'send' && row.status === 503).length;
   const server503 = capture.app.requests.filter(row => row.lane === 'send' && row.status === 503).length;
   assert.deepEqual([server503, client503, timeouts.length], [343, 338, 964]);
@@ -457,15 +540,17 @@ test('warm-a shape identifies five app 503s that k6 observed as timeouts', async
   assert.equal(check().requestOutcomes.exceptions.filter(row => row.classification === 'server-only' && row.client !== undefined).length, 0);
 });
 
-test('only a read 503 linked to channel_queue_full by ID can be explained', async () => {
-  for (const status of [503, 500, 0]) {
+test('read failures require a known admission 503 or a paired timeout for the same request ID', async () => {
+  for (const [status, reason] of [
+    [503, 'channel_queue_full'], [503, 'channel_list_organization_queue'], [500, 'response'], [0, 'handler_dropped'], [0, 'unclassified'],
+  ] as const) {
     const { capture, summary, check } = await fixture();
     const client = capture.k6.requestOutcomes.find(row => row.scenario === 'channels')!;
     const server = capture.app.requests.find(row => row.id === client.id)!;
     client.status = status;
     client.terminal = status === 0 ? 'timeout' : 'response';
-    server.status = status;
-    server.reason = status === 503 ? 'channel_queue_full' : status === 500 ? 'response' : 'handler_dropped';
+    server.status = reason === 'unclassified' ? 503 : status;
+    server.reason = reason;
     const outcome = status === 503 ? 'rejected503' : status === 500 ? 'otherErrors' : 'clientTimeouts';
     const row = summary.lanes.channels!;
     row.accepted--;
@@ -476,14 +561,137 @@ test('only a read 503 linked to channel_queue_full by ID can be explained', asyn
     series[`move_${outcome}`].sum++;
     series.http_200.sum--;
     series[`http_${status}`] = { ...series.http_200, count: 1, sum: 1 };
-    if (status === 503) {
+    if (status === 503 || status === 0) {
+      if (status === 0) {
+        const dispatch = capture.k6.requestDispatches.find(row => row.id === client.id)!;
+        client.at = server.at = dispatch.at + requestTimeoutMs.channels;
+        if (server.status === 503) {
+          const threshold = server.at - 11;
+          server.at = threshold - 1;
+          assert.ok(check().problems.includes('channels: unexplained read failures'));
+          server.at = threshold;
+          const result = check().requestOutcomes;
+          assert.equal(result.explainedTimeoutsByLane.channels, 1);
+          assert.equal(result.explained503ByLane.channels, undefined);
+        }
+        const disagree = 'app request outcomes disagree with k6 for Channel list';
+        client.terminal = 'cancelled';
+        assert.ok(check().problems.includes(disagree));
+        client.terminal = 'timeout';
+        row.clientTimeouts--;
+        assert.ok(check().problems.includes(disagree));
+        row.clientTimeouts++;
+      }
       assert.deepEqual(check().problems, []);
       server.id = requestId(step, 'channels', 999);
-      assert.equal(aggregateStatusesAgree(capture.k6.requestOutcomes, capture.app.requests), true);
+      if (status === 503) assert.equal(aggregateStatusesAgree(capture.k6.requestOutcomes, capture.app.requests), true);
     }
     assert.ok(check().problems.includes('channels: unexplained read failures'));
     assert.equal(diagnosticRunComplete(true, 1, [check()]), false);
   }
+});
+
+test('timeouts pair with handler drops in the recorded #1321 §7 shape', () => {
+  // Verbatim records from the §7 run (b) baseline arm; its clock readings were offset 37 ms, round trip 82 ms.
+  const dispatches: Dispatch[] = [
+    { id: 'D-100-r1-baseline-send-14', scenario: 'send', at: 1796415231754.669 },
+    { id: 'D-100-r1-baseline-topic0-4', scenario: 'topic0', at: 1796415240749.8796 },
+  ];
+  const clients: ClientOutcome[] = [
+    { id: 'D-100-r1-baseline-send-14', scenario: 'send', at: 1796415241755.1606, status: 0, terminal: 'timeout', durationMs: 10000.02774 },
+    { id: 'D-100-r1-baseline-topic0-4', scenario: 'topic0', at: 1796415250750.4736, status: 0, terminal: 'timeout', durationMs: 10000.447698 },
+  ];
+  const servers: ServerOutcome[] = [
+    { id: 'D-100-r1-baseline-send-14', lane: 'send', at: 1796415241755.186, status: 0, reason: 'handler_dropped' },
+    { id: 'D-100-r1-baseline-topic0-4', lane: 'topics', at: 1796415250750.484, status: 0, reason: 'handler_dropped' },
+  ];
+  const tolerance = 37 + 82 / 2 + 1;
+  const paired = reconcileRequests(dispatches, clients, servers, tolerance, requestTimeoutMs);
+  assert.deepEqual(paired.exceptions, []);
+  assert.deepEqual(paired.explainedTimeoutsByLane, { send: 1, topics: 1 });
+  // The widest observed gap in run (b) was -28 ms; a drop outside the tolerance stays unexplained.
+  const late = servers.map(server => ({ ...server, at: server.at + tolerance + 1 }));
+  assert.deepEqual(reconcileRequests(dispatches, clients, late, tolerance, requestTimeoutMs).exceptions.map(row => row.classification),
+    ['server-only', 'server-only']);
+  const move = reconcileRequests([{ ...dispatches[0], id: 'D-100-r1-move-move-1', scenario: 'move' }],
+    [{ ...clients[0], id: 'D-100-r1-move-move-1', scenario: 'move' }],
+    [{ ...servers[0], id: 'D-100-r1-move-move-1', lane: 'move' }], tolerance, requestTimeoutMs);
+  assert.deepEqual(move.exceptions, []);
+  assert.deepEqual(move.explainedTimeoutsByLane, { move: 1 });
+});
+
+test('each lane uses its configured timeout and counts a boundary 503 as a timeout', () => {
+  const id = requestId(baseline, 'topic0', 1);
+  const dispatch = { id, scenario: 'topic0', at } as const;
+  const client = { ...dispatch, at: at + 16_200, status: 0, terminal: 'timeout', durationMs: 16_000 } as const;
+  const configured = { ...requestTimeoutMs, topics: 16_000 };
+  const tolerance = 40;
+  const lower = at + configured.topics - tolerance;
+  for (const [status, reason] of [[0, 'handler_dropped'], [503, 'channel_queue_full'], [503, 'shutdown']] as const) {
+    for (const delta of [-1, 0, 1, 300]) {
+      const server = { id, lane: 'topics', at: lower + delta, status, reason } as const;
+      const result = reconcileRequests([dispatch], [client], [server], tolerance, configured);
+      const paired = delta >= 0 && (status === 503 || server.at <= client.at + tolerance);
+      assert.deepEqual(result.exceptions.map(row => row.classification), paired ? [] : ['server-only'], `${reason} ${delta}`);
+      assert.deepEqual(result.explainedTimeoutsByLane, paired ? { topics: 1 } : {});
+      assert.deepEqual(result.explained503ByLane, {});
+    }
+  }
+});
+
+test('PostgreSQL verifies each accepted Move and counts only paired timeouts that committed', async t => {
+  const { capture, summary, check } = await fixture(step, undefined, 'all', 2);
+  for (const client of capture.k6.requestOutcomes.filter(row => row.scenario === 'move' && row.terminal === 'timeout')) {
+    capture.app.requests.push({ id: client.id, lane: 'move', at: at + 10_090, status: 0, reason: 'handler_dropped' });
+  }
+  const accepted = Array.from({ length: 16 }, (_, i) => operationId(i));
+  const rejected = operationId(16), timedOut = operationId(17), unknown = operationId(999);
+  const data = { organization: operationId(1000),
+    chain: { channel: operationId(1001), root: operationId(1002) } } as Parameters<typeof committedMoveOperations>[1];
+  const row = (id: string, channel = data.chain.channel, message = data.chain.root,
+    destination = moveDestination(Number(id.slice(-12)))) => [id, channel, message, destination].join('|');
+  const validRows = [...accepted, timedOut].map(id => row(id));
+  let committed = validRows;
+  const sql = (query: string) => {
+    assert.match(query, /SELECT operation_id, channel_id, message_id, destination_topic_id\s+FROM channel_log WHERE organization_id = '00000000-0000-4000-8000-000000001000'/);
+    assert.match(query, /kind = 'move' AND \(channel_id <> '00000000-0000-4000-8000-000000001001' OR event_seq > 42\)/);
+    return committed.join('\n');
+  };
+  const verify = () => verifyDiagnosticMoves(committedMoveOperations({ sql } as Stack, data, 42), data.chain, summary, capture);
+
+  assert.deepEqual(verify(), { committedMoves: 17, committedTimedOutMoves: 1, moveVerified: true });
+  Object.assign(summary, verify());
+  assert.deepEqual(check().problems, []);
+  assert.equal(summary.lanes.move!.accepted, 16);
+  assert.equal(summary.lanes.move!.clientTimeouts, 2);
+
+  for (const rows of [
+    [...accepted, unknown], [...accepted, rejected], [...accepted.slice(1), unknown, timedOut], [...accepted, timedOut, timedOut],
+  ]) {
+    committed = rows.map(id => row(id));
+    assert.equal(verify().moveVerified, false);
+  }
+
+  for (const [label, misplaced] of [
+    ['wrong Channel', row(accepted[0], operationId(1005))],
+    ['wrong Message', row(accepted[0], undefined, operationId(1006))],
+    ['wrong destination Topic', row(accepted[0], undefined, undefined, moveDestination(1))],
+  ]) {
+    await t.test(`PostgreSQL rejects a Move with the ${label}`, () => {
+      committed = [misplaced, ...validRows.slice(1)];
+      assert.equal(verify().moveVerified, false);
+    });
+  }
+  committed = [...validRows.slice(0, -1), row(timedOut, undefined, undefined, moveDestination(0))];
+  assert.equal(verify().moveVerified, false);
+
+  committed = validRows;
+  const drop = capture.app.requests.find(row => row.id === requestId(step, 'move', 17))!;
+  drop.at = at + 10_088;
+  assert.deepEqual(verify(), { committedMoves: 17, committedTimedOutMoves: 0, moveVerified: false });
+  assert.ok(check().problems.includes('app request outcomes disagree with k6 for Move'));
+  committed = accepted.map(id => row(id));
+  assert.deepEqual(verify(), { committedMoves: 16, committedTimedOutMoves: 0, moveVerified: true });
 });
 
 test('a positive HTTP status with a non-response terminal is a mismatch', async () => {
@@ -494,7 +702,7 @@ test('a positive HTTP status with a non-response terminal is a mismatch', async 
     client.terminal = terminal;
     const { requestOutcomes } = check();
     assert.deepEqual(requestOutcomes.exceptions.map(row => [row.id, row.classification]), [[client.id, 'mismatched status']]);
-    assert.equal(requestOutcomes.queueFullByLane.send, 1);
+    assert.equal(requestOutcomes.explained503ByLane.send, 1);
   }
 
   client.terminal = 'cancelled';
@@ -510,7 +718,10 @@ test('a dispatch with no client terminal event retains the observed server cance
   const server = capture.app.requests.find(row => row.id === client.id)!;
   server.status = 0;
   server.reason = 'handler_dropped';
-  assert.deepEqual(check().requestOutcomes.exceptions.map(row => [row.id, row.classification, row.server?.reason]),
+  server.at = capture.k6.requestDispatches.find(row => row.id === client.id)!.at + requestTimeoutMs.send;
+  const { requestOutcomes } = check();
+  assert.deepEqual(requestOutcomes.exceptions.map(row => [row.id, row.classification, row.server?.reason]),
     [[client.id, 'server-only', 'handler_dropped']]);
-  assert.equal(check().requestOutcomes.counts.find(row => row.classification === 'server-only')?.client, 'no terminal outcome');
+  assert.equal(requestOutcomes.counts.find(row => row.classification === 'server-only')?.client, 'no terminal outcome');
+  assert.deepEqual(requestOutcomes.explainedTimeoutsByLane, {});
 });

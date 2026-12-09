@@ -7,21 +7,96 @@ import { boundedCommand } from './bench.ts';
 const frozen = snapshot();
 const document = {sha256:hash(JSON.stringify(frozen)),frozen};
 const recorded = (version: number) => JSON.parse(readFileSync(new URL(`./manifest-v${version}.json`,import.meta.url),'utf8'));
-const previousB1Manifest = 'manifest-b1-v14.json';
+const b1V14 = 'manifest-b1-v14.json';
+const b1V15 = 'manifest-b1-v15.json';
+const b1V16 = 'manifest-b1-v16.json';
+const b1V17 = 'manifest-b1-v17.json';
+const b1V18 = 'manifest-b1-v18.json';
 function pinnedB1V14() {
-  const text = readFileSync(new URL(previousB1Manifest,import.meta.url),'utf8');
+  const text = readFileSync(new URL(b1V14,import.meta.url),'utf8');
   assert.equal(hash(text),'b07db612f78adede8866468342147f1e8c4303175357b7be4c0e37dcb5147851');
   const v14 = JSON.parse(text);
   assert.equal(v14.sha256,'e0d5523163abce12661b22a9590e61c80ee56b99bfcc6ac605621cef5093f288');
   assert.equal(hash(JSON.stringify(v14.frozen)),v14.sha256);
   return v14.frozen as typeof frozen;
 }
+function pinnedB1V15() {
+  const text = readFileSync(new URL(b1V15,import.meta.url),'utf8');
+  assert.equal(hash(text),'aae45f61fa142d7661556d0967d3dc43147e142a1e8c76b247e81e4ab6a34f1c');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256,hash(JSON.stringify(doc.frozen)));
+  return doc.frozen as typeof frozen;
+}
+function pinnedB1V16() {
+  const text = readFileSync(new URL(b1V16,import.meta.url),'utf8');
+  assert.equal(hash(text),'641d2e8a0d3ad0793602ac53ba036a334a1b98ef59dc741b58474e6f17f140e3');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256,hash(JSON.stringify(doc.frozen)));
+  return doc.frozen as typeof frozen;
+}
+function pinnedB1V17() {
+  const text = readFileSync(new URL(b1V17,import.meta.url),'utf8');
+  assert.equal(hash(text),'3e6eb6e4b821256fdb274f14d468986b5733fd263321614eec9764a513867824');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256,hash(JSON.stringify(doc.frozen)));
+  return doc.frozen as typeof frozen;
+}
+function pinnedB1V18() {
+  const text = readFileSync(new URL(b1V18,import.meta.url),'utf8');
+  assert.equal(hash(text),'3053b010b27d51c233347e74bec4a324c1ced3167247047a2a927cddfe1b1b5e');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256,hash(JSON.stringify(doc.frozen)));
+  return doc.frozen as typeof frozen;
+}
 test('checked-in current manifest matches the evaluation inputs',()=>{
-  assert.equal(manifestFile,'load/search-engines/manifest-b1-v15.json');
+  assert.equal(manifestFile,'load/search-engines/manifest-b1-v19.json');
   assert.equal(loadManifest().sha256,document.sha256);
 });
-test('B1 v15 records the receipt discovery grants with v14 schema and conditions',()=>{
+test('B1 v19 pins read-position grants with v18 schema and conditions',()=>{
   const {version,date,sourceHashes,...conditions} = frozen;
+  const {version:previousVersion,date:previousDate,sourceHashes:previousSources,...previousConditions} = pinnedB1V18();
+  assert.deepEqual([previousVersion,version],[18,19]);
+  assert.deepEqual([previousDate,date],['2026-12-08','2026-12-09']);
+  assert.deepEqual(conditions,previousConditions);
+  const before = new Map(previousSources.map(source=>[source.path,source.sha256]));
+  assert.deepEqual(sourceHashes.map(source=>source.path),[...before.keys()]);
+  assert.deepEqual(sourceHashes.filter(source=>before.get(source.path)!==source.sha256).map(source=>source.path),
+    ['.gitattributes','deploy/db-grants.sql','load/search-engines/manifest.ts','load/search-engines/summarize.ts']);
+});
+test('B1 v18 records the Unread snapshot grants with v17 schema and conditions',()=>{
+  const {version,sourceHashes,...conditions} = pinnedB1V18();
+  const {version:previousVersion,sourceHashes:previousSources,...previousConditions} = pinnedB1V17();
+  assert.deepEqual([previousVersion,version],[17,18]);
+  assert.deepEqual(conditions,previousConditions);
+  const before = new Map(previousSources.map(source=>[source.path,source.sha256]));
+  assert.deepEqual(sourceHashes.map(source=>source.path),[...before.keys()]);
+  assert.deepEqual(sourceHashes.filter(source=>before.get(source.path)!==source.sha256).map(source=>source.path),
+    ['.gitattributes','deploy/db-grants.sql','load/search-engines/manifest.ts','load/search-engines/summarize.ts']);
+});
+test('B1 v17 records the Message Edit and Delete grants with v16 schema and conditions',()=>{
+  const {version,date,sourceHashes,...conditions} = pinnedB1V17();
+  const {version:previousVersion,date:previousDate,sourceHashes:previousSources,...previousConditions} = pinnedB1V16();
+  assert.equal(version,previousVersion+1);
+  assert.deepEqual([previousDate,date],['2026-12-05','2026-12-08']);
+  assert.deepEqual(conditions,previousConditions);
+  const before = new Map(previousSources.map(source=>[source.path,source.sha256]));
+  assert.deepEqual(sourceHashes.map(source=>source.path),[...before.keys()]);
+  assert.deepEqual(sourceHashes.filter(source=>before.get(source.path)!==source.sha256).map(source=>source.path),
+    ['.gitattributes','deploy/db-grants.sql','load/search-engines/manifest.ts','load/search-engines/summarize.ts']);
+});
+test('B1 v16 records the Reaction grants with v15 schema and conditions',()=>{
+  const {version,date,sourceHashes,...conditions} = pinnedB1V16();
+  const {version:previousVersion,date:previousDate,sourceHashes:previousSources,...previousConditions} = pinnedB1V15();
+  assert.equal(version,previousVersion+1);
+  assert.deepEqual([previousDate,date],['2026-12-01','2026-12-05']);
+  assert.deepEqual(conditions,previousConditions);
+  const before = new Map(previousSources.map(source=>[source.path,source.sha256]));
+  assert.deepEqual(sourceHashes.map(source=>source.path),[...before.keys()]);
+  assert.deepEqual(sourceHashes.filter(source=>before.get(source.path)!==source.sha256).map(source=>source.path),
+    ['.gitattributes','deploy/db-grants.sql','load/search-engines/manifest.ts','load/search-engines/summarize.ts']);
+});
+test('B1 v15 records the receipt discovery grants with v14 schema and conditions',()=>{
+  const {version,date,sourceHashes,...conditions} = pinnedB1V15();
   const {version:previousVersion,date:previousDate,sourceHashes:previousSources,...previousConditions} = pinnedB1V14();
   assert.equal(version,previousVersion+1);
   assert.deepEqual([previousDate,date],['2026-11-27','2026-12-01']);
@@ -210,7 +285,7 @@ test('LF attributes cover exactly the frozen inputs and manifests',()=>{
   const attributes = readFileSync(new URL('../../.gitattributes',import.meta.url),'utf8')
     .split('\n').filter(line=>line && !line.startsWith('#'));
   assert.deepEqual(attributes,[...frozen.sourceHashes.map(source=>source.path),
-    'load/search-engines/manifest-v1.json','load/search-engines/manifest-v2.json','load/search-engines/manifest-v3.json','load/search-engines/manifest-v4.json','load/search-engines/manifest-v5.json','load/search-engines/manifest-v6.json','load/search-engines/manifest-v7.json','load/search-engines/manifest-v8.json','load/search-engines/manifest-v9.json','load/search-engines/manifest-v11.json','load/search-engines/manifest-v12.json','load/search-engines/manifest-v13.json',`load/search-engines/${previousB1Manifest}`,manifestFile]
+    'load/search-engines/manifest-v1.json','load/search-engines/manifest-v2.json','load/search-engines/manifest-v3.json','load/search-engines/manifest-v4.json','load/search-engines/manifest-v5.json','load/search-engines/manifest-v6.json','load/search-engines/manifest-v7.json','load/search-engines/manifest-v8.json','load/search-engines/manifest-v9.json','load/search-engines/manifest-v11.json','load/search-engines/manifest-v12.json','load/search-engines/manifest-v13.json',`load/search-engines/${b1V14}`,`load/search-engines/${b1V15}`,`load/search-engines/${b1V16}`,`load/search-engines/${b1V17}`,`load/search-engines/${b1V18}`,manifestFile]
     .sort().map(path=>`/${path} text eol=lf`));
 });
 test('manifest content tampering is refused',()=>{

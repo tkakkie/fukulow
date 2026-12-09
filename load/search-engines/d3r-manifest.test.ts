@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { hash, settings, snapshot as baseSnapshot } from './manifest.ts';
-import { argumentsForPostgres, loadManifest, removedSettings } from './d3r/manifest.ts';
+import { argumentsForPostgres, deleteTermsSource, editTermsSource, loadManifest, removedSettings } from './d3r/manifest.ts';
 import { productionPath, sources } from './d3r/path.ts';
 import { searchTables } from './d3r/rls.ts';
 
@@ -82,8 +82,479 @@ function pinnedV30(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
+function pinnedV31(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v31.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '953ee7a9cac2b023f8eff91c00e670358b27d85348235b23da616dcfd96b3dbf');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV32(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v32.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '71ab2459ee0a5ea0b3fe1cb83bc3f5ea5ef94855b23ffcf226230b16589b1b19');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV33(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v33.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '275fca73dc1d4fe4f7dfdc1862597b4d5046437df49a0c27f55cbfa82e7f3846');
+  const doc = JSON.parse(text);
+  assert.equal(doc.frozen.version, 33);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV34(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v34.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '90f9421f86c01cfbba63ef55e0e4e8910cb8dcf5209f957551a944741ab2e8f0');
+  const doc = JSON.parse(text);
+  assert.equal(doc.frozen.version, 34);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV35(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v35.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '2b2ec92bd715e65e42113b29f062f3b2b7d832788e6a3e609cfa32a3d515d613');
+  const doc = JSON.parse(text);
+  assert.equal(doc.frozen.version, 35);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV36(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v36.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'dae51a2fc662274205cbea345935ca549b2c7f40d22d87dd40a17200f1d3af06');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV37(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v37.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'd6642c83d88f510c3920f44226fc4556736199b49212ae95aa4cca5be00576fe');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV38(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v38.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '46615a02e894a9d71a7845f0bfa6b0776a2f62ee0138a3a7e74e472e210283d4');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV39(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v39.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '041df59c3bbc8dcbd68591d8369f9b23c024a1415d3c2e51e2a6694668e53a30');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV40(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v40.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '087cae827a0ce14dc9237dd0918fad4af724625c68e30cbb6ed4b7def1b9b4f5');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV41(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v41.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '5b8e5f91239ba91802bc68f4b77069812077cf8cfd8f0acbde31f73f636e92a8');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV42(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v42.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '72f6447c0a35d377ee23f9b1cea1c918fd2261ded8ce647d26201289ceafa2f5');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV43(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v43.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'e07d74bbe6f50d30048be89f500318172eda4612f92395b8210c1e99dcb28732');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV44(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v44.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'ba5fc614e6916e41a0662e361274cdb2a6d4d1b026d1f0b4399c4b401a29edf4');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV45(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v45.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '24e258c3cc7225d6c1a17596bab293537d5af57653aad397bdc2182e1ad09b7b');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV46(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v46.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '061f7f9e1f95d231e1c0d86c162b99e84d8b684df340932337270fbe733c440d');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV47(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v47.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '6b8c655f4e0d14a196542bf20b68a1fec66bb2cde87821753335704fb915d5f2');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV48(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v48.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'fc871acec1ddc9ec857121e3132f42fe6aa510261dd86185f036b968a349d798');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV49(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v49.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '208f54051395fc876d113b195d6440c70250451ff7d3e62dafd7bf0e0bcb4a65');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV50(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v50.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '1f092a5cf4d09eee2035c9cbd4cc72e8c35ab604fe65467bd024736023152654');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV51(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v51.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '3b1bd92620dc92623d838ca482eb0e580d41248be710bd8c55ba6f846517b796');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+function pinnedV52(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v52.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'cdca277205e833ad8acee46276bb6c2901c102104f451ab7c9f7c3c8a38c8c0e');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v53 pins read-position grants with v52 run conditions', () => {
+  const {version, migrations, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, migrations: previousMigrations, sourceHashes: previousSources,
+    ...previousConditions} = pinnedV52();
+  const migration = 'server/migrations/202612090005_unread_position_grants.sql';
+  assert.deepEqual([previousVersion, version], [52, 53]);
+  assert.deepEqual(migrations, [...previousMigrations, migration]);
+  assert.deepEqual(conditions, previousConditions);
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.map(source => source.path), [...before.keys(), migration].sort());
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/manifest.ts',
+      'load/search-engines/summarize.ts', migration]);
+});
+
+test('v52 pins the stored Unread snapshot density cutoff with v51 run conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV52();
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV51();
+  assert.deepEqual([previousVersion, version], [51, 52]);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', 'server/migrations/202612090001_unread_snapshots.sql',
+      'server/migrations/202612090002_unread_snapshot_maintenance.sql']);
+});
+
+test('v51 pins the reviewed Unread snapshot migrations with v50 run conditions', () => {
+  const {version, date, sourceHashes, ...conditions} = pinnedV51();
+  const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV50();
+  assert.deepEqual([previousVersion, version], [50, 51]);
+  assert.deepEqual([previousDate, date], ['2026-12-08', '2026-12-09']);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path), [
+    'load/search-engines/d3r/manifest.ts', 'server/migrations/202612090001_unread_snapshots.sql',
+    'server/migrations/202612090004_unread_snapshot_gc.sql',
+  ]);
+});
+
+test('v50 pins the Unread snapshot migrations and grants with v49 run conditions', () => {
+  const {version, sourceHashes, migrations, ...conditions} = pinnedV50();
+  const {version: previousVersion, sourceHashes: previousSources, migrations: previousMigrations, ...previousConditions} = pinnedV49();
+  const added = [
+    'server/migrations/202612090001_unread_snapshots.sql',
+    'server/migrations/202612090002_unread_snapshot_maintenance.sql',
+    'server/migrations/202612090003_unread_snapshot_recount.sql',
+    'server/migrations/202612090004_unread_snapshot_gc.sql',
+  ];
+  assert.deepEqual([previousVersion, version], [49, 50]);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(migrations, [...previousMigrations, ...added]);
+  assert.deepEqual(sourceHashes.map(source => source.path), [...previousSources.map(source => source.path), ...added].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/manifest.ts',
+      'load/search-engines/summarize.ts', ...added]);
+});
+
+test('v49 pins the AppState auth wiring with v48 schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV49();
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV48();
+  assert.deepEqual([previousVersion, version], [48, 49]);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', sources.auth].sort());
+});
+
+test('v48 pins the typed API errors with v47 schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV48();
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV47();
+  assert.deepEqual([previousVersion, version], [47, 48]);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', sources.auth, sources.authError, sources.search].sort());
+});
+
+test('v47 pins the Edit Search writer with v46 schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV47();
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV46();
+  assert.deepEqual([previousVersion, version], [46, 47]);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', sources.channels, sources.engine, sources.search].sort());
+});
+
+test('v46 pins the Delete Search writer with v45 schema and run conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV46();
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV45();
+  assert.deepEqual([previousVersion, version], [45, 46]);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), [...previousSources.map(source => source.path), deleteTermsSource].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', sources.channels, sources.search, deleteTermsSource].sort());
+});
+
+test('v45 records the Member and Organization query move with v44 run conditions', () => {
+  const {version, date, sourceHashes, ...conditions} = pinnedV45();
+  const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV44();
+  assert.deepEqual([previousVersion, version], [44, 45]);
+  assert.equal(date, previousDate);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path),
+    [...previousSources.map(source => source.path), sources.memberQueries, sources.organizations].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', 'load/search-engines/d3r/path.ts', sources.auth,
+      sources.memberQueries, sources.organizations, sources.channelVisibility]);
+});
+
+test('v44 records the Session extractor split with v43 run conditions', () => {
+  const {version, date, sourceHashes, ...conditions} = pinnedV44();
+  const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV43();
+  assert.equal(version, previousVersion + 1);
+  assert.equal(date, previousDate);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path),
+    [...previousSources.map(source => source.path), sources.organizationAuth].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', 'load/search-engines/d3r/path.ts', sources.auth, sources.organizationAuth]);
+});
+
+test('v43 pins the Message Edit and Delete migration with the same run conditions', () => {
+  const {version, date, migrations, sourceHashes, ...conditions} = pinnedV43();
+  const {date: previousDate, migrations: previousMigrations, sourceHashes: previousSources,
+    version: previousVersion, ...previousConditions} = pinnedV42();
+  assert.deepEqual([previousVersion, version], [42, 43]);
+  assert.deepEqual([previousDate, date], ['2026-12-08', '2026-12-08']);
+  assert.deepEqual(conditions, previousConditions);
+  const migration = 'server/migrations/202612080001_message_edit_delete.sql';
+  assert.deepEqual(migrations, [...previousMigrations, migration].sort());
+  assert.deepEqual(sourceHashes.map(source => source.path), [...previousSources.map(source => source.path), migration].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r/manifest.ts',
+      'load/search-engines/manifest.ts', 'load/search-engines/summarize.ts', migration, sources.search]);
+});
+
+test('v42 records the auth handler split with v41 run conditions', () => {
+  const {version, date, sourceHashes, ...conditions} = pinnedV42();
+  const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV41();
+  assert.equal(version, previousVersion + 1);
+  assert.equal(date, previousDate);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path),
+    [...previousSources.map(source => source.path), sources.authIdentity].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', 'load/search-engines/d3r/path.ts', sources.auth,
+      sources.authError, sources.authIdentity]);
+});
+
+test('v41 records the auth split with v40 run conditions', () => {
+  const {version, date, sourceHashes, ...conditions} = pinnedV41();
+  const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV40();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual([previousDate, date], ['2026-12-07', '2026-12-08']);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path),
+    [...previousSources.map(source => source.path), sources.authCredential, sources.authError].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', 'load/search-engines/d3r/path.ts', sources.auth,
+      sources.authCredential, sources.authError]);
+});
+
+test('v40 records the index drop and Edit statement with v39 run conditions', () => {
+  const {version, date, migrations, sourceHashes, ...conditions} = pinnedV40();
+  const {version: previousVersion, date: previousDate, migrations: previousMigrations, sourceHashes: previousSources,
+    ...previousConditions} = pinnedV39();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual([previousDate, date], ['2026-12-05', '2026-12-07']);
+  assert.deepEqual(conditions, previousConditions);
+  const migration = 'server/migrations/202612070001_drop_search_maintenance_index.sql';
+  assert.deepEqual(migrations, [...previousMigrations, migration].sort());
+  assert.deepEqual(sourceHashes.map(source => source.path),
+    [...previousSources.map(source => source.path), migration, editTermsSource].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/backfill.ts', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/d3r/session.ts',
+      migration, sources.search, sources.engine, editTermsSource]);
+});
+
+test('v39 records the Reactor page migration with v38 conditions', () => {
+  const {version, migrations, sourceHashes, ...conditions} = pinnedV39();
+  const {version: previousVersion, migrations: previousMigrations, sourceHashes: previousSources,
+    ...previousConditions} = pinnedV38();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  const added = 'server/migrations/202612050002_reactor_pages.sql';
+  assert.deepEqual(migrations, [...previousMigrations, added].sort());
+  assert.deepEqual(sourceHashes.map(source => source.path), [...previousSources.map(source => source.path), added].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', added]);
+});
+
+test('v38 records the Reaction write sources with v37 conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV38();
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV37();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', 'server/src/auth.rs', 'server/src/channels.rs', 'server/src/channels/visibility.rs']);
+});
+
+test('v37 records the Reaction migration with v36 conditions', () => {
+  const {version, date, migrations, sourceHashes, ...conditions} = pinnedV37();
+  const {version: previousVersion, date: previousDate, migrations: previousMigrations,
+    sourceHashes: previousSources, ...previousConditions} = pinnedV36();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual([previousDate, date], ['2026-12-04', '2026-12-05']);
+  assert.deepEqual(conditions, previousConditions);
+  const added = 'server/migrations/202612050001_reactions.sql';
+  assert.deepEqual(migrations, [...previousMigrations, added].sort());
+  assert.deepEqual(sourceHashes.map(source => source.path), [...previousSources.map(source => source.path), added].sort());
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/manifest.ts',
+      'load/search-engines/summarize.ts', added]);
+});
+
+test('v36 records the Startup and initial Timeline split with v35 conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV36();
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV35();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', sources.channels]);
+});
+
+test('v35 records consolidated send preflight and pre-charge 503 with v34 conditions', () => {
+  const {version, date, sourceHashes, ...conditions} = pinnedV35();
+  const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV34();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual([previousDate, date], ['2026-12-04', '2026-12-04']);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', sources.auth, sources.channels, sources.channelVisibility]);
+});
+
+test('v34 records the send Auth pool split with v33 conditions', () => {
+  const {version, date, sourceHashes, ...conditions} = pinnedV34();
+  const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV33();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual([previousDate, date], ['2026-12-03', '2026-12-04']);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', sources.auth]);
+});
+
+test('v33 records scoped driving-term selection with v32 conditions', () => {
+  const {version, date, sourceHashes, ...conditions} = pinnedV33();
+  const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV32();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual([previousDate, date], ['2026-12-02', '2026-12-03']);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/engine.ts', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/d3r/path.ts',
+      sources.engine, sources.page]);
+});
+
+test('v32 records the Edit term diff with v31 conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV32();
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV31();
+  assert.equal(version, previousVersion + 1);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', sources.search, sources.engine]);
+});
+
 test('v31 records the bounded Search merge with v30 conditions', () => {
-  const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version, sourceHashes, ...conditions} = pinnedV31();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV30();
   assert.equal(version, previousVersion + 1);
   assert.deepEqual(conditions, previousConditions);

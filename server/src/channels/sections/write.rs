@@ -177,7 +177,7 @@ async fn write_body(
         owner.current_role(tx, true).await?;
         return Err(WriteExit::Unchanged(None));
     }
-    auth::members::share_organization(tx, owner.org).await?;
+    auth::organizations::share_organization(tx, owner.org).await?;
     let channels = mutation.lock_channels(tx, owner).await?;
     let role = owner.current_role(tx, true).await?;
     let grants = if matches!(mutation, Mutation::Move(..) | Mutation::ChannelOrder(_)) {

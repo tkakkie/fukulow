@@ -67,5 +67,48 @@ BEGIN
         REVOKE ALL ON public.messages FROM fukulow_app;
         GRANT SELECT, INSERT ON public.messages TO fukulow_app;
         GRANT UPDATE (body, topic_id, version, deleted) ON public.messages TO fukulow_app;
+        IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='messages' AND column_name='reactions_version') THEN
+            GRANT UPDATE (reactions_version) ON public.messages TO fukulow_app;
+        END IF;
+        IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='messages' AND column_name='edited_at') THEN
+            GRANT UPDATE (edited_at) ON public.messages TO fukulow_app;
+        END IF;
+    END IF;
+END $$;
+
+-- Snapshot data is produced by the access trigger. Only scoped maintenance
+-- may retire it. The enable rows and forward conversion belong to the owner.
+DO $$
+BEGIN
+    IF to_regclass('public.unread_snapshots') IS NOT NULL THEN
+        REVOKE ALL ON public.unread_snapshot_enabled, public.unread_snapshots,
+            public.unread_snapshot_totals, public.unread_snapshot_own FROM fukulow_app;
+        GRANT SELECT ON public.unread_snapshots, public.unread_snapshot_totals,
+            public.unread_snapshot_own TO fukulow_app;
+        REVOKE INSERT, UPDATE ON public.channel_read_positions FROM fukulow_app;
+        GRANT INSERT (organization_id, channel_id, member_id, membership_revision, initial_seq, read_seq),
+              UPDATE (organization_id, channel_id, member_id, membership_revision, initial_seq, read_seq,
+                      read_ordinal, read_own_ordinal)
+            ON public.channel_read_positions TO fukulow_app;
+        REVOKE ALL ON FUNCTION public.unread_channel_access(),
+            public.unread_snapshot_pointer_fixed(), public.unread_snapshot_initialize(uuid, uuid, bigint),
+            public.unread_snapshot_gc_organization(uuid), public.unread_snapshot_gc(uuid, uuid, bigint, uuid),
+            public.unread_snapshot_convert(uuid, uuid, uuid) FROM PUBLIC, fukulow_app;
+        GRANT EXECUTE ON FUNCTION public.unread_snapshot_gc_organization(uuid),
+            public.unread_snapshot_gc(uuid, uuid, bigint, uuid) TO fukulow_app;
+    END IF;
+END $$;
+
+-- Older schemas reconcile Member and grant changes with invoker-side triggers.
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM pg_catalog.pg_proc
+        WHERE oid = to_regprocedure('public.unread_member_access()') AND prosecdef) THEN
+        REVOKE ALL ON FUNCTION public.unread_member_access(), public.unread_channel_grant(),
+            public.initialize_unread(uuid, uuid, uuid, bigint) FROM PUBLIC, fukulow_app;
+        REVOKE INSERT, UPDATE, DELETE ON public.channel_read_positions, public.topic_read_positions FROM fukulow_app;
+        GRANT UPDATE (read_seq) ON public.channel_read_positions, public.topic_read_positions TO fukulow_app;
+        GRANT INSERT (organization_id, channel_id, member_id, topic_id, read_seq)
+            ON public.topic_read_positions TO fukulow_app;
     END IF;
 END $$;

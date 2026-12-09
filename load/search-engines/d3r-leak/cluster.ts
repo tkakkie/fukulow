@@ -7,6 +7,7 @@ import { boundedCommand, command, CommandTimeoutError, docker, sql } from '../be
 import { argumentsForPostgres } from '../d3r/manifest.ts';
 import { readSource } from '../d3r/path.ts';
 import { forceSearchRls } from '../d3r/rls.ts';
+import { withSession } from '../d3r/session.ts';
 import { resolveImage } from '../manifest.ts';
 import { ownershipLabel, ownershipPrefix, timeouts } from '../runtime.ts';
 import { literal } from '../seed.ts';
@@ -46,6 +47,7 @@ export function cleanupCluster(resources: Names) {
 export const database = (client: string, db: string) => ({
   owner: (text: string) => sql(client, db, text),
   app: (text: string) => sql(client, db, text, 'fukulow_app'),
+  ownerSession: <T>(work: Parameters<typeof withSession<T>>[3]) => withSession(client, db, false, work),
 });
 
 export function serverIdentity(resources: Names) {

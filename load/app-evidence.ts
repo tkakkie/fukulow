@@ -1,6 +1,8 @@
 // #469: per-step app-side evidence from the app's existing structured events (server/src/observability.rs,
 // server/src/database/stats.rs). Only allowlisted aggregates leave this module: never a raw line, request
 // path, Account, credential or Message body. Missing or broken evidence is reported as incomplete.
+import { poolStatsLabel } from './pool-stats-schema.ts';
+
 const poolCounters = ['acquire_success', 'acquire_timeout', 'acquire_closed', 'acquire_io', 'acquire_database', 'acquire_other',
   'acquire_cancelled', 'wait_le_1000000_us', 'wait_count'] as const;
 const failureKinds = ['pool_timeout', 'pool_closed', 'deadline', 'io', 'database', 'other'] as const;
@@ -44,6 +46,7 @@ export function appEvidence(log: string, startedAt: number, endedAt: number, rea
   const otherWarnings: Record<string, number> = {};
   let active = 0, activeAtStart = 0, peakConcurrent = 0, disconnected = 0, http5xx = 0, panics = 0;
   const samples: Row[] = [];
+  const poolVersions = new Set<unknown>();
   if (!(endedAt > startedAt)) reasons.push('invalid generator window');
   const inWindow = (at: number) => at >= startedAt && at <= endedAt;
   for (const line of log.split('\n')) {
@@ -53,7 +56,13 @@ export function appEvidence(log: string, startedAt: number, endedAt: number, rea
     // Other targets are disabled in the app; an unreadable app line may be lost evidence.
     if (!row) { if (/"target":"fukulow"|pool_stats|database_failure|websocket_|http_completed/.test(line)) reasons.push('unparseable app event line'); continue; }
     const event = row.fields.event as string;
-    if (event === 'pool_stats') { samples.push(row); continue; }
+    if (event === 'pool_stats') {
+      const pool = poolStatsLabel(row.fields);
+      if (pool) poolVersions.add(row.fields.version);
+      if (pool === 'general') samples.push(row);
+      else if (!pool) reasons.push('invalid pool_stats version or pool label');
+      continue;
+    }
     // Process-wide concurrency includes sockets opened before the window; count every transition.
     if (row.at < startedAt) {
       if (event === 'websocket_opened') active++;
@@ -76,7 +85,9 @@ export function appEvidence(log: string, startedAt: number, endedAt: number, rea
   }
   // Worker threads format timestamps before taking the stderr lock: lines can be slightly out of order.
   const closes = Object.fromEntries(closeCodes.map(code => [code, closeSeries(closeTimes[code].sort((a, b) => a - b), reasons)])) as AppEvidence['closes'];
-  const pool = poolEvidence(samples, startedAt, endedAt, reasons);
+  const mixedPoolVersions = poolVersions.size > 1;
+  if (mixedPoolVersions) reasons.push('mixed pool_stats versions');
+  const pool = mixedPoolVersions ? null : poolEvidence(samples, startedAt, endedAt, reasons);
   opened.sort((a, b) => a - b);
   let peakOpenedPerSecond = 0;
   for (let i = 0, j = 0; i < opened.length; i++) {

@@ -103,10 +103,12 @@ async function call<T>(
   init: RequestInit,
   parse: boolean,
   successStatus?: number,
+  onHeaders?: () => void,
 ): Promise<Result<T>> {
   try {
     // Cookie auth only: the HttpOnly session cookie is sent by the browser; no token is stored.
     const res = await fetchFn(path, { credentials: 'same-origin', ...init })
+    onHeaders?.()
     if (res.status >= 500) {
       const header = res.headers.get('Retry-After')
       if (header !== null) {
@@ -167,10 +169,30 @@ const querySuffix = (query: object) => {
 export const getOrganizationMe = (organizationId: string, f: typeof fetch = fetch, signal?: AbortSignal) =>
   call<Identity>(f, `${orgPath(organizationId)}/me`, { cache: 'no-store', ...(signal ? { signal } : {}) }, true)
 
-export type { StartupResponse } from './api-schema'
-export const getStartup = (organizationId: string, channelId: string | null, f: typeof fetch = fetch, signal?: AbortSignal) =>
-  call<components['schemas']['StartupResponse']>(f,
-    `${orgPath(organizationId)}/startup${querySuffix({ channel_id: channelId ?? undefined })}`, { cache: 'no-store', signal }, true)
+export const getStartupChannels = (organizationId: string, f: typeof fetch = fetch, signal?: AbortSignal, readId?: string) =>
+  call<components['schemas']['StartupResponse']>(f, `${orgPath(organizationId)}/startup?timeline=false`,
+    { cache: 'no-store', signal, ...(readId ? { headers: { [CHANNEL_READ_ID_HEADER]: readId } } : {}) }, true)
+
+export type { InitialTimeline as InitialTimelineSnapshot, InitialTimelineResponse } from './api-schema'
+export type InitialTimelineQuery = NonNullable<import('./api-schema').operations['get_initial_timeline']['parameters']['query']>
+export const TIMELINE_READ_ID_HEADER = 'x-fukulow-timeline-read-id'
+export const TIMELINE_READ_ATTEMPT_HEADER = 'x-fukulow-timeline-read-attempt'
+export const TIMELINE_READ_REASON_HEADER = 'x-fukulow-timeline-read-reason'
+export type StartupTimelineRequest = {
+  requestId: string
+  endpoint: 'initial-timeline' | 'timeline'
+  attempt: 1 | 2 | 3
+  reason: 'initial' | 'headers-grace' | 'generation-mismatch' | 'legacy-fallback' | 'startup-recovery'
+}
+const startupTimelineHeaders = (request?: StartupTimelineRequest) => request && {
+  [TIMELINE_READ_ID_HEADER]: request.requestId,
+  [TIMELINE_READ_ATTEMPT_HEADER]: String(request.attempt),
+  [TIMELINE_READ_REASON_HEADER]: request.reason,
+}
+export const getInitialTimeline = (organizationId: string, query: InitialTimelineQuery, f: typeof fetch = fetch, signal?: AbortSignal,
+  options?: { onHeaders(): void; request: StartupTimelineRequest }) =>
+  call<components['schemas']['InitialTimelineResponse']>(f, `${orgPath(organizationId)}/initial-timeline${querySuffix(query)}`,
+    { cache: 'no-store', signal, headers: startupTimelineHeaders(options?.request) }, true, undefined, options?.onHeaders)
 
 export const isSessionEnded = (r: Result<unknown>) =>
   !r.ok && r.kind === 'http' && r.status === 401
@@ -294,8 +316,8 @@ export const getChannel = (org: string, id: string, f: typeof fetch = fetch, sig
 export const updateChannel = (org: string, id: string, body: components['schemas']['UpdateChannelRequest'], f: typeof fetch = fetch) =>
   call<undefined>(f, channelPath(org, id), { ...json(body), method: 'PATCH' }, false, 204)
 
-export const listTimeline = (organizationId: string, channelId: string, query: ListTimelineQuery = {}, f: typeof fetch = fetch, signal?: AbortSignal) =>
-  call<TimelinePage>(f, `${channelPath(organizationId, channelId)}/timeline${querySuffix(query)}`, { cache: 'no-store', ...(signal ? { signal } : {}) }, true)
+export const listTimeline = (organizationId: string, channelId: string, query: ListTimelineQuery = {}, f: typeof fetch = fetch, signal?: AbortSignal, request?: StartupTimelineRequest) =>
+  call<TimelinePage>(f, `${channelPath(organizationId, channelId)}/timeline${querySuffix(query)}`, { cache: 'no-store', signal, headers: startupTimelineHeaders(request) }, true)
 
 export const listTopics = (organizationId: string, channelId: string, query: ListTopicsQuery = {}, f: typeof fetch = fetch, signal?: AbortSignal) =>
   call<TopicPage>(f, `${channelPath(organizationId, channelId)}/topics${querySuffix(query)}`, { cache: 'no-store', ...(signal ? { signal } : {}) }, true)
@@ -321,6 +343,42 @@ export type MoveChainRequest = components['schemas']['MoveChainRequest']
 export type MoveChainResponse = components['schemas']['MoveChainResponse']
 export const moveChain = (organizationId: string, channelId: string, anchor: string, body: MoveChainRequest, f: typeof fetch = fetch) =>
   call<MoveChainResponse>(f, `${channelPath(organizationId, channelId)}/messages/${encodeURIComponent(anchor)}/move`, json(body), true, 200)
+
+export type EditMessageRequest = components['schemas']['EditMessageRequest']
+export type DeleteMessageRequest = components['schemas']['DeleteMessageRequest']
+export type MessageMutationResponse = components['schemas']['MessageMutationResponse']
+
+export const editMessage = (
+  organizationId: string,
+  channelId: string,
+  messageId: string,
+  body: EditMessageRequest,
+  f: typeof fetch = fetch,
+  signal?: AbortSignal,
+) =>
+  call<MessageMutationResponse>(
+    f,
+    `${channelPath(organizationId, channelId)}/messages/${encodeURIComponent(messageId)}/edit`,
+    { ...json(body), ...(signal ? { signal } : {}) },
+    true,
+    200,
+  )
+
+export const deleteMessage = (
+  organizationId: string,
+  channelId: string,
+  messageId: string,
+  body: DeleteMessageRequest,
+  f: typeof fetch = fetch,
+  signal?: AbortSignal,
+) =>
+  call<MessageMutationResponse>(
+    f,
+    `${channelPath(organizationId, channelId)}/messages/${encodeURIComponent(messageId)}/delete`,
+    { ...json(body), ...(signal ? { signal } : {}) },
+    true,
+    200,
+  )
 
 export type ChannelMember = components['schemas']['ChannelMember']
 export type ChannelMemberList = components['schemas']['ChannelMemberList']
@@ -366,3 +424,42 @@ export type SearchPage = components['schemas']['SearchPage']
 export type SearchQuery = import('./api-schema').operations['search']['parameters']['query']
 export const searchMessages = (organizationId: string, query: SearchQuery, f: typeof fetch = fetch, signal?: AbortSignal) =>
   call<SearchPage>(f, `${orgPath(organizationId)}/search${querySuffix(query)}`, { cache: 'no-store', ...(signal ? { signal } : {}) }, true)
+
+export type ReactionEmoji = components['schemas']['ReactionEmoji']
+export type ReactionCount = components['schemas']['ReactionCount']
+export type ReactionRequest = components['schemas']['ReactionRequest']
+export type ReactionResponse = components['schemas']['ReactionResponse']
+export type ReactorPage = components['schemas']['ReactorPage']
+
+export const setReaction = (
+  organizationId: string,
+  channelId: string,
+  messageId: string,
+  body: ReactionRequest,
+  f: typeof fetch = fetch,
+  signal?: AbortSignal,
+) =>
+  call<ReactionResponse>(
+    f,
+    `${channelPath(organizationId, channelId)}/messages/${encodeURIComponent(messageId)}/reactions`,
+    { ...json(body), ...(signal ? { signal } : {}) },
+    true,
+    200,
+  )
+
+export const listReactionMembers = (
+  organizationId: string,
+  channelId: string,
+  messageId: string,
+  emoji: ReactionEmoji,
+  cursor?: string,
+  f: typeof fetch = fetch,
+  signal?: AbortSignal,
+) =>
+  call<ReactorPage>(
+    f,
+    `${channelPath(organizationId, channelId)}/messages/${encodeURIComponent(messageId)}/reactions/${encodeURIComponent(emoji)}/members${querySuffix({ cursor })}`,
+    { cache: 'no-store', ...(signal ? { signal } : {}) },
+    true,
+    200,
+  )
