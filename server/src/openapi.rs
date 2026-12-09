@@ -29,7 +29,7 @@ use utoipa::{
         crate::channels::members::AddChannelMemberRequest, crate::channels::members::ChangeChannelManagerRequest, crate::channels::members::ChannelMember, crate::channels::members::ChannelMemberList, crate::channels::Channel, crate::channels::ChannelCapabilities, crate::channels::ChannelVisibility, crate::channels::CreateChannelRequest, crate::channels::archive::UpdateChannelRequest, crate::messages::ChannelList, crate::messages::UnreadChannel, crate::messages::MarkReadRequest, crate::messages::ReadPosition,
         crate::auth::members::DisplayIdentity, crate::messages::authors::AuthorLookupRequest, crate::messages::authors::AuthorIdentities, crate::messages::startup::StartupResponse, crate::messages::startup::StartupTimeline, crate::channels::InitialTimelineChannel, crate::messages::startup::InitialTimeline, crate::messages::startup::InitialTimelineResponse, crate::messages::Message, crate::messages::SendMessageRequest, crate::messages::ListMessagesQuery, crate::messages::MessagePage, crate::messages::ReplyChainPage, crate::messages::ReplyChainQuery, crate::messages::ReplyCountRequest, crate::messages::ReplyCount, crate::messages::ReplyCountPage, crate::messages::ListProjectionQuery, crate::messages::TimelineItem, crate::messages::TimelinePage, crate::messages::TopicPage, crate::messages::TopicSummary, crate::messages::TopicSummaryResponse,
         crate::realtime::ClientMessage, crate::realtime::ServerEvent)),
-    modifiers(&Security, &MoveDestination, &WebSocketDiscriminators, &ReactionEmoji, &ShutdownResponses, &SectionResponseHeaders, &DOMAIN_TAGS)
+    modifiers(&Security, &MoveDestination, &WebSocketDiscriminators, &ReactionEmoji, &ShutdownResponses, &SectionResponseHeaders, &SessionTagHeaders, &DOMAIN_TAGS)
 )]
 pub struct ApiDoc;
 
@@ -242,6 +242,56 @@ impl Modify for SectionResponseHeaders {
                                 .build()
                                 .into(),
                         );
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct SessionTagHeaders;
+impl Modify for SessionTagHeaders {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::Header;
+
+        let name = "X-Fukulow-Session-Tag";
+        let header = Header::builder()
+            .description(Some(
+                "Opaque tag identifying the authenticated Account Session for replacement detection.",
+            ))
+            .build();
+        openapi
+            .components
+            .get_or_insert_with(Default::default)
+            .headers
+            .insert(name.into(), header.clone().into());
+        let reference = Ref::new(format!("#/components/headers/{name}"));
+        for path in [
+            "/api/v1/me",
+            "/api/v1/orgs/{org}/me",
+            "/api/v1/orgs/{org}/channels",
+            "/api/v1/orgs/{org}/channels/{id}/events",
+            "/api/v1/orgs/{org}/channels/{id}/messages",
+            "/api/v1/orgs/{org}/dms",
+        ] {
+            if let Some(operation) = openapi
+                .paths
+                .paths
+                .get_mut(path)
+                .and_then(|item| item.get.as_mut())
+            {
+                for (status, response) in &mut operation.responses.responses {
+                    if status != "401"
+                        && let RefOr::T(response) = response
+                    {
+                        // The shared header generates a required field in TypeScript.
+                        // Errors may occur before authentication has recorded a Session.
+                        let tag = if status == "200" {
+                            RefOr::Ref(reference.clone())
+                        } else {
+                            header.clone().into()
+                        };
+                        response.headers.insert(name.into(), tag);
                     }
                 }
             }

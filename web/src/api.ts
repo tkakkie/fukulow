@@ -161,7 +161,8 @@ export const postSession = (body: SignInRequest, f: typeof fetch = fetch) =>
 export const deleteSession = (f: typeof fetch = fetch) =>
   call<undefined>(f, '/api/v1/session', { method: 'DELETE' }, false, 204)
 
-export const getMe = (f: typeof fetch = fetch) => call<AccountIdentity>(f, '/api/v1/me', { cache: 'no-store' }, true)
+export const getMe = (f: typeof fetch = fetch, signal?: AbortSignal) =>
+  call<AccountIdentity>(f, '/api/v1/me', { cache: 'no-store', signal }, true)
 
 const orgPath = (organizationId: string) => `/api/v1/orgs/${encodeURIComponent(organizationId)}`
 const channelPath = (organizationId: string, channelId: string) =>

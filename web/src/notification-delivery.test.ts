@@ -23,7 +23,8 @@ async function setup() {
   const navigate = vi.fn()
   const readPosition = vi.fn((_channel: string, _topic: string | null): number | undefined => undefined)
   const delivery = createNotificationDelivery({ account, organizationId: 'org', selfId: 'me',
-    allowed: () => true, history: () => history, readPosition, readEvents, readMessage, navigate, deleted: () => false, random: () => 0 })
+    allowed: () => true, history: () => history, readPosition, readEvents, readMessage, navigate, deleted: () => false,
+    confirmSession: show => show(), random: () => 0 })
   await account.setEnabled(true)
   return {
     ...browser, account, delivery, readEvents, readMessage, navigate, readPosition,

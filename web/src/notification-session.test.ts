@@ -4,7 +4,7 @@ import { createAuth, type AuthDeps } from './auth.svelte'
 import { identity, member } from './auth-test-helpers'
 import { channelsAdapter } from './channels.svelte'
 import { createDesktopNotifications } from './desktop-notifications'
-import { listChannelEvents, listMessages, type ChannelEventPage, type MessagePage, type Result } from './api'
+import { getMe, listChannelEvents, listMessages, type ChannelEventPage, type MessagePage, type Result } from './api'
 import { browserNotifications, create, eventPage, history, listRow, mentioned } from './notification-test-helpers'
 import { createSession, type SessionOptions } from './session'
 import { syncAdapter } from './sync.svelte'
@@ -19,6 +19,7 @@ afterEach(() => {
 
 const sessionTag = 'page-session'
 const replacementTag = 'another-session'
+const settleNotifications = () => vi.advanceTimersByTimeAsync(200)
 
 const reply = (data: unknown, tag?: string) => vi.fn<typeof fetch>(async () => Response.json(data, {
   headers: tag === undefined ? {} : { 'X-Fukulow-Session-Tag': tag },
@@ -42,10 +43,12 @@ function setup(organizationId = 'o') {
   options.sync!.api!.listMessages = (channel, query) => query?.after_seq !== undefined ? readMessage() : readHistory(channel, query)
   const onEnded = vi.fn()
   const navigate = vi.fn()
+  const sessionFetch = reply(identity('me'), sessionTag)
   function start(notifications: SessionOptions['notifications'], signal?: AbortSignal) {
-    return createSession({ ...options, selfId: 'me', organizationId, notifications, onEnded, accountSignal: signal })
+    return createSession({ ...options, selfId: 'me', organizationId, onEnded, accountSignal: signal,
+      notifications: notifications && { ...notifications, readSession: signal => getMe(sessionFetch, signal) } })
   }
-  return { net, placement, readEvents, pendingEvents, readMessage, pendingClick, onEnded, navigate, start,
+  return { net, placement, readEvents, pendingEvents, readMessage, pendingClick, onEnded, navigate, start, sessionFetch,
     async ready(confirm = true) {
       net.socket.onReady()
       net.event({ type: 'activity_ready' })
@@ -81,7 +84,84 @@ it('uses only post-subscribed live frames and never notifies from subscription r
   expect(c.shown).toHaveLength(0)
   c.net.event(create(mentioned(2)))
   c.net.event(create(mentioned(2)))
+  await settleNotifications()
   expect(c.shown).toHaveLength(1)
+  c.session.close()
+})
+
+it('coalesces a live notification burst into one fresh Session check and shows after a match', async () => {
+  const c = await active()
+  const pending = deferred<Response>()
+  c.sessionFetch.mockReturnValueOnce(pending.promise)
+  c.net.event(create(mentioned(1)))
+  c.net.event(create(mentioned(2)))
+  await settleNotifications()
+  expect(c.sessionFetch).toHaveBeenCalledExactlyOnceWith('/api/v1/me', expect.objectContaining({
+    cache: 'no-store', credentials: 'same-origin',
+  }))
+  expect(c.shown).toHaveLength(0)
+  pending.resolve(Response.json(identity('me'), { headers: { 'X-Fukulow-Session-Tag': sessionTag } }))
+  await settle()
+  expect(c.shown).toHaveLength(2)
+  c.net.event(create(mentioned(3)))
+  await settleNotifications()
+  expect(c.sessionFetch).toHaveBeenCalledTimes(2)
+  expect(c.shown).toHaveLength(3)
+  c.session.close()
+})
+
+it.each([replacementTag, undefined])('a live frame with current Session tag %s closes old notifications and turns opt-in off', async tag => {
+  const c = await active()
+  c.net.event(create(mentioned(1)))
+  await settleNotifications()
+  expect(c.shown).toHaveLength(1)
+  c.sessionFetch.mockImplementationOnce(reply(identity('next'), tag))
+  c.net.event(create(mentioned(2)))
+  await settleNotifications()
+  expect(c.shown).toHaveLength(1)
+  expect(c.shown[0].close).toHaveBeenCalledOnce()
+  expect(c.account.get()).toBe('off')
+  expect(c.onEnded).not.toHaveBeenCalled()
+  c.session.close()
+})
+
+it('drops a timed-out Session check and checks the queued live notification', async () => {
+  const c = await active()
+  const pending = deferred<Response>()
+  c.sessionFetch.mockReturnValueOnce(pending.promise)
+  c.net.event(create(mentioned(1)))
+  await settleNotifications()
+  c.net.event(create(mentioned(2)))
+  await vi.advanceTimersByTimeAsync(10_200)
+  expect(c.sessionFetch.mock.calls[0][1]?.signal?.aborted).toBe(true)
+  expect(c.sessionFetch).toHaveBeenCalledTimes(2)
+  pending.resolve(Response.json(identity('me'), { headers: { 'X-Fukulow-Session-Tag': sessionTag } }))
+  await settle()
+  expect(c.shown.map(notification => notification.data.messageId)).toEqual([mentioned(2).id])
+  expect(c.account.get()).toBe('on')
+  c.session.close()
+})
+
+it('rechecks the current Session before showing from an in-flight events page carrying the old tag', async () => {
+  const c = await active()
+  await c.advanceBaseline(c.session, 2)
+  expect(c.readEvents).toHaveBeenCalledOnce()
+  const oldCheck = deferred<Response>()
+  c.sessionFetch.mockReturnValueOnce(oldCheck.promise)
+  c.net.event(create(mentioned(1)))
+  await settleNotifications()
+  expect(c.sessionFetch).toHaveBeenCalledOnce()
+  c.sessionFetch.mockImplementationOnce(reply(identity('next'), replacementTag))
+  c.pendingEvents.resolve({ ...ok(eventPage([create(mentioned(1)), create(mentioned(2))])), sessionTag })
+  await settle()
+  expect(c.sessionFetch).toHaveBeenCalledOnce()
+  expect(c.shown).toHaveLength(0)
+  oldCheck.resolve(Response.json(identity('me'), { headers: { 'X-Fukulow-Session-Tag': sessionTag } }))
+  await settleNotifications()
+  expect(c.sessionFetch).toHaveBeenCalledTimes(2)
+  expect(c.shown.map(notification => notification.data.messageId)).toEqual([mentioned(1).id])
+  expect(c.shown[0].close).toHaveBeenCalledOnce()
+  expect(c.account.get()).toBe('off')
   c.session.close()
 })
 
@@ -89,6 +169,7 @@ it('C8 clamp closes the Channel notification and fences late event results', asy
   const c = await active()
   c.net.event(create(mentioned(1)))
   c.net.event(create(mentioned(2)))
+  await settleNotifications()
   await c.advanceBaseline(c.session, 3)
   expect(c.readEvents).toHaveBeenCalledOnce()
   c.net.socket.onClose(1001)
@@ -130,6 +211,7 @@ it.each([
   const c = await active()
   c.net.event(create(mentioned(1)))
   c.net.event(create(mentioned(2)))
+  await settleNotifications()
   expect(c.shown).toHaveLength(2)
   c.shown[0].onclick?.()
   expect(c.readMessage).toHaveBeenCalledOnce()
@@ -153,6 +235,7 @@ it.each([
 ] as const)('a notification click with another %s in data only focuses the page', async (_scope, field, value) => {
   const c = await active()
   c.net.event(create(mentioned(1)))
+  await settleNotifications()
   expect(c.shown).toHaveLength(1)
   c.shown[0].data[field] = value
   c.shown[0].onclick?.()
@@ -174,6 +257,7 @@ it.each(readDenials)('%s from the notification read closes its scope and fences 
   const c = await active()
   c.net.event(create(mentioned(1)))
   c.net.event(create(mentioned(2)))
+  await settleNotifications()
   expect(c.shown).toHaveLength(2)
   c.shown[0].onclick?.()
   await c.advanceBaseline(c.session, 3)
@@ -197,6 +281,7 @@ it.each(readDenials)('%s from the notification read closes its scope and fences 
 it.each([replacementTag, undefined])('a notification read with Session tag %s closes the old notification and turns opt-in off', async tag => {
   const c = await active()
   c.net.event(create(mentioned(1)))
+  await settleNotifications()
   expect(c.shown).toHaveLength(1)
   await c.advanceBaseline(c.session, 2)
   expect(c.readEvents).toHaveBeenCalledOnce()
@@ -214,18 +299,22 @@ it('discards a late events page with a different Session tag', async () => {
   await c.advanceBaseline(c.session, 2)
   expect(c.readEvents).toHaveBeenCalledOnce()
   c.net.event(create(mentioned(1)))
+  await settleNotifications()
   expect(c.shown).toHaveLength(1)
   c.pendingEvents.resolve(await listChannelEvents('o', 'A', { after_seq: 0 }, reply(eventPage([
     create(mentioned(1)), create(mentioned(2)),
   ]), replacementTag)))
   await settle()
   expect(c.shown).toHaveLength(1)
+  expect(c.shown[0].close).toHaveBeenCalledOnce()
+  expect(c.account.get()).toBe('off')
   c.session.close()
 })
 
 it('refuses a notification list baseline with a different Session tag', async () => {
   const c = await active()
   c.net.event(create(mentioned(1)))
+  await settleNotifications()
   expect(c.shown).toHaveLength(1)
   await c.advanceBaseline(c.session, 2, replacementTag)
   expect(c.shown[0].close).toHaveBeenCalledOnce()
@@ -237,6 +326,7 @@ it('refuses a notification list baseline with a different Session tag', async ()
 it('opens nothing when a notification click reads a different Session tag', async () => {
   const c = await active()
   c.net.event(create(mentioned(1)))
+  await settleNotifications()
   c.shown[0].onclick?.()
   expect(c.readMessage).toHaveBeenCalledOnce()
   c.pendingClick.resolve(await listMessages('o', 'A', {}, reply({
@@ -253,7 +343,7 @@ it('delivers and opens a notification after same-tag events and click reads', as
   await c.advanceBaseline(c.session, 1)
   expect(c.readEvents).toHaveBeenCalledOnce()
   c.pendingEvents.resolve(await listChannelEvents('o', 'A', { after_seq: 0 }, reply(eventPage([create(mentioned(1))]), sessionTag)))
-  await settle()
+  await settleNotifications()
   expect(c.shown).toHaveLength(1)
   c.shown[0].onclick?.()
   expect(c.readMessage).toHaveBeenCalledOnce()
@@ -282,6 +372,7 @@ it('Organization switching closes old notifications, keeps opt-in and ignores la
   expect(old.shown[0].close).toHaveBeenCalledOnce()
   expect(old.account.get()).toBe('on')
   next.net.event(create(mentioned(1)))
+  await settleNotifications()
   expect(old.shown.map(n => n.data.organizationId)).toEqual(['o', 'o2'])
   nextSession.close()
 })
@@ -307,6 +398,7 @@ it.each([false, true])('a retired notification read follows C6 only for the same
   const newSession = next.start({ account, navigate: next.navigate })
   await next.ready()
   next.net.event(create(mentioned(1)))
+  await settleNotifications()
   expect(browser.shown).toHaveLength(1)
   old.pendingEvents.resolve({ ok: false, kind: 'http', status: 401 })
   await settle()
@@ -340,6 +432,7 @@ it('turns notifications off on sign-out and on Account Session replacement', asy
   await auth.notifications.setEnabled(true)
   await first.ready()
   first.net.event(create(mentioned(1)))
+  await settleNotifications()
   expect(browser.shown).toHaveLength(1)
   network = second
   await auth.submitSignIn('next@example.com', 'test')
@@ -348,6 +441,7 @@ it('turns notifications off on sign-out and on Account Session replacement', asy
   await auth.notifications.setEnabled(true)
   await second.ready()
   second.net.event(create(mentioned(1)))
+  await settleNotifications()
   expect(browser.shown).toHaveLength(2)
   const ended = auth.signOut()
   expect(auth.notifications.state).toBe('off')

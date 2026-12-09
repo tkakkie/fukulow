@@ -30,7 +30,7 @@ Web client. Writing rules and the other parts: [index](../decisions.md).
 - #211: Compose browser acceptance runs on main pushes and manual dispatch only, keeping image/browser costs off PR feedback. Both profiles use Pebble HTTPS/WSS. `ci.yml` retains PR security checks.
 - #211/#254: upload only allowlisted report.json on failure (3 days). No traces, ARIA snapshots or raw requests. Screenshots can expose the setup token and raw sqlx errors keep Compose logs out of artifacts.
 - #266 Keep Unread reconnect/equal-baseline fixtures proposed and reference-merge only. Reverse responses require concurrent reads, whereas the web controller serializes Channel-list fetches and tests that path separately.
-- #413 (2026-11-19) Tabs may duplicate. One `/events` page bounds read cost. Load-measure the bound. Persistence, Service Worker and Push are separate. On 2026-12-10 the maintainer amended the no-new-API decision to add a Session tag for cross-tab replacement.
+- #413 Tabs may duplicate. Load-measure one `/events` page per eligible Channel and one uncached `/me` per tab per burst queued before dispatch. Session tags detect cross-tab replacement. Persistence, Service Worker and Push are separate.
 
 ## Entries in other parts
 

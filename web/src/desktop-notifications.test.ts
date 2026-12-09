@@ -58,6 +58,7 @@ it('ignores a late tag mismatch from a retired Account Session', async () => {
   const acceptsFirst = account.captureSession()
   account.startSession('second')
   await account.setEnabled(true)
+  expect(acceptsFirst({ ok: true, data: {}, sessionTag: 'first' })).toBe(false)
   expect(acceptsFirst({ ok: true, data: {}, sessionTag: 'another-session' })).toBe(false)
   expect(account.get()).toBe('on')
 })

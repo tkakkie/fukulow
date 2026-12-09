@@ -1,4 +1,5 @@
 import * as api from './api'
+import { createActivityTarget } from './activity-target'
 import type { DesktopNotifications } from './desktop-notifications'
 import { createNotificationDelivery } from './notification-delivery'
 import { notificationEvent } from './notification-events'
@@ -8,6 +9,7 @@ import type { createUnread } from './unread'
 export type SessionNotifications = {
   account: DesktopNotifications
   navigate(channel: string, topic: string | null): void
+  readSession?(signal: AbortSignal): Promise<api.Result<api.AccountIdentity>>
 }
 
 /** Consume only list snapshots and socket frames accepted by their existing owners. */
@@ -29,6 +31,23 @@ export function connectNotifications(options: SessionNotifications & {
   const snapshots = new WeakMap<object, number>()
   const allowed = (channel: string) => sync.get().running && sync.get().organization === 'available' &&
     !access.isBlocked(channel)
+  let pendingShows: (() => void)[] = []
+  const readSession = options.readSession ?? (signal => api.getMe(undefined, signal))
+  const sessionCheck = createActivityTarget<(() => void)[]>({
+    timeoutMs: options.timeoutMs,
+    manualRetry: true,
+    canLoad: () => account.enabled() && pendingShows.length > 0,
+    async load(signal) {
+      // A frame or page arriving after dispatch needs a check made with a newer cookie.
+      const shows = pendingShows
+      pendingShows = []
+      const result = await readSession(signal)
+      if (api.isSessionEnded(result)) options.reportAccess(result)
+      return { ok: true, data: acceptsSession(result) && result.ok ? shows : [] }
+    },
+    accept(shows) { for (const show of shows) show() },
+    settled() { if (pendingShows.length) sessionCheck.invalidate() },
+  })
 
   async function read<T>(channel: string, current: () => boolean, request: () => Promise<api.Result<T>>): Promise<api.Result<T>> {
     const issue = sync.historyIssue()
@@ -50,11 +69,16 @@ export function connectNotifications(options: SessionNotifications & {
     allowed,
     readPosition: unread.heldReadPosition,
     deleted: sync.messageKnownDeleted,
+    confirmSession(show) { pendingShows.push(show); sessionCheck.invalidate() },
     readEvents: (id, query, signal, current) => read(id, current, () => timeline.listChannelEvents(id, query, signal)),
     readMessage: (id, query, signal, current) => read(id, current, () => timeline.listMessages(id, query, signal)),
   })
   const refreshIfOn = () => { if (account.enabled()) options.refreshLists() }
-  const stopSetting = account.subscribe(refreshIfOn)
+  const stopSetting = account.subscribe(() => {
+    pendingShows = []
+    sessionCheck.suspend()
+    refreshIfOn()
+  })
   const stopAccess = access.subscribe(change => {
     if (change.kind === 'revoke') delivery.fence(change.channelId)
   })
@@ -112,6 +136,10 @@ export function connectNotifications(options: SessionNotifications & {
     retainDms: delivery.retainDms,
     fence: delivery.fence,
     start: refreshIfOn,
-    close() { stopSetting(); stopAccess(); stopSync(); delivery.close() },
+    close() {
+      stopSetting(); stopAccess(); stopSync(); delivery.close()
+      pendingShows = []
+      sessionCheck.close()
+    },
   }
 }

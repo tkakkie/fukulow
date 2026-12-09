@@ -19,6 +19,7 @@ export function createNotificationDelivery(options: {
   allowed(channel: string): boolean
   readPosition(channel: string, topic: string | null): number | undefined
   deleted(channel: string, message: string): boolean
+  confirmSession(show: () => void): void
   readEvents(channel: string, query: api.ListChannelEventsQuery, signal: AbortSignal, current: Current): Promise<api.Result<api.ChannelEventPage>>
   readMessage(channel: string, query: api.ListMessagesQuery, signal: AbortSignal, current: Current): Promise<api.Result<api.MessagePage>>
   navigate(channel: string, topic: string | null): void
@@ -118,20 +119,29 @@ export function createNotificationDelivery(options: {
       } finally { clicks.delete(request) }
     }
 
+    function unread(message: Pick<api.Message, 'id' | 'topic_id' | 'created_seq'>) {
+      const held = options.readPosition(id, message.topic_id) ?? 0
+      const read = message.topic_id === null ? Math.max(latest.read_seq, held) : held
+      return message.created_seq > read && !options.deleted(id, message.id)
+    }
+
     function decide(event: NotificationEvent) {
       if (!current() || event.history !== latest.history_generation) return
       const message = event.create
       if (!positions.observe(event.seq, message !== undefined) || !message) return
-      if (message.deleted || message.sender === options.selfId || options.deleted(id, message.id) ||
-        (latest.kind !== 'dm' && !message.mentions?.some(mention => mention.member_id === options.selfId))) return
-      const held = options.readPosition(id, message.topic_id) ?? 0
-      const read = message.topic_id === null ? Math.max(latest.read_seq, held) : held
-      if (message.created_seq <= read) return
+      if (message.deleted || message.sender === options.selfId ||
+        (latest.kind !== 'dm' && !message.mentions?.some(mention => mention.member_id === options.selfId)) ||
+        !unread(message) || document.visibilityState !== 'hidden') return
+      const issued = lifetime
       // The platform callback retains only the route proof, never a Message body or identity.
       const proof = { id: message.id, created_seq: message.created_seq, history_generation: message.history_generation }
-      const close = options.account.show(latest.kind, { organizationId: options.organizationId, channelId: id, messageId: message.id },
-        message.created_seq, () => { void open(proof) }, () => { if (close) shown.delete(close) })
-      if (close) shown.add(close)
+      const candidate = { ...proof, topic_id: message.topic_id }
+      options.confirmSession(() => {
+        if (!current() || lifetime !== issued || !unread(candidate)) return
+        const close = options.account.show(latest.kind, { organizationId: options.organizationId, channelId: id, messageId: proof.id },
+          proof.created_seq, () => { void open(proof) }, () => { if (close) shown.delete(close) })
+        if (close) shown.add(close)
+      })
     }
 
     const entry = {
