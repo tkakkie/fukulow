@@ -44,7 +44,8 @@ export async function ubuntu(mode: Mode, out: string, pinFile: string, rehearsal
         await guard();
         await delay(Math.max(0, Math.min(5000, quietUntil - performance.now())), undefined, {signal});
       }
-      await runSession({out, scratch, signal, mode, pins, owner, guard, extra: {claim, dockerInfo, client: startupClientPlacement()},
+      await runSession({out, scratch, signal, mode, pins, owner, guard, daemonCpuCount: boundary.info.NCPU,
+        extra: {claim, dockerInfo, client: startupClientPlacement()},
         verifyEnd() {
           readMeasurementPins(pinFile, pins);
           owned.assertEmpty();
