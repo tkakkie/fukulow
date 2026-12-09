@@ -143,7 +143,8 @@ describe('supervised startup CLI', { concurrency: true }, () => {
     }).done
     assert.equal(result.code, 0, result.stdout + result.stderr)
     const argv = readFileSync(join(f.root, 'scope-argv'), 'utf8').trimEnd().split('\n')
-    assert.deepEqual(argv, ['--scope', '--quiet', '--collect', '--no-ask-password', '--slice=fukulow796.slice',
+    assert.deepEqual(argv, ['--scope', '--quiet', '--collect', '--no-ask-password',
+      '--slice=fukulow796.slice',
       `--unit=fukulow668-fp1367-${owner}.scope`, '--property=AllowedCPUs=1,3,5,9,11,13', '--',
       'taskset', '-c', '1,3,5,9,11,13', ...f.argv])
     assert.equal(JSON.parse(readFileSync(join(f.out, 'matrix.json'), 'utf8')).owner, owner)
