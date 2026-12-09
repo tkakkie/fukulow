@@ -3,9 +3,12 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, openSync, closeSync, readFileSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { dockerFreeBytes, freeBytes } from './harness-core/host.ts';
 import { fixedRate, launch, launchExitCode, type Child, type Deps } from './launcher/launcher.ts';
+import { superviseStartupQueue, type StartupSupervision } from './launcher/startup-launch.ts';
+import { initializeTeardown, writeTeardown } from './startup-1367-diag/ownership.ts';
 import { currentPlatform } from './launcher/platform.ts';
 import { parseQueue } from './launcher/queue.ts';
 import { launchReactionsHostCheck } from './launcher/reactions-host-check.ts';
@@ -24,9 +27,19 @@ const exec = (argv: string[], cwd?: string) => {
 
 // The job runs in its own process group (detached), so a stop reaches every process it started,
 // for example a `docker exec` client, and alive() can tell when the whole group has ended.
-function run(argv: string[], opts: { cwd: string; log: string; env?: Record<string, string> }): Child {
+function run(argv: string[], opts: { cwd: string; log: string; env?: Record<string, string>; startup?: StartupSupervision }): Child {
+  const env = { ...process.env, ...opts.env };
+  const { startup } = opts;
+  if (startup) {
+    initializeTeardown(startup.directory);
+    writeTeardown(startup.directory, { owner: env.FUKULOW_LAUNCH_SESSION!, confirmed: false,
+      reason: 'startup supervisor has not confirmed teardown' });
+    env.FUKULOW_STARTUP_TEARDOWN = startup.directory;
+    const supervisor = fileURLToPath(new URL('./launcher/startup-supervisor.ts', import.meta.url));
+    argv = [process.execPath, supervisor, startup.output, startup.claim, ...argv];
+  }
   const fd = openSync(opts.log, 'a');
-  const c = spawn(argv[0], argv.slice(1), { cwd: opts.cwd, env: { ...process.env, ...opts.env }, stdio: ['ignore', fd, fd], detached: true });
+  const c = spawn(argv[0], argv.slice(1), { cwd: opts.cwd, env, stdio: ['ignore', fd, fd, ...(startup ? ['ipc' as const] : [])], detached: true });
   const done = new Promise<number>(resolve => {
     c.on('error', e => { writeSync(fd, `spawn failed: ${e.message}\n`); resolve(127); });
     c.on('exit', (code, signal) => resolve(code ?? (signal ? 128 : 1)));
@@ -38,7 +51,10 @@ function run(argv: string[], opts: { cwd: string; log: string; env?: Record<stri
       throw e;
     }
   };
-  return { done, kill: (signal = 'SIGTERM') => { group(signal); }, alive: () => group(0) };
+  return { done, kill: (signal = 'SIGTERM') => {
+    // The startup supervisor escalates signals to its own workload and writes the confirmation.
+    group(startup ? 'SIGTERM' : signal);
+  }, alive: () => group(0) };
 }
 
 const execAsync = promisify(execFile);
@@ -102,6 +118,7 @@ if (!values.queue || values['check-reactions-629'] !== undefined || values['chai
     values['host-busy'] !== undefined) throw new Error(usage);
 const queue = parseQueue(readFileSync(values.queue, 'utf8'));
 if (!existsSync(queue.chainDir)) throw new Error(`chainDir does not exist: ${queue.chainDir}`);
-const result = await launch(queue, deps);
+const supervised = superviseStartupQueue(queue, deps, (argv, options, startup) => run(argv, { ...options, startup }));
+const result = await launch(supervised.queue, supervised.deps);
 console.log(JSON.stringify(result));
 process.exit(launchExitCode(result.outcome));

@@ -51,7 +51,7 @@ export function startupWorker(child: ChildProcess) {
   let rejectReply: (reason: unknown) => void
   const ended = exited.then((code) => rejectReply(new Error(`Startup worker exited ${code}; see run.log`)), (error) => rejectReply(error))
   const disconnected = () => rejectReply(new Error('Startup worker disconnected before replying; see run.log'))
-  child.on('message', (message: Reply) => receive(message))
+  child.on('message', (message: Reply | { kind: 'invalid' }) => { if (message.kind !== 'invalid') receive(message) })
   child.once('disconnect', disconnected)
   function waitForReply() {
     return new Promise<Reply>((resolve, reject) => { receive = resolve; rejectReply = reject })

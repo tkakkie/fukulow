@@ -3,13 +3,18 @@ import { join } from 'node:path'
 import type { APIRequestContext } from '@playwright/test'
 
 export function firstPaintOverride(services: readonly string[], image: string, workloadLabel?: string,
-  placement?: (service: string) => string) {
-  return `services:\n${services.map((service) => {
-    const labels = workloadLabel ? `    labels: ["${workloadLabel}"]\n` : ''
+  placement?: (service: string) => string, ownership?: string) {
+  const labels = [workloadLabel, ownership].filter(Boolean)
+  const stack = `services:\n${services.map((service) => {
+    const tags = labels.length ? `    labels: ${JSON.stringify(labels)}\n` : ''
     const settings = service === 'caddy' ? '    ports: !override\n      - "127.0.0.1::443"\n' :
       service === 'app' || service === 'migrate' ? `    image: ${image}\n` : ''
-    return `  ${service}:\n${labels}${settings}${placement?.(service) ?? ''}`
+    return `  ${service}:\n${tags}${settings}${placement?.(service) ?? ''}`
   }).join('')}`
+  if (!ownership) return stack
+  const tagged = (section: string, names: string[]) => `${section}:\n${names.map(name =>
+    `  ${name}:\n    labels: ${JSON.stringify([ownership])}\n`).join('')}`
+  return stack + tagged('networks', ['edge', 'backend']) + tagged('volumes', ['postgres_data', 'caddy_data'])
 }
 
 export async function seedFirstPaint(api: APIRequestContext, root: string, sql: (sql: string) => unknown,

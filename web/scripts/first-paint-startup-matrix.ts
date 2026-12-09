@@ -3,7 +3,7 @@
 // node web/scripts/first-paint-startup-matrix.ts config.json --formal <rehearsal-dir>
 // node web/scripts/first-paint-startup-matrix.ts config.json --check
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { loadavg } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -14,7 +14,8 @@ import { FORMAL_ROUNDS, MAX_VOID_ROUNDS, runStartupSchedule, settleStartupLoad, 
 import { checkStartupPins, plannedStartupCells, STARTUP_ARMS, STARTUP_DIAGNOSTIC_LABEL,
   STARTUP_REHEARSAL_LABEL, STARTUP_WORKLOAD_LABEL, startupCellId, validStartupFaultModes,
   type StartupArm } from './first-paint-startup-plan.ts'
-import { startupCellRunner, type StartupImage } from './first-paint-startup-run-cell.ts'
+import { startupCellRunner, startupProjects, type StartupImage } from './first-paint-startup-run-cell.ts'
+import { ownerFilter, startupOwnership } from '../../load/startup-1367-diag/ownership.ts'
 import { renderStartupSummary, summarizeStartupMatrix, summarizeStartupCriteria } from './first-paint-startup-summary.ts'
 import type { StartupFaultMode } from './first-paint-startup-fault.ts'
 
@@ -69,14 +70,19 @@ export async function runStartupMatrix(args: string[]) {
     return
   }
   if (mode !== '--rehearsal' && mode !== '--formal') throw new Error('Unexpected matrix mode')
-  const { host, failures: hostFailures } = await startupHostGuard(config.hostGuard)
+  const ownership = startupOwnership()
+  const output = resolve(config.out)
+  if (output !== process.env.FUKULOW_STARTUP_OUTPUT) throw new Error('Matrix output differs from the supervised job output')
+  const projects = Object.values(startupProjects(ownership.owner))
+  const { host, failures: hostFailures } = await startupHostGuard(config.hostGuard, {
+    projects: () => projects, workloadLabel: ownerFilter(ownership.owner),
+  })
 
   const rehearsal = mode === '--rehearsal'
   if (rehearsal) console.log(STARTUP_REHEARSAL_LABEL)
   const rounds = rehearsal ? 1 : FORMAL_ROUNDS
   const planned = plannedStartupCells(config.tFaultModes)
   const order = startupMatrix(config.seed, rounds + MAX_VOID_ROUNDS + 1, planned).map((round) => round.map(startupCellId))
-  const output = resolve(config.out)
   const attemptRoot = join(output, 'attempts')
   mkdirSync(output)
   mkdirSync(attemptRoot)
@@ -89,13 +95,16 @@ export async function runStartupMatrix(args: string[]) {
   const attempts: Parameters<Parameters<typeof runStartupSchedule>[0]['record']>[0][] = []
   let checks: ReturnType<typeof summarizeStartupCriteria> | undefined
   function record(outcome: 'RUNNING' | 'CHECKING_REHEARSAL' | 'COMPLETE' | 'INVALID', failure?: string) {
-    writeFileSync(join(output, 'matrix.json'), JSON.stringify({
+    const path = join(output, 'matrix.json')
+    const scratch = `${path}.${process.pid}.tmp`
+    writeFileSync(scratch, JSON.stringify({
       mode, label: rehearsal ? STARTUP_REHEARSAL_LABEL : undefined, outcome, failure, startupFaultRevision: STARTUP_FAULT_REVISION, seed: config.seed, order, attempts,
       ...(rehearsal ? { rehearsalChecks: checks } : { criteria: checks }),
       makeUpPlacement: 'End of run. All members of each interleaved group are made up together.',
       tFaultModes: config.tFaultModes, ...(config.tFaultModes.includes('all-matching-T') ? { diagnostic: STARTUP_DIAGNOSTIC_LABEL } : {}),
       host, images, imageRevisions, pins: config.images, scoredRuns: SCORED_NAVIGATIONS, warmupRuns: STARTUP_WARMUPS,
     }, null, 2))
+    renameSync(scratch, path)
   }
   record('RUNNING')
   try {
@@ -120,7 +129,8 @@ export async function runStartupMatrix(args: string[]) {
       }
     }
     record('RUNNING')
-    const runner = startupCellRunner({ attemptRoot, mode, pins: config.images, images, inspectImage: (pin) => inspectImage(pin).id, hostFailures: () => hostFailures(true) })
+    const runner = startupCellRunner({ attemptRoot, mode, pins: config.images, images, ownership,
+      inspectImage: (pin) => inspectImage(pin).id, hostFailures: () => hostFailures(true) })
     const selected = await runStartupSchedule({
       seed: config.seed, rounds, planned, guard: () => hostFailures(),
       settle: () => settleStartupLoad({ readLoad1: () => loadavg()[0], now: () => performance.now(), sleep }),

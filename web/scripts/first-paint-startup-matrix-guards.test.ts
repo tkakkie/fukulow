@@ -13,7 +13,11 @@ vi.mock('node:os', async (original) => ({ ...await original(), loadavg }))
 vi.mock('./first-paint-startup-schedule.ts', async (original) => ({ ...await original(), runStartupSchedule: vi.fn() }))
 const schedule = vi.mocked(runStartupSchedule)
 
-import { STARTUP_COMBINED_SHA, STARTUP_PINS, STARTUP_PROJECTS, startupGroup } from './first-paint-startup-plan.ts'
+import { STARTUP_COMBINED_SHA, STARTUP_PINS, startupGroup } from './first-paint-startup-plan.ts'
+import { startupProjects } from './first-paint-startup-run-cell.ts'
+
+const owner = 'cccccccc-cccc-cccc-cccc-cccccccccccc'
+const projects = startupProjects(owner)
 
 const pins = {
   A: { image: 'combined', sha: STARTUP_COMBINED_SHA },
@@ -33,11 +37,13 @@ function fixture(images = imageIds, listContainers = () => '') {
   writeFileSync(config, JSON.stringify({ out, seed: 1173, hostGuard, images: pins, tFaultModes: ['first-only', 'all-matching-T'] }))
   writeFileSync(join(directory, 'matrix.json'), JSON.stringify({ outcome: 'COMPLETE', startupFaultRevision: 6, images, pins, tFaultModes: ['first-only', 'all-matching-T'] }))
   writeFileSync(hostGuard, 'export const findForeign = () => []\n')
-  writeFileSync(busy, formatHostBusy('test', ['startup'], new Date(0), 'test-session'))
+  writeFileSync(busy, formatHostBusy('test', ['startup'], new Date(0), owner))
   vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' } }))
   vi.stubEnv('FUKULOW_HOST_BUSY', busy)
   vi.stubEnv('FUKULOW_LAUNCH_JOB', 'startup')
-  vi.stubEnv('FUKULOW_LAUNCH_SESSION', 'test-session')
+  vi.stubEnv('FUKULOW_LAUNCH_SESSION', owner)
+  vi.stubEnv('FUKULOW_STARTUP_TEARDOWN', join(directory, 'teardown'))
+  vi.stubEnv('FUKULOW_STARTUP_OUTPUT', out)
   execFileSync.mockImplementation((file: string, args: string[]) => {
     if (args[0]?.endsWith('first-paint-startup-gate.ts') || file === 'ps') return ''
     if (file === 'pmset') return "'AC Power'"
@@ -68,8 +74,8 @@ it.each(['A', 'A′', 'A″', 'B'] as const)('refuses a rebuilt arm %s before fo
 })
 
 it('records the highest in-cell load without failing and still rejects foreign projects', async () => {
-  const own = ['id fukulow-fp1367 migrate 1367', 'id2 fukulow-fp1367-a app 1367',
-    'id3 fukulow-fp1367-staged db 1367', 'id4 fukulow-fp1367-staged-next caddy 1367'].join('\n')
+  const own = [`id ${projects.B} migrate ${owner}`, `id2 ${projects.A} app ${owner}`,
+    `id3 ${projects['A′']} db ${owner}`, `id4 ${projects['A″']} caddy ${owner}`].join('\n')
   let containers = own
   const { args } = fixture(imageIds, () => containers)
   vi.useFakeTimers()
@@ -144,7 +150,7 @@ it('closes all Compose workers when A″ exits before an F0 triplet is ready', a
       },
     })
     queueMicrotask(() => {
-      if (project === STARTUP_PROJECTS['A″']) {
+      if (project === projects['A″']) {
         child.connected = false
         child.emit('exit', 1)
       } else child.emit('message', { kind: 'ready' })
@@ -159,8 +165,27 @@ it('closes all Compose workers when A″ exits before an F0 triplet is ready', a
     return Object.fromEntries(startupCells.map((cell) => [startupCellId(cell), { runs: [], reports: [], failures: [] }]))
   })
   await runStartupMatrix(args)
-  expect(launched).toEqual([STARTUP_PROJECTS.A, STARTUP_PROJECTS['A′'], STARTUP_PROJECTS['A″']])
-  expect(stopped).toEqual([STARTUP_PROJECTS.A, STARTUP_PROJECTS['A′']])
+  expect(launched).toEqual([projects.A, projects['A′'], projects['A″']])
+  expect(stopped).toEqual([projects.A, projects['A′']])
+})
+
+it.each([false, true])('marks the run INVALID on a Chromium guard failure (interleaved = %s)', async (interleaved) => {
+  const { args, out } = fixture()
+  loadavg.mockReturnValue([2, 0, 0])
+  spawn.mockImplementation(() => {
+    const child = new EventEmitter()
+    queueMicrotask(() => child.emit('message', { kind: 'invalid', failure: 'Chromium CPU placement mismatch' }))
+    return child
+  })
+  schedule.mockImplementation(async ({ runCell, runGroup }) => {
+    const lead = startupCells.find(({ arm, condition }) => arm === 'A′' && condition === 'F0')!
+    if (interleaved) await runGroup(startupGroup(lead, 1), 1, [])
+    else await runCell(startupCells.find(({ arm }) => arm === 'B')!, 1, [])
+    throw new Error('schedule continued despite an invalid affinity')
+  })
+  await expect(runStartupMatrix(args)).rejects.toThrow('Chromium CPU placement mismatch')
+  expect(JSON.parse(readFileSync(join(out, 'matrix.json'), 'utf8'))).toMatchObject({ outcome: 'INVALID' })
+  expect(spawn).toHaveBeenCalledOnce()
 })
 
 it('refuses an Ubuntu rehearsal before a Mac formal run even if all image IDs match', async () => {
