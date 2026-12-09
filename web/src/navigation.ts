@@ -7,6 +7,8 @@ export type SearchResultTarget = {
   messageId: string
   /** The immutable per-Channel creation sequence. */
   createdSeq: number
+  /** Distinguishes Message link openings from Search results for row highlight and focus. */
+  source?: 'search' | 'link'
 }
 
 export type NavigationIntent =
@@ -90,7 +92,7 @@ export function createNavigation(browser: NavigationBrowser = window) {
       opener = null
       publish(target, 'composer')
     },
-    openSearchResult(organizationId: string, result: SearchResultTarget) {
+    openSearchResult(organizationId: string, result: SearchResultTarget, options?: { replace?: boolean }) {
       const old = snapshot.target
       const previousTab = result.replyRootId && old?.organizationId === organizationId && old.channelId === result.channelId
         ? (old.panel?.startsWith('reply:') ? snapshot.previousTab : old.panel as PanelTab | null)
@@ -100,10 +102,26 @@ export function createNavigation(browser: NavigationBrowser = window) {
         panel: result.replyRootId ? `reply:${result.messageId}` : null,
       }
       opener = null
-      const { channelId, topicId, replyRootId, messageId, createdSeq } = result
-      const searchResult: SearchResultTarget = { channelId, topicId, replyRootId, messageId, createdSeq }
-      browser.history.pushState({ navigationPreviousTab: previousTab, searchResult }, '', serializeNavigation(target))
+      const { channelId, topicId, replyRootId, messageId, createdSeq, source } = result
+      const searchResult: SearchResultTarget = {
+        channelId, topicId, replyRootId, messageId, createdSeq,
+        ...(source ? { source } : {}),
+      }
+      const method = options?.replace ? 'replaceState' : 'pushState'
+      browser.history[method]({ navigationPreviousTab: previousTab, searchResult }, '', serializeNavigation(target))
       publish(target, result.replyRootId ? 'reply-composer' : 'composer', previousTab, searchResult)
+      return true
+    },
+    openUrl(target: NavigationTarget) {
+      const old = snapshot.target
+      opener = null
+      if (old?.topicId && !target.topicId) returningTopicId = old.topicId
+      const focus: NavigationFocus = !target.channelId ? 'list'
+        : target.panel?.startsWith('reply:') ? 'reply-composer'
+        : target.panel ? 'heading'
+        : 'composer'
+      browser.history.pushState({ navigationPreviousTab: null }, '', serializeNavigation(target))
+      publish(target, focus, null)
       return true
     },
     leaveSearchResult(visit = snapshot.searchVisit) {
@@ -117,7 +135,7 @@ export function createNavigation(browser: NavigationBrowser = window) {
       if ((intent.type === 'tab' && !old?.panel) || (intent.type === 'reply' && !old?.panel?.startsWith('reply:'))) opener = invoker ?? null
       if (intent.type === 'topic-back') returningTopicId = old?.topicId ?? null
       if (!old && intent.type !== 'channel') return
-      let target: NavigationTarget = old ? { ...old } : { organizationId: '', channelId: null, topicId: null, panel: null }
+      let target: NavigationTarget = old ? { organizationId: old.organizationId, channelId: old.channelId, topicId: old.topicId, panel: old.panel } : { organizationId: '', channelId: null, topicId: null, panel: null }
       if (!target.channelId && intent.type !== 'channel' && intent.type !== 'list') return
       let method: 'pushState' | 'replaceState' = 'replaceState'
       let focus: NavigationFocus = 'composer'
@@ -137,7 +155,7 @@ export function createNavigation(browser: NavigationBrowser = window) {
         old?.channelId === target.channelId && old?.topicId === target.topicId &&
         (!priorResult.replyRootId || target.panel === `reply:${priorResult.messageId}`) ? priorResult : undefined
       if ((intent.type === 'channel' || intent.type === 'topic') && old?.organizationId === target.organizationId &&
-        old.channelId === target.channelId && old.topicId === target.topicId && old.panel === target.panel) {
+        old.channelId === target.channelId && old.topicId === target.topicId && old.panel === target.panel && !old.messageLink) {
         if (priorResult) browser.history.replaceState({ navigationPreviousTab: previousTab }, '', serializeNavigation(target))
         publish(target, focus, previousTab)
         return false

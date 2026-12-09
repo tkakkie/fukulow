@@ -18,36 +18,64 @@ pub(crate) fn csp_safe_authority(value: &str) -> Option<Authority> {
 }
 
 #[derive(Clone, Default)]
-pub struct AllowedHost(Option<Authority>);
+pub struct AllowedHost {
+    authority: Option<Authority>,
+    http_trial: bool,
+}
 
 impl AllowedHost {
     pub fn configured(value: &str) -> Result<Self, &'static str> {
-        const INVALID: &str =
-            "FUKULOW_ALLOWED_HOST must be one hostname or IP with an optional port";
-        let authority = csp_safe_authority(value).ok_or(INVALID)?;
-        let host = authority.host();
-        let valid_host = if let Some(ip) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
-        {
-            ip.parse::<std::net::Ipv6Addr>().is_ok()
-        } else {
-            host.strip_suffix('.')
-                .unwrap_or(host)
-                .split('.')
-                .all(|label| {
-                    !label.is_empty()
-                        && !label.starts_with('-')
-                        && !label.ends_with('-')
-                        && label.len() <= 63
-                        && label
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                })
-        };
-        if !valid_host || (value != host && !authority.port_u16().is_some_and(|port| port != 0)) {
-            return Err(INVALID);
-        }
-        Ok(Self(Some(authority)))
+        Ok(Self {
+            authority: Some(
+                parse_authority(value).ok_or(
+                    "FUKULOW_ALLOWED_HOST must be one hostname or IP with an optional port",
+                )?,
+            ),
+            http_trial: false,
+        })
     }
+
+    pub fn for_http_trial(mut self) -> Result<Self, &'static str> {
+        if self
+            .authority
+            .as_ref()
+            .is_some_and(|authority| !loopback_host(authority))
+        {
+            return Err(
+                "FUKULOW_ALLOWED_HOST must be localhost, 127.0.0.1 or [::1] with an optional port for FUKULOW_HTTP_TRIAL; set a loopback Host or unset FUKULOW_ALLOWED_HOST",
+            );
+        }
+        self.http_trial = true;
+        Ok(self)
+    }
+}
+
+fn loopback_host(authority: &Authority) -> bool {
+    let host = authority.host();
+    host.eq_ignore_ascii_case("localhost") || matches!(host, "127.0.0.1" | "[::1]")
+}
+
+fn parse_authority(value: &str) -> Option<Authority> {
+    let authority = csp_safe_authority(value)?;
+    let host = authority.host();
+    let valid_host = if let Some(ip) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        ip.parse::<std::net::Ipv6Addr>().is_ok()
+    } else {
+        host.strip_suffix('.')
+            .unwrap_or(host)
+            .split('.')
+            .all(|label| {
+                !label.is_empty()
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label.len() <= 63
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+    };
+    (valid_host && (value == host || authority.port_u16().is_some_and(|port| port != 0)))
+        .then_some(authority)
 }
 
 pub(crate) async fn check(
@@ -55,9 +83,10 @@ pub(crate) async fn check(
     request: Request,
     next: Next,
 ) -> Response {
-    let Some(allowed) = allowed.0.as_ref().map(Authority::as_str) else {
+    let configured = allowed.authority.as_ref().map(Authority::as_str);
+    if configured.is_none() && !allowed.http_trial {
         return next.run(request).await;
-    };
+    }
     let mut hosts = request.headers().get_all(header::HOST).iter();
     let host = hosts.next().and_then(|h| h.to_str().ok());
     let single_host = hosts.next().is_none();
@@ -84,11 +113,15 @@ pub(crate) async fn check(
             .into_response();
     }
     if single_host
-        && host.is_some_and(|host| host.eq_ignore_ascii_case(allowed))
-        && request
-            .uri()
-            .authority()
-            .is_none_or(|authority| authority.as_str().eq_ignore_ascii_case(allowed))
+        && host.is_some_and(|host| {
+            configured.map_or_else(
+                || parse_authority(host).is_some_and(|authority| loopback_host(&authority)),
+                |expected| host.eq_ignore_ascii_case(expected),
+            ) && request
+                .uri()
+                .authority()
+                .is_none_or(|authority| authority.as_str().eq_ignore_ascii_case(host))
+        })
     {
         return next.run(request).await;
     }

@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Member } from './api'
   import type { MentionName } from './mentions'
+  import type { NavigationTarget } from './navigation-url'
   import { tick } from 'svelte'
   import { createSubscriber } from 'svelte/reactivity'
   import type { Message, ReactionEmoji } from './api'
@@ -48,6 +49,7 @@
     channelId,
     anchorMessageId,
     searchReply = false,
+    searchLinkReply = false,
     searchVisit,
     searchRoute,
     resolvedAnchor = null,
@@ -64,6 +66,8 @@
     members = [],
     onmentionrequest,
     onopenreplies,
+    oncopylink,
+    onnavigate,
     onopenreactors,
     onopenreactionpicker,
     onrequestdelete,
@@ -84,6 +88,7 @@
     channelId: string
     anchorMessageId: string
     searchReply?: boolean
+    searchLinkReply?: boolean
     searchVisit?: symbol
     searchRoute?: TimelineSearchVisit
     resolvedAnchor?: Message | null
@@ -100,6 +105,8 @@
     members?: readonly Member[]
     onmentionrequest?: () => void
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
+    oncopylink?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
+    onnavigate?: (target: NavigationTarget) => void
     onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
     onopenreactionpicker?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onrequestdelete?: (channelId: string, message: Message, senderName: string, afterDelete: () => void, opener?: HTMLElement | null) => void
@@ -459,7 +466,11 @@
       if (currentKey !== key || searchVisitToken !== visit || !viewport.canWrite(ticket)) return
       const row = scrollEl?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`)
       const rect = row?.getBoundingClientRect(), bounds = scrollEl?.getBoundingClientRect()
-      if (!rect || !bounds || rect.top < bounds.top || rect.bottom > bounds.bottom) await rowWindow?.reveal(id, false, 'start', ticket)
+      if (!rect || !bounds || rect.top < bounds.top || rect.bottom > bounds.bottom) {
+        await rowWindow?.reveal(id, searchLinkReply, 'start', ticket)
+      } else if (searchLinkReply) {
+        row?.querySelector<HTMLElement>('.ui-message-row')?.focus()
+      }
       captureCurrentAnchor()
     }).catch(console.error)
   })
@@ -618,7 +629,8 @@
           })}
           <MessageRow
             deletedPlaceholder={m.deleted}
-            searchMatch={searchReply && m.id === anchorMessageId && !m.deleted}
+            searchMatch={searchReply && !searchLinkReply && m.id === anchorMessageId && !m.deleted}
+            highlighted={searchLinkReply && m.id === anchorMessageId && !m.deleted}
             senderName={m.deleted ? undefined : (resolveSenderName ? resolveSenderName(m.sender) : undefined)}
             createdAt={m.deleted ? undefined : m.created_at}
             editedAt={m.deleted ? null : m.edited_at}
@@ -644,6 +656,10 @@
             onopenreplies={!m.deleted && onopenreplies && !targetUnavailable
               ? (opener) => onopenreplies(m, opener)
               : undefined}
+            oncopylink={!m.deleted && oncopylink
+              ? (opener) => oncopylink(channelId, m, opener)
+              : undefined}
+            {onnavigate}
             onopenreactors={!m.deleted && onopenreactors && !targetUnavailable
               ? (emoji, opener) => onopenreactors(channelId, m, emoji, opener)
               : undefined}

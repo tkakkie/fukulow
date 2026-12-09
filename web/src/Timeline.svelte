@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Member } from './api'
   import type { MentionName } from './mentions'
+  import type { NavigationTarget } from './navigation-url'
   import { tick, untrack } from 'svelte'
   import { createSubscriber } from 'svelte/reactivity'
   import type { Message, ReactionEmoji } from './api'
@@ -70,6 +71,8 @@
     topicInputRef = $bindable(null),
     onopentopic,
     onopenreplies,
+    oncopylink,
+    onnavigate,
     onopenreactors,
     onopenreactionpicker,
     onrequestdelete,
@@ -106,6 +109,8 @@
     topicInputRef?: HTMLInputElement | HTMLTextAreaElement | null
     onopentopic?: (topicId: string) => void
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
+    oncopylink?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
+    onnavigate?: (target: NavigationTarget) => void
     onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
     onopenreactionpicker?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onrequestdelete?: (channelId: string, message: Message, senderName: string, afterDelete: () => void, opener?: HTMLElement | null) => void
@@ -126,6 +131,7 @@
   const pState = $derived((projection ?? topics)?.state ?? null)
   const rState = $derived(replies ? replies.state : null)
   const searchId = $derived(search?.target.messageId)
+  const isLinkSearch = $derived(search?.target.source === 'link')
   const searchVisit = $derived(search?.route?.visit ?? search?.view?.visit)
   const uState = $derived(unread ? unread.state : null)
   const targetUnavailable = $derived(
@@ -502,7 +508,7 @@
         pendingScrollAction = null
         if (!viewport.isCurrent(deferred.ticket)) return
         if (deferred.action === 'scroll_search_anchor') {
-          if (searchId) void rowWindow?.reveal(searchId, false, 'start', deferred.ticket).then(() => {
+          if (searchId) void rowWindow?.reveal(searchId, isLinkSearch, 'start', deferred.ticket).then(() => {
             if (searchVisit !== revealVisit || !viewport.canWrite(deferred.ticket)) return
             initialScrollApplied = true
             reportPresented()
@@ -674,7 +680,8 @@
             senderName={resolveSenderName ? resolveSenderName(line.message.sender) : undefined}
             createdAt={line.message.created_at}
             editedAt={line.message.edited_at}
-            searchMatch={searchId === line.message.id}
+            searchMatch={!isLinkSearch && searchId === line.message.id}
+            highlighted={isLinkSearch && searchId === line.message.id}
             body={line.message.body ?? ''}
             bodyId={line.message.id}
             mentions={line.message.mentions}
@@ -697,6 +704,10 @@
             onopenreplies={onopenreplies && !targetUnavailable
               ? (opener) => onopenreplies(line.message, opener)
               : undefined}
+            oncopylink={oncopylink
+              ? (opener) => oncopylink(currentChannelId, line.message, opener)
+              : undefined}
+            {onnavigate}
             onopenreactors={onopenreactors && !targetUnavailable
               ? (emoji, opener) => onopenreactors(currentChannelId, line.message, emoji, opener)
               : undefined}

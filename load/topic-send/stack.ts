@@ -42,7 +42,7 @@ export function stack(runtime: Runtime, root: string, id: string, labels: string
     async app(name: string, db: string, image: string, timing: boolean) {
       docker('start pinned server', ['run', '-d', ...common, '--name', name, '--read-only', '--cap-drop=ALL',
         '--security-opt=no-new-privileges:true', '--ulimit', 'nofile=65536:65536', ...database('fukulow_app', db),
-        '-e', 'FUKULOW_ADDR=0.0.0.0:8080', '-e', 'FUKULOW_COOKIE_SECURE=false', '-e', `FUKULOW_SETUP_TOKEN=${setupToken}`,
+        '-e', 'FUKULOW_ADDR=0.0.0.0:8080', '-e', `FUKULOW_SETUP_TOKEN=${setupToken}`,
         '-e', 'FUKULOW_SEND_BURST=10', '-e', 'FUKULOW_SEND_REFILL_PER_SECOND=1', '-e', 'FUKULOW_CLIENT_IP_HEADER=x-load-client-ip',
         '-e', 'FUKULOW_TRUSTED_PROXIES=0.0.0.0/0,::/0', ...(timing ? ['-e', 'FUKULOW_TOPIC_SEND_TIMING=1'] : []), image]);
       if (docker('inspect running server image', ['inspect', '--format', '{{.Image}}', name]) !== image)

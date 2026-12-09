@@ -347,7 +347,10 @@ impl Modify for Security {
         );
         components.add_security_scheme(
             "cookie",
-            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description("__Host-fukulow_session", "HTTPS production cookie; local HTTP with FUKULOW_COOKIE_SECURE=false uses fukulow_session"))),
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
+                "__Host-fukulow_session",
+                "HTTPS production cookie; explicit local HTTP trial mode uses fukulow_session",
+            ))),
         );
     }
 }

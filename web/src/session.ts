@@ -17,6 +17,7 @@ import { createMoveChain, type MoveChainApi } from './move-chain'
 import { createMessageDelete, type MessageDeleteApi } from './message-delete'
 import { createMessageEdit, type MessageEditApi } from './message-edit'
 import { connectNotifications, type SessionNotifications } from './notification-session'
+import { createMessageLink } from './message-link'
 import { createReactions, type ReactionWriteApi } from './reactions'
 import { createReactorList, type ReactorListApi } from './reactor-list'
 import { repliesApi, type RepliesApi } from './replies'
@@ -291,6 +292,10 @@ export function createSession(options: SessionOptions) {
   const navigationTargets = createNavigationTargets({
     topic: (channel, topic) => observe(() => topicSource.getTopicSummary(channel, topic)),
     reply: (channel, message) => observe(() => replySource.listReplyChain(channel, message, { limit: 1 })),
+    channelUnavailable: channel => { void sync.channelUnavailable(channel) },
+  }, channelAccess, sync)
+  const messageLink = createMessageLink({
+    listMessages: (channel, query, signal) => observe(() => timeline.listMessages(channel, query, signal)),
     channelUnavailable: channel => { void sync.channelUnavailable(channel) },
   }, channelAccess, sync)
   const searchAnchor = createSearchAnchor(sync, {
@@ -604,6 +609,7 @@ export function createSession(options: SessionOptions) {
       historyEpoch = state.historyEpoch
       dms?.resetHistory()
       navigationTargets.resetHistory()
+      messageLink.resetHistory()
       channels.resetHistory()
       reactions.resetHistory()
       reactorList.close()
@@ -722,7 +728,7 @@ export function createSession(options: SessionOptions) {
   sections.hold()
   notifications?.start()
   return {
-    sync, topics, replies, moveChain, reactions, reactorList, messageEdit, messageDelete, replyCounts, unread, channels, channelCreation, sections, dms, navigationTargets, searchAnchor, searchSource,
+    sync, topics, replies, moveChain, reactions, reactorList, messageEdit, messageDelete, replyCounts, unread, channels, channelCreation, sections, dms, navigationTargets, messageLink, searchAnchor, searchSource,
     memberListAccess,
     onChannelRevoked(listener: (channelId: string) => void) {
       channelRevokeListeners.add(listener)
@@ -761,7 +767,7 @@ export function createSession(options: SessionOptions) {
       stopNotificationDms?.(); notifications?.close()
       channelCreation.close()
       stopActivity(); activity.close(); capabilities.close()
-      navigationTargets.close(); replyCounts.close()
+      navigationTargets.close(); messageLink.close(); replyCounts.close()
       reactions.close(); reactorList.destroy()
       messageEdit.close(); messageDelete.close()
       stopSearchBudget(); searchAnchor.close()

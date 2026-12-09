@@ -41,7 +41,7 @@ async function check(proxy: 'nginx' | 'traefik') {
   const override = join(directory, 'compose.yml')
   const env = { PATH: process.env.PATH, COMPOSE_PROFILES: 'none', FUKULOW_VERSION: '0.0.0-dev',
     FUKULOW_DOMAIN: domain, FUKULOW_EDGE_PREFIX: `10.${randomInt(32, 64)}.${randomInt(256)}`, FUKULOW_PUBLISH_PORT: '0',
-    FUKULOW_COOKIE_SECURE: 'false', FUKULOW_TRUSTED_PROXIES: '127.0.0.1', FUKULOW_CLIENT_IP_HEADER: 'X-Forwarded-For',
+    FUKULOW_TRUSTED_PROXIES: '127.0.0.1', FUKULOW_CLIENT_IP_HEADER: 'X-Forwarded-For',
     POSTGRES_PASSWORD: 'external-proxy-db-test-only', POSTGRES_APP_PASSWORD: 'external-proxy-app-test-only',
     FUKULOW_SETUP_TOKEN: 'external-proxy-setup-test-only' }
   const run = (args: string[], input?: string) => docker(env, args, input)

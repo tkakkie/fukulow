@@ -14,7 +14,7 @@ Write shared web UI rules beyond code and tests (#200), including layout, naviga
 ## 2. Navigation: トピック and 返信のつながり
 - Open a トピック view from a トピック in the チャンネル column, a トピック summary line, the panel's トピック tab or the command palette. It replaces the main timeline. Its header shows `# チャンネル ›` and a back button to the main timeline.
 - A Message's `返信 n件›` or reply action opens its 返信のつながり in the right panel over the current tab. Header `‹` appears only if a tab was open and returns to it. `×` closes the panel. No deeper stack.
-- URL: `/o/{organization_id}/c/{channel_id}`, optional `/t/{topic_id}` for a トピック view and `?panel=topics|overview|members|reply:{message_id}`. URLs only hint at navigation. API decides access (C9/C10). Unavailable targets show §5's state.
+- URL: `/o/{organization_id}/c/{channel_id}`, optional `/t/{topic_id}`, `?panel=topics|overview|members|reply:{message_id}` and `?m={message_id}&s={created_seq}` (Message link, resolved via history API; `aria-current="true"` highlight). URLs are hints only; API decides access (C9/C10); unavailable targets show §5's state.
 
 | Action | History | Main | Panel | Focus |
 |---|---|---|---|---|
@@ -147,14 +147,15 @@ Keyboard first: every action has a keyboard path; frequent ones have shortcuts a
 | `Alt+Shift+↑` / `Alt+Shift+↓` | previous / next with Unread | same |
 | `Esc` | close the topmost layer: menu, palette or dialog, then the panel; from a Message row, back to the Composer | not while the IME is composing |
 | `↑` / `↓`, `Home` / `End` | move between Messages (roving `tabindex`) | a focused Message row |
-| `Enter` or `R` | open the 返信のつながり of the focused Message | a focused Message row |
+| `Enter` or `R` | open 返信のつながり of focused Message | a focused Message row |
+| `L` | copy link of focused Message | a focused Message row |
 | `↑` | focus the latest Message | an empty Composer, no IME |
 | `Enter` / `Shift+Enter` | send / new line | Composer |
 - Conflicts: browser, OS and screen-reader shortcuts are not overridden (`⌘W/T/N/L/R/F`, `⌘[ ]`, `Alt+←/→`, `Tab`, `F6`). One deliberate exception: `Ctrl+K`/`⌘K`, which Chrome on Windows uses for address-bar search; a chat convention, always paired with the visible 検索 button. Regions are reached by landmarks and the skip link, not by a shortcut.
 - Matching: exact modifiers only; ignore events with `defaultPrevented`; the IME wins while composing (`isComposing`, `keyCode 229`); in text fields text editing wins for every key without `⌘`, except `↑` in an empty Composer. Row keys act only when the row itself is the event target, never a control inside it.
-- One keymap module is the source for handlers, the shortcut list and the hints shown in the palette and labels. No remapping for now.
-- Palette (board A2-1, Tweaks): a modal `dialog`; input is a `combobox` with a `listbox` and `aria-activedescendant`; results grouped as チャンネル, トピック (from lists already loaded; server Search is separate) and 操作, each with its shortcut. Focus is trapped; `Esc` closes and restores focus to the invoker; a move command applies the destination focus rule (§2).
-- Individual commands beyond moving, panel and shortcut list come in follow-up Issues.
+- One keymap module drives handlers, shortcut list, palette hints and labels. No remapping yet.
+- Palette (board A2-1, Tweaks): modal `dialog` with `combobox`/`listbox` (`aria-activedescendant`), grouped as チャンネル, トピック (loaded lists; server Search is separate) and 操作 with shortcuts. Traps focus; `Esc` restores invoker focus; moves apply §2 focus rules.
+- Additional commands come in follow-up Issues.
 
 ## 10. Japanese copy
 - Every Message view and announcement retains `名前（無効）` for deactivated authors (full-width parentheses, no space). Long names truncate on one line with an ellipsis while keeping `（無効）` visible outside the ellipsis, revealing the full name on hover, row focus and tap; keep the full name and state as ordinary accessible text for screen readers. Never use colour alone.

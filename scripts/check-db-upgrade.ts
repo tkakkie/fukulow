@@ -107,7 +107,7 @@ async function check() {
   const image = process.env.CHECK_COMPOSE_IMAGE || `${project}-app`
   const env = { PATH: process.env.PATH, COMPOSE_PROJECT_NAME: project, COMPOSE_DISABLE_ENV_FILE: '1',
     POSTGRES_PASSWORD: 'upgrade-owner-test-only', POSTGRES_APP_PASSWORD: 'upgrade-app-test-only',
-    FUKULOW_SETUP_TOKEN: 'upgrade-setup-test-only', FUKULOW_COOKIE_SECURE: 'false', FUKULOW_VERSION: '0.0.0-dev',
+    FUKULOW_SETUP_TOKEN: 'upgrade-setup-test-only', FUKULOW_VERSION: '0.0.0-dev',
     FUKULOW_EDGE_PREFIX: process.env.CHECK_EDGE_PREFIX || `10.${randomInt(64, 128)}.${randomInt(256)}` }
   const override = join(directory, 'override.yml')
   const mainOverride = join(directory, 'main-override.yml')

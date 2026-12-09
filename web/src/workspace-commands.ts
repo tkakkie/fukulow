@@ -42,6 +42,7 @@ export type WorkspaceCommandSnapshot = WorkspaceColumnNavContext & {
   readonly channels: readonly PaletteChannelInput[]
   readonly topics: readonly PaletteTopicInput[]
   readonly canTogglePanel: boolean
+  readonly canCopyMessageLink?: boolean
   readonly panelOpen: boolean
   readonly platform: KeymapPlatform
 }
@@ -57,6 +58,7 @@ export type WorkspaceCommandActions = {
   readonly openPalette: () => void
   readonly closePalette: () => void
   readonly openShortcuts: () => void
+  readonly copyMessageLink?: () => void
   readonly togglePanel: () => void
   readonly closePanel: () => void
   readonly closeDrawer: () => void
@@ -124,6 +126,7 @@ export type WorkspaceCommandSnapshotInput = Omit<
   readonly currentTopics?: readonly WorkspaceCommandTopicInput[]
   readonly channelUnreadCounts?: Readonly<Record<string, number | null>>
   readonly canTogglePanel: boolean
+  readonly canCopyMessageLink?: boolean
   readonly panelOpen: boolean
   readonly platform: KeymapPlatform
 }
@@ -212,6 +215,7 @@ export function buildCommandSnapshot(input: WorkspaceCommandSnapshotInput): Work
     channels: loadedChannels,
     topics: loadedTopics,
     canTogglePanel: input.canTogglePanel,
+    canCopyMessageLink: input.canCopyMessageLink,
     panelOpen: input.panelOpen,
     platform: input.platform,
   }
@@ -228,6 +232,7 @@ export function resolveWorkspaceCommandPlan(snapshot: WorkspaceCommandSnapshot):
   return {
     availability: {
       togglePanel: snapshot.canTogglePanel,
+      copyMessageLink: Boolean(snapshot.canCopyMessageLink),
       navPrev: prev !== null,
       navNext: next !== null,
       navPrevUnread: prevUnread !== null,
@@ -282,6 +287,10 @@ export function dispatchWorkspacePaletteCommand(
       return true
     case 'open-shortcuts':
       actions.openShortcuts()
+      return true
+    case 'copy-message-link':
+      if (!plan.availability.copyMessageLink || !actions.copyMessageLink) return false
+      actions.copyMessageLink()
       return true
     case 'nav-prev':
       return navigateColumnTarget(plan.navTargets.prev, actions)
