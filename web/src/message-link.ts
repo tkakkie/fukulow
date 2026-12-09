@@ -103,6 +103,7 @@ export function createMessageLink(
     isCurrent?: () => boolean
   } | null = null
   let prevSyncState = sync?.get()
+  let handledHistoryEpoch: number | undefined
   const channelResetGen = new Map<string, number>()
   const deadlines = createRequestDeadlines()
   const listeners = new Set<() => void>()
@@ -126,6 +127,18 @@ export function createMessageLink(
     abortActive()
     deadlines.cancel()
     if (state.status !== 'idle') publish(idle)
+  }
+  const restartPendingOrInvalidate = () => {
+    const pending = state.status === 'loading' ? lastRequest : null
+    if (pending && (!pending.isCurrent || pending.isCurrent()) && !isChannelBlocked(pending.channelId)) {
+      generation++
+      key = ''
+      abortActive()
+      deadlines.cancel()
+      void runResolve(pending.channelId, pending.link, pending.onResolved, true, pending.isCurrent)
+      return
+    }
+    invalidateToIdle()
   }
   const cancelCopy = () => {
     copyGeneration++
@@ -167,7 +180,8 @@ export function createMessageLink(
       return
     }
     if (prev && next.historyEpoch !== prev.historyEpoch) {
-      if (state.status !== 'idle' || activeAbort) invalidateToIdle()
+      handledHistoryEpoch = next.historyEpoch
+      restartPendingOrInvalidate()
       return
     }
     const activeChannel = state.channelId
@@ -180,7 +194,11 @@ export function createMessageLink(
         (prevCh?.cursor != null && nextCh?.cursor === null) ||
         (prevCh !== undefined && nextCh !== undefined && prevCh.versionEpoch !== nextCh.versionEpoch)
       if (reset) bumpChannelReset(activeChannel)
-      if (unavailable || reset) invalidateToIdle()
+      if (unavailable) {
+        invalidateToIdle()
+      } else if (reset) {
+        restartPendingOrInvalidate()
+      }
     }
   })
 
@@ -191,10 +209,17 @@ export function createMessageLink(
     retry = false,
     isCurrent?: () => boolean,
   ) {
+    if (closed || (isCurrent && !isCurrent())) return
     const nextKey = link.invalid
       ? `${channelId}:invalid:${link.messageId}:${link.createdSeq}`
       : `${channelId}:${link.messageId}:${link.createdSeq}`
-    if (closed || (!retry && nextKey === key)) return
+    if (!retry && nextKey === key) {
+      if (state.status === 'loading' && activeAbort && lastRequest) {
+        lastRequest = { channelId, link, onResolved, isCurrent }
+        return
+      }
+      if (!lastRequest?.isCurrent || lastRequest.isCurrent()) return
+    }
     key = nextKey
     lastRequest = { channelId, link, onResolved, isCurrent }
     const mine = ++generation
@@ -241,10 +266,13 @@ export function createMessageLink(
 
     const currentSync = sync?.get()
     const currentChannel = currentSync?.channels[channelId]
+    const activeRequest = mine === generation ? lastRequest : null
+    const activeIsCurrent = activeRequest?.isCurrent ?? isCurrent
+    const activeOnResolved = activeRequest?.onResolved ?? onResolved
     if (
       closed ||
       mine !== generation ||
-      (isCurrent && !isCurrent()) ||
+      (activeIsCurrent && !activeIsCurrent()) ||
       (channelAccess && (channelAccess.isBlocked(channelId) || (accessGen !== undefined && !channelAccess.isCurrent(channelId, accessGen)))) ||
       currentSync?.organization === 'unavailable' ||
       (startRunning && currentSync?.running === false) ||
@@ -293,7 +321,7 @@ export function createMessageLink(
     }
 
     publish(idle)
-    onResolved({
+    activeOnResolved({
       channelId: resolved.channel_id,
       topicId: resolved.topic_id ?? null,
       replyRootId: resolved.reply_root_id ?? null,
@@ -373,13 +401,12 @@ export function createMessageLink(
     dismissCopyDialog: cancelCopy,
     resetHistory() {
       if (closed) return
-      const pending = state.status === 'loading' ? lastRequest : null
-      generation++
-      key = ''
-      abortActive()
-      deadlines.cancel()
-      publish(idle)
-      if (pending) void runResolve(pending.channelId, pending.link, pending.onResolved, true, pending.isCurrent)
+      if (sync && handledHistoryEpoch === sync.get().historyEpoch) {
+        handledHistoryEpoch = undefined
+        return
+      }
+      handledHistoryEpoch = undefined
+      restartPendingOrInvalidate()
     },
     close() {
       closed = true

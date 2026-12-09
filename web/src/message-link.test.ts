@@ -21,6 +21,7 @@ import {
 } from './workspace-commands'
 
 const GEN_1 = '00000000-0000-4000-8000-000000000001'
+const GEN_2 = '00000000-0000-4000-8000-000000000002'
 const MEMBER_1 = '00000000-0000-4000-8000-000000000011'
 const CH_BLOCKED = '00000000-0000-4000-8000-000000000101'
 const CH_C9 = '00000000-0000-4000-8000-000000000102'
@@ -376,8 +377,8 @@ describe('createMessageLink resolution', () => {
     }
   })
 
-  it('C8: fences an in-flight read when a per-Channel history reset occurs while the response is held', async () => {
-    let finishFetch!: (result: Result<MessagePage>) => void
+  it('C8: per-Channel clamp ignores stale read and re-resolves once while still current, without retrying on errors', async () => {
+    const pendingFetches: { resolve: (result: Result<MessagePage>) => void; signal?: AbortSignal }[] = []
     let socketHandlers!: RealtimeHandlers
     const access = createChannelAccess()
     const sync = createSync({
@@ -398,25 +399,196 @@ describe('createMessageLink resolution', () => {
     await sync.watch(CH_C8)
     expect(sync.get().channels[CH_C8]?.cursor).toBe(10)
 
-    const controller = createMessageLink({
-      listMessages: () => new Promise<Result<MessagePage>>(resolve => { finishFetch = resolve }),
-      channelUnavailable: vi.fn(),
-    }, access, sync)
+    const listMessages = vi.fn<MessageLinkReads['listMessages']>(
+      (_channel, _query, signal) => new Promise<Result<MessagePage>>(resolve => {
+        pendingFetches.push({ resolve, signal })
+      }),
+    )
+    const controller = createMessageLink({ listMessages, channelUnavailable: vi.fn() }, access, sync)
     const onResolved = vi.fn()
-    const pending = controller.resolve(CH_C8, { messageId: MSG_UUID, createdSeq: 10 }, onResolved)
+    const pending = controller.resolve(CH_C8, { messageId: MSG_UUID, createdSeq: 10 }, onResolved, false, () => true)
     expect(controller.get().status).toBe('loading')
+    expect(listMessages).toHaveBeenCalledTimes(1)
 
     // Trigger a real C8 per-Channel clamp (subscribed caught_up_seq < cursor) while the read is held.
     socketHandlers.onEvent({ history_generation: GEN_1, type: 'subscribed', channel_id: CH_C8, caught_up_seq: 2 })
     expect(sync.get().channels[CH_C8]?.cursor).toBeNull()
+    expect(pendingFetches[0].signal?.aborted).toBe(true)
+    expect(listMessages).toHaveBeenCalledTimes(2)
+    expect(controller.get().status).toBe('loading')
 
-    finishFetch(pageOf([makeMessage({ id: MSG_UUID, client_message_id: CM_UUID, sender: MEMBER_1, channel_id: CH_C8, created_seq: 10, version: 10 })]))
+    // Stale first response must be ignored.
+    pendingFetches[0].resolve(pageOf([makeMessage({ id: MSG_UUID, client_message_id: CM_UUID, sender: MEMBER_1, channel_id: CH_C8, created_seq: 10, version: 10, topic_id: 'old-topic' })]))
     await pending
-
     expect(onResolved).not.toHaveBeenCalled()
+    expect(controller.get().status).toBe('loading')
+
+    // Fresh second response resolves the link.
+    pendingFetches[1].resolve(pageOf([makeMessage({ id: MSG_UUID, client_message_id: CM_UUID, sender: MEMBER_1, channel_id: CH_C8, created_seq: 10, version: 10, topic_id: 'new-topic' })]))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(onResolved).toHaveBeenCalledTimes(1)
+    expect(onResolved).toHaveBeenCalledWith({
+      channelId: CH_C8,
+      topicId: 'new-topic',
+      replyRootId: null,
+      messageId: MSG_UUID,
+      createdSeq: 10,
+      source: 'link',
+    })
     expect(controller.get().status).toBe('idle')
+
+    // If the fresh read fails with an error, it must stop in error state (no retry loop).
+    const errRead = controller.resolve(CH_C8, { messageId: MSG_UUID, createdSeq: 11 }, onResolved, false, () => true)
+    expect(listMessages).toHaveBeenCalledTimes(3)
+    pendingFetches[2].resolve({ ok: false, kind: 'network' })
+    await errRead
+    expect(controller.get().status).toBe('error')
+    expect(listMessages).toHaveBeenCalledTimes(3)
+
     controller.close()
     await sync.close()
+  })
+
+  it('C8: historyEpoch change with Session resetHistory() restarts a pending read exactly once and ignores the stale read', async () => {
+    const pendingFetches: { query: Parameters<MessageLinkReads['listMessages']>[1]; resolve: (result: Result<MessagePage>) => void; signal?: AbortSignal }[] = []
+    const access = createChannelAccess()
+    const sync = createSync({
+      selfId: MEMBER_1,
+      channelAccess: access,
+      api: {
+        listChannelEvents: async () => ({ ok: true, data: { events: [], has_more: false, as_of_seq: 0, observed_seq: 0, history_generation: GEN_1 } }),
+        listMessages: async () => pageOf([]),
+        sendMessage: async () => ({ ok: false, kind: 'network' }),
+      },
+      connect: (): Connection => ({ send() {}, close() {} }),
+    })
+    await sync.start()
+    sync.observeHistoryGeneration(GEN_1)
+
+    const listMessages = vi.fn<MessageLinkReads['listMessages']>(
+      (_channel, query, signal) => new Promise<Result<MessagePage>>(resolve => {
+        pendingFetches.push({ query, resolve, signal })
+      }),
+    )
+    const controller = createMessageLink({ listMessages, channelUnavailable: vi.fn() }, access, sync)
+    // Mirror session.ts subscription ordering: Session subscribes after createMessageLink and calls resetHistory().
+    let seenEpoch = sync.get().historyEpoch
+    const stopSessionMirror = sync.subscribe(() => {
+      const nextEpoch = sync.get().historyEpoch
+      if (nextEpoch !== seenEpoch) {
+        seenEpoch = nextEpoch
+        controller.resetHistory()
+      }
+    })
+
+    const onResolved = vi.fn()
+    const pending = controller.resolve(CH_C8, { messageId: MSG_UUID, createdSeq: 10 }, onResolved, false, () => true)
+    expect(listMessages).toHaveBeenCalledTimes(1)
+    expect(pendingFetches[0].query.history_generation).toBe(GEN_1)
+
+    // Trigger a real C8 historyEpoch change (GEN_1 -> GEN_2) while the read is held.
+    sync.observeHistoryGeneration(GEN_2)
+    expect(sync.get().historyEpoch).toBe(1)
+    expect(pendingFetches[0].signal?.aborted).toBe(true)
+    expect(listMessages).toHaveBeenCalledTimes(2)
+    expect(pendingFetches[1].query.history_generation).toBe(GEN_2)
+    expect(controller.get().status).toBe('loading')
+
+    // Stale read from GEN_1 must be ignored.
+    pendingFetches[0].resolve(pageOf([makeMessage({ id: MSG_UUID, client_message_id: CM_UUID, sender: MEMBER_1, channel_id: CH_C8, created_seq: 10, topic_id: 'stale-topic', history_generation: GEN_1 })]))
+    await pending
+    expect(onResolved).not.toHaveBeenCalled()
+    expect(controller.get().status).toBe('loading')
+
+    // Fresh read from GEN_2 resolves the link.
+    pendingFetches[1].resolve({
+      ok: true,
+      data: {
+        messages: [makeMessage({ id: MSG_UUID, client_message_id: CM_UUID, sender: MEMBER_1, channel_id: CH_C8, created_seq: 10, topic_id: 'fresh-topic', history_generation: GEN_2 })],
+        has_more: false,
+        as_of_seq: 10,
+        observed_seq: 10,
+        history_generation: GEN_2,
+      },
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(onResolved).toHaveBeenCalledTimes(1)
+    expect(onResolved).toHaveBeenCalledWith({
+      channelId: CH_C8,
+      topicId: 'fresh-topic',
+      replyRootId: null,
+      messageId: MSG_UUID,
+      createdSeq: 10,
+      source: 'link',
+    })
+    expect(controller.get().status).toBe('idle')
+
+    stopSessionMirror()
+    controller.close()
+    await sync.close()
+  })
+
+  it('reopening the same link during resolution satisfies the newest revision with a single read and does not stick in loading', async () => {
+    let href = '/o/org-1/c/ch-1?m=msg-1&s=7'
+    let historyState: unknown = null
+    const browser = {
+      location: { get href() { return href } },
+      history: {
+        get state() { return historyState },
+        pushState(value: unknown, _: string, url: string) { href = url; historyState = value },
+        replaceState(value: unknown, _: string, url: string) { href = url; historyState = value },
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    } as unknown as NavigationBrowser
+    const nav = createNavigation(browser)
+
+    let finishFetch!: (result: Result<MessagePage>) => void
+    const listMessages = vi.fn<MessageLinkReads['listMessages']>(
+      () => new Promise<Result<MessagePage>>(resolve => { finishFetch = resolve }),
+    )
+    const controller = createMessageLink({ listMessages, channelUnavailable: vi.fn() })
+
+    const rev1 = nav.get().revision
+    const onResolvedRev1 = vi.fn()
+    controller.sync(nav.get().target, onResolvedRev1, () => nav.get().revision === rev1)
+    expect(listMessages).toHaveBeenCalledTimes(1)
+    expect(controller.get().status).toBe('loading')
+
+    // Reopen the exact same link while resolution is in flight, advancing the navigation revision.
+    nav.openUrl(parseNavigation('/o/org-1/c/ch-1?m=msg-1&s=7')!)
+    const rev2 = nav.get().revision
+    expect(rev2).toBeGreaterThan(rev1)
+    const onResolvedRev2 = vi.fn((result: SearchResultTarget) => {
+      nav.openSearchResult('org-1', result, { replace: true })
+    })
+    controller.sync(nav.get().target, onResolvedRev2, () => nav.get().revision === rev2)
+    // Single read preferred: no duplicate HTTP request started.
+    expect(listMessages).toHaveBeenCalledTimes(1)
+    expect(controller.get().status).toBe('loading')
+
+    // Original in-flight response arrives and satisfies the newest revision.
+    finishFetch(pageOf([makeMessage({ id: 'msg-1', channel_id: 'ch-1', created_seq: 7, topic_id: 'topic-1' })]))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(onResolvedRev1).not.toHaveBeenCalled()
+    expect(onResolvedRev2).toHaveBeenCalledTimes(1)
+    expect(onResolvedRev2).toHaveBeenCalledWith({
+      channelId: 'ch-1',
+      topicId: 'topic-1',
+      replyRootId: null,
+      messageId: 'msg-1',
+      createdSeq: 7,
+      source: 'link',
+    })
+    expect(controller.get().status).toBe('idle')
+    controller.close()
+    nav.destroy()
   })
 
   it('fences a late completion that lands after a History change before the deferred sync effect runs', async () => {
