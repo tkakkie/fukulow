@@ -73,13 +73,22 @@ export function clearMessageFormatCache(): void {
   tokenCache.clear()
 }
 
-export function clearMessageFormatCacheForDeletedBodies(ids: readonly string[]): void {
+export function clearMessageFormatCacheForDeletedBodies(ids: readonly string[], learnedDeletion: boolean): void {
   const deleted = new Set(ids)
   for (const key of tokenCache.keys()) {
-    if (deleted.has(key.slice(0, key.indexOf('\0')))) {
+    const bodyId = key.slice(0, key.indexOf('\0'))
+    if (deleted.has(bodyId) || (learnedDeletion && bodyId === '')) {
       clearMessageFormatCache()
       return
     }
+  }
+}
+
+export function discardPendingMessageFormats(clientIds: readonly string[]): void {
+  const confirmed = new Set(clientIds)
+  for (const key of tokenCache.keys()) {
+    const separator = key.indexOf('\0')
+    if (key.startsWith('\0pending\0', separator) && confirmed.has(key.slice(0, separator))) tokenCache.delete(key)
   }
 }
 
@@ -637,7 +646,7 @@ export function tokenizeMessageBody(
   const raw = body ?? ''
   const { set: accepted, key: acceptedKey } = buildAcceptedSet(mentions, pending)
   // Retain the body identity in the LRU key so Deletes can find older formatted versions.
-  const cacheKey = `${bodyId}\0${acceptedKey}\0${raw}`
+  const cacheKey = `${bodyId}\0${pending && bodyId ? 'pending' : 'message'}\0${acceptedKey}\0${raw}`
 
   const cached = tokenCache.get(cacheKey)
   if (cached !== undefined) {

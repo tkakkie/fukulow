@@ -86,7 +86,7 @@
     onrowkeydown,
   }: {
     body: string
-    bodyId?: string
+    bodyId: string
     mentions?: Message['mentions']
     resolveMentionName?: MentionName
     selfId?: string

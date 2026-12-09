@@ -211,6 +211,7 @@ impl Step<'_> {
             event_seq.into_iter().collect()
         };
         let mut accepted = Vec::new();
+        let mut learned_tombstone = false;
         let mut recovery = false;
         let mut recover_retired_edit = false;
         let mut incoming: BTreeMap<Uuid, Message> = BTreeMap::new();
@@ -286,6 +287,13 @@ impl Step<'_> {
                     continue;
                 }
             }
+            if m.deleted {
+                // Reaction-only deletion can leave a live body that was formatted again.
+                learned_tombstone |= match held {
+                    Some(held) => !held.deleted,
+                    None => version_evidence.is_none_or(|(_, deleted, _)| !deleted),
+                };
+            }
             // Creation-only state needs no retained floor once its body is evicted.
             if (m.deleted || m.version > m.created_seq)
                 && version_evidence != Some(&(m.version, m.deleted, m.created_seq))
@@ -349,6 +357,7 @@ impl Step<'_> {
             c.messages = Rc::new(c.messages[start..start + MAIN_MESSAGE_LIMIT].to_vec());
             c.has_older = true;
         }
+        self.out.learned_deletion |= learned_tombstone;
         self.cap_versions(id, TOTAL_MESSAGE_LIMIT);
         if (recovery || recover_retired_edit) && self.channel(id).watched {
             if recovery {

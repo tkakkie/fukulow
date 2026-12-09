@@ -551,6 +551,9 @@ pub struct StepResult {
     /// Identities of confirmed or pending bodies to discard from the formatting cache.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub deleted_bodies: Vec<Uuid>,
+    /// A newly observed deletion invalidates cache entries that lack a body identity.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub learned_deletion: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub reaction_updates: BTreeMap<Uuid, BTreeMap<Uuid, ReactionUpdate>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

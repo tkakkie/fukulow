@@ -26,6 +26,7 @@ it('Mention components render accepted tokens highlight the reader and follow au
   const authors = createAuthors('org', vi.fn(), vi.fn()), adapter = authorsAdapter(authors)
   const host = dom.doc.createElement('div'); dom.doc.body.appendChild(host)
   const instance = mount(MessageRow, { target: host as unknown as Element, props: {
+    bodyId: 'test-message',
     body, selfId: id, get mentions() { return props.mentions },
     get pendingStatus() { return props.pending ? 'sending' : undefined },
     resolveMentionName: adapter.mentionName,
@@ -68,6 +69,7 @@ it('MessageRow and MessageBody render formatted blocks, safe autolinks, Mention 
   const authors = createAuthors('org', vi.fn(), vi.fn()), adapter = authorsAdapter(authors)
   const host = dom.doc.createElement('div'); dom.doc.body.appendChild(host)
   const instance = mount(MessageRow, { target: host as unknown as Element, props: {
+    bodyId: 'test-message',
     body, selfId: id, get mentions() { return props.mentions },
     get pendingStatus() { return props.pending ? 'sending' : undefined },
     resolveMentionName: adapter.mentionName,
@@ -123,6 +125,7 @@ it('MessageBody preserves authored empty lines at quote and code fence boundarie
   })
   const host = dom.doc.createElement('div'); dom.doc.body.appendChild(host)
   const instance = mount(MessageRow, { target: host as unknown as Element, props: {
+    bodyId: 'test-message',
     get body() { return props.body },
   } })
   await settle()
@@ -246,6 +249,7 @@ it('MessageBody links follow the roving tabindex of their MessageRow across conf
   const failedRow = mount(MessageRow, {
     target: failedHost as unknown as Element,
     props: {
+      bodyId: 'test-message',
       body: 'See https://example.com/help',
       pendingStatus: 'failed',
       targetUnavailable: true,

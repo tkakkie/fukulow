@@ -12,7 +12,7 @@
     linkTabindex = -1,
   }: {
     body: string
-    bodyId?: string
+    bodyId: string
     mentions?: Message['mentions']
     resolveMentionName?: MentionName
     pending?: boolean

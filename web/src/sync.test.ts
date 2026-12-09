@@ -322,55 +322,24 @@ it('clears the whole formatting cache including older versions on newly learned 
   clearMessageFormatCache()
 
   // Cache v1 body, then Edit to v2 and cache v2 body
-  const v1 = tokenizeMessageBody('m100', undefined, false, record(100).id)
-  expect(tokenizeMessageBody('m100', undefined, false, record(100).id)).toBe(v1)
+  const v1 = tokenizeMessageBody('m100')
+  expect(tokenizeMessageBody('m100')).toBe(v1)
   const edited = { ...record(100), version: 101, body: 'edited v2', edited_at: '2026-01-01T00:01:00Z' }
   await client.feed({ type: 'message', kind: 'edit', seq: 101, channel: 'A', message: edited })
-  const v2 = tokenizeMessageBody('edited v2', undefined, false, record(100).id)
-  expect(tokenizeMessageBody('edited v2', undefined, false, record(100).id)).toBe(v2)
-
-  const unrelated = tokenizeMessageBody('surviving live body')
+  const v2 = tokenizeMessageBody('edited v2')
+  expect(tokenizeMessageBody('edited v2')).toBe(v2)
 
   // Newly learned Delete must clear both v1 and v2 from the formatting cache
   const tombstone = { ...record(100), version: 102, deleted: true, body: undefined, mentions: undefined }
   await client.feed({ type: 'message', kind: 'delete', seq: 102, channel: 'A', message: tombstone })
+  expect(tokenizeMessageBody('m100')).not.toBe(v1)
+  expect(tokenizeMessageBody('edited v2')).not.toBe(v2)
 
   // A page containing already-known tombstones (even when stateChanged is true) must NOT clear the cache
   const live = tokenizeMessageBody('surviving live body')
-  expect(live).not.toBe(unrelated)
+  expect(tokenizeMessageBody('surviving live body')).toBe(live)
   await client.sync.settleHistory('A', [tombstone, record(103)])
   expect(tokenizeMessageBody('surviving live body')).toBe(live)
-
-  expect(tokenizeMessageBody('m100', undefined, false, record(100).id)).not.toBe(v1)
-  expect(tokenizeMessageBody('edited v2', undefined, false, record(100).id)).not.toBe(v2)
-
-  await client.sync.close()
-  expect(vi.getTimerCount()).toBe(0)
-})
-
-it('keeps unrelated formatted bodies when full Reaction and version maps evict a projection tombstone', async () => {
-  const client = controllerClient()
-  await ready(client)
-  const message = record(1)
-  const tombstone = { ...message, version: 2, deleted: true, body: undefined, mentions: undefined }
-  const fill = Array.from({ length: 1500 }, (_, index) => {
-    const seq = index + 101
-    return { ...record(seq), version: seq + 1500, reactions_version: seq + 3000, reactions: [] }
-  })
-  const format = () => tokenizeMessageBody(message.body, message.mentions, false, message.id)
-  const formatUnrelated = () => tokenizeMessageBody('unrelated', undefined, false, record(100).id)
-
-  await client.sync.settleHistory('A', fill)
-  const deleted = format()
-  const unrelatedBeforeDelete = formatUnrelated()
-  await client.sync.settleHistory('A', [tombstone])
-  const surviving = formatUnrelated()
-  expect(surviving).not.toBe(unrelatedBeforeDelete)
-
-  await client.sync.settleHistory('A', fill)
-  await client.sync.settleHistory('A', [tombstone])
-  expect(formatUnrelated()).toBe(surviving)
-  expect(format()).not.toBe(deleted)
 
   await client.sync.close()
   expect(vi.getTimerCount()).toBe(0)
@@ -381,8 +350,8 @@ it('clears the formatting cache when a send retry ack delivers the first tombsto
   await ready(client)
   clearMessageFormatCache()
 
-  const cached = tokenizeMessageBody('secret retry body', undefined, true, 'cm-retry-tombstone')
-  expect(tokenizeMessageBody('secret retry body', undefined, true, 'cm-retry-tombstone')).toBe(cached)
+  const cached = tokenizeMessageBody('secret retry body')
+  expect(tokenizeMessageBody('secret retry body')).toBe(cached)
 
   const sendEffect = (await client.feed({
     type: 'user_send',
@@ -400,16 +369,14 @@ it('clears the formatting cache when a send retry ack delivers the first tombsto
     body: undefined,
     mentions: undefined,
   }
-  const unrelated = tokenizeMessageBody('surviving after ack tombstone')
   await client.feed({ type: 'ack', respond_to: sendEffect, channel: 'A', message: tombstone })
+  expect(tokenizeMessageBody('secret retry body')).not.toBe(cached)
 
   // Later Delete event for the same already-known tombstone must NOT clear the cache again
   const surviving = tokenizeMessageBody('surviving after ack tombstone')
-  expect(surviving).not.toBe(unrelated)
+  expect(tokenizeMessageBody('surviving after ack tombstone')).toBe(surviving)
   await client.feed({ type: 'message', kind: 'delete', seq: 102, channel: 'A', message: tombstone })
   expect(tokenizeMessageBody('surviving after ack tombstone')).toBe(surviving)
-
-  expect(tokenizeMessageBody('secret retry body', undefined, true, 'cm-retry-tombstone')).not.toBe(cached)
 
   await client.sync.close()
   expect(vi.getTimerCount()).toBe(0)

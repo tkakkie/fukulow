@@ -125,6 +125,7 @@ export type ReactionUpdates = Readonly<Record<string, Readonly<Record<string, Re
 export type CoreResult = {
   effects: Effect[]; changedChannels: ReadonlySet<string>; records: ReadonlyMap<string, Message[]>
   deletedBodies?: string[]
+  learnedDeletion?: boolean
   reactionUpdates?: ReactionUpdates
   moves?: readonly MoveVersion[]; stateChanged: boolean; socketDelivery?: SocketDelivery
   sendTransitions?: readonly SendTransition[]

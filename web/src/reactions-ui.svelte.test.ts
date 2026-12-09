@@ -51,6 +51,7 @@ describe('Reaction UI components', () => {
       const inst = mount(MessageRow, {
         target: host as unknown as HTMLElement,
         props: {
+          bodyId: 'test-message',
           body: 'hello',
           reactions,
           reactionWritesEnabled: false,
@@ -92,6 +93,7 @@ describe('Reaction UI components', () => {
       const inst = mount(MessageRow, {
         target: host as unknown as HTMLElement,
         props: {
+          bodyId: 'test-message',
           body: 'no reactions',
           reactions: [],
           reactionWritesEnabled: false,
@@ -114,6 +116,7 @@ describe('Reaction UI components', () => {
       const inst = mount(MessageRow, {
         target: host as unknown as HTMLElement,
         props: {
+          bodyId: 'test-message',
           body: 'hello',
           reactions: [{ emoji: '👍', count: 2, reactedByMe: true, pending: false }],
           reactionWritesEnabled: true,
@@ -287,6 +290,7 @@ describe('Reaction UI components', () => {
       const inst = mount(MessageRow, {
         target: host as unknown as HTMLElement,
         props: {
+          bodyId: 'test-message',
           body: 'DM message',
           reactions: [
             { emoji: '👍', count: 1, reactedByMe: true, pending: false },

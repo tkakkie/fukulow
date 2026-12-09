@@ -204,6 +204,7 @@ describe('Timeline, MessageRow and Workspace component states (docs/ui.md §3, �
     const host = dom.doc.createElement('div')
     dom.doc.body.appendChild(host)
     const instance = mount(MessageRow, { target: host as unknown as Element, props: {
+      bodyId: 'test-message',
       body: '本文', senderName: senderName({ id: 'author', name: '田中', deactivated: true }),
     } })
     flushSync()
@@ -282,6 +283,7 @@ describe('Timeline, MessageRow and Workspace component states (docs/ui.md §3, �
     const rowInstance = mount(MessageRow, {
       target: host as unknown as Element,
       props: {
+        bodyId: 'test-message',
         body: 'ターゲット利用不可の本文',
         pendingStatus: 'failed',
         retryable: true,
