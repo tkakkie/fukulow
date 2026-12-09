@@ -73,7 +73,7 @@
     panelToggleBtn = $bindable<HTMLButtonElement | null>(null),
     composerRef = $bindable<HTMLInputElement | HTMLTextAreaElement | null>(null),
     topicInputRef = $bindable<HTMLInputElement | HTMLTextAreaElement | null>(null),
-    timelineRef = $bindable<{ isPositioning(): boolean } | null>(null),
+    timelineRef = $bindable<{ isPositioning(): boolean; quoteMessage(message: Message): boolean } | null>(null),
     onsearchinput,
     onsearchsubmit,
     onclosesearch,
@@ -87,6 +87,7 @@
     onmentionrequest,
     onopentopic,
     onopenreplies,
+    formatQuote,
     oncopylink,
     onnavigate,
     onopenreactors,
@@ -147,7 +148,7 @@
     panelToggleBtn?: HTMLButtonElement | null
     composerRef?: HTMLInputElement | HTMLTextAreaElement | null
     topicInputRef?: HTMLInputElement | HTMLTextAreaElement | null
-    timelineRef?: { isPositioning(): boolean } | null
+    timelineRef?: { isPositioning(): boolean; quoteMessage(message: Message): boolean } | null
     onsearchinput?: (value: string) => void
     onsearchsubmit?: (value: string) => void
     onclosesearch?: () => void
@@ -161,6 +162,7 @@
     onmentionrequest?: () => void
     onopentopic?: (topicId: string) => void
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
+    formatQuote?: (channelId: string, message: Message) => string | null
     oncopylink?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onnavigate?: (target: NavigationTarget) => void
     onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
@@ -334,6 +336,7 @@
             {onmentionrequest}
             bind:composerRef={composerRef}
             {onopenreplies}
+            {formatQuote}
             {oncopylink}
             {onnavigate}
             {onopenreactors}
@@ -378,6 +381,7 @@
             bind:topicInputRef={topicInputRef}
             {onopentopic}
             {onopenreplies}
+            {formatQuote}
             {oncopylink}
             {onnavigate}
             {onopenreactors}

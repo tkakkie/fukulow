@@ -437,7 +437,8 @@ test('open a reply chain from a Message, send a reply, receive a live update fro
     await mainComposer(page).fill('消さずに残すトピック下書き')
     await mainComposer(page).focus()
     // Rows can mount between any snapshot and the key press (overscan, resize), moving the roving row.
-    // Shift+Tab crosses the active row's copy-link action before landing on the roving row itself.
+    // Shift+Tab crosses the active row's copy-link and quote actions before landing on the roving row itself.
+    await page.keyboard.press('Shift+Tab')
     await page.keyboard.press('Shift+Tab')
     await page.keyboard.press('Shift+Tab')
     const focusedTopicRow = page.locator('#main-content .ui-message-row:focus')

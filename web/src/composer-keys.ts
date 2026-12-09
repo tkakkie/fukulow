@@ -88,6 +88,11 @@ export function shouldCopyLinkFromRowKey(event: KeyEventLike): boolean {
   return matchMessageRowShortcut(event) === 'message-copy-link'
 }
 
+/** Plain `Q` on a focused Message row quotes it into the current Composer (`docs/ui.md` §9). */
+export function shouldQuoteFromRowKey(event: KeyEventLike): boolean {
+  return matchMessageRowShortcut(event) === 'message-quote'
+}
+
 /** Plain `E` on a focused Message row starts inline Edit when edit writes are enabled and allowed. */
 export function shouldEditFromRowKey(
   event: KeyEventLike,

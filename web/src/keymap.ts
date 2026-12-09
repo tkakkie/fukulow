@@ -165,6 +165,15 @@ const BASE_SHORTCUTS = [
     allowInNonEmptyTextField: false,
   },
   {
+    id: 'message-quote',
+    category: 'messages',
+    scopes: ['message-row'],
+    label: 'メッセージを引用',
+    where: 'メッセージ行にフォーカス中',
+    chords: [{ key: 'q' }],
+    allowInNonEmptyTextField: false,
+  },
+  {
     id: 'composer-focus-latest',
     category: 'composer',
     scopes: ['composer'],

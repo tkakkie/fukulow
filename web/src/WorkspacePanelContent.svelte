@@ -54,9 +54,11 @@
     resolveSenderName,
     resolveMentionName,
     replyComposerRef = $bindable<HTMLInputElement | HTMLTextAreaElement | null>(null),
+    replyPanelRef = $bindable<{ quoteMessage(message: Message): boolean } | null>(null),
     onannounce,
     onmentionrequest,
     onopenreplies,
+    formatQuote,
     oncopylink,
     onnavigate,
     onopenreactors,
@@ -106,9 +108,11 @@
     resolveSenderName?: (senderId: string) => string
     resolveMentionName?: MentionName
     replyComposerRef?: HTMLInputElement | HTMLTextAreaElement | null
+    replyPanelRef?: { quoteMessage(message: Message): boolean } | null
     onannounce?: (message: string) => void
     onmentionrequest?: () => void
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
+    formatQuote?: (channelId: string, message: Message) => string | null
     oncopylink?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onnavigate?: (target: NavigationTarget) => void
     onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
@@ -132,6 +136,7 @@
 {#if mode === 'reply'}
   {#if currentReplies && currentChannel && selected && activeReplyMessageId}
     <ReplyPanel
+      bind:this={replyPanelRef}
       channel={currentChannel}
       replies={currentReplies}
       topics={currentTopics}
@@ -161,6 +166,7 @@
       {members}
       {onmentionrequest}
       {onopenreplies}
+      {formatQuote}
       {oncopylink}
       {onnavigate}
       {onopenreactors}

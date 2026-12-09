@@ -221,9 +221,11 @@ test('keyboard path: create Topic, open Topic view, send a Message, and return t
   await expect(topicRows.last()).toContainText('キーボードからの追記')
   await expect(topicRows.last()).toHaveAttribute('tabindex', '0')
 
-  // Shift+Tab from Topic textarea -> active row's copy-link action -> roving Message row -> panel toggle -> チャンネルへ戻る, then Enter to return to summary line
+  // Shift+Tab from Topic textarea -> active row's copy-link & quote actions -> roving Message row -> panel toggle -> チャンネルへ戻る, then Enter to return to summary line
   await page.keyboard.press('Shift+Tab')
   await expect(topicRows.last().getByRole('button', { name: 'リンクをコピー', exact: true })).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(topicRows.last().getByRole('button', { name: '引用', exact: true })).toBeFocused()
   await page.keyboard.press('Shift+Tab')
   await expect(topicRows.last()).toBeFocused()
   await page.keyboard.press('Shift+Tab')

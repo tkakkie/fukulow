@@ -29,6 +29,7 @@
     shouldDeleteFromRowKey,
     shouldEditFromRowKey,
     shouldOpenRepliesFromRowKey,
+    shouldQuoteFromRowKey,
   } from '../composer-keys'
   import type { NavigationTarget } from '../navigation-url'
   import Button from './Button.svelte'
@@ -77,6 +78,7 @@
     onrestore,
     ondiscard,
     onopenreplies,
+    onquote,
     oncopylink,
     onnavigate,
     onopenreactors,
@@ -125,6 +127,7 @@
     onrestore?: () => void
     ondiscard?: () => void
     onopenreplies?: (opener?: HTMLElement | null) => void
+    onquote?: () => void
     oncopylink?: (opener?: HTMLElement | null) => void
     onnavigate?: (target: NavigationTarget) => void
     onopenreactors?: (emoji: ReactionEmoji, opener?: HTMLElement | null) => void
@@ -196,6 +199,11 @@
     if (oncopylink && shouldCopyLinkFromRowKey(e)) {
       e.preventDefault()
       oncopylink(rowRef)
+      return
+    }
+    if (onquote && shouldQuoteFromRowKey(e)) {
+      e.preventDefault()
+      onquote()
       return
     }
     if (onedit && shouldEditFromRowKey(e, true)) {
@@ -327,7 +335,7 @@
           </div>
         {/if}
       </footer>
-    {:else if !editing && (onopenreplies || oncopylink || onedit || ondelete)}
+    {:else if !editing && (onopenreplies || onquote || oncopylink || onedit || ondelete)}
       <footer class="ui-message-row__footer">
         {#if onopenreplies}
           <Button
@@ -339,8 +347,11 @@
             {replyCount !== null && replyCount > 0 ? `返信 ${replyCount}件›` : '返信'}
           </Button>
         {/if}
-        {#if oncopylink || onedit || ondelete}
+        {#if onquote || oncopylink || onedit || ondelete}
           <div class="ui-message-row__actions">
+            {#if onquote}
+              <Button variant="quiet" tabindex={linkTabindex} onclick={onquote}>引用</Button>
+            {/if}
             {#if oncopylink}
               <Button
                 variant="quiet"

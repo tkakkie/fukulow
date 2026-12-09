@@ -7,6 +7,7 @@
   import type { Message, ReactionEmoji } from './api'
   import type { MessageEditAdapter } from './message-edit.svelte'
   import { canDeleteMessage, canEditMessage } from './message-permissions'
+  import { applyQuoteToComposer } from './message-quote'
   import type { ReactionsAdapter } from './reactions.svelte'
   import { resolvePostDeleteFocusId } from './reply-anchor'
   import { resolveRovingMessageId } from './composer-keys'
@@ -69,6 +70,7 @@
     onmentionrequest,
     composerRef = $bindable(null),
     onopenreplies,
+    formatQuote,
     oncopylink,
     onnavigate,
     onopenreactors,
@@ -107,6 +109,7 @@
     onmentionrequest?: () => void
     composerRef?: HTMLInputElement | HTMLTextAreaElement | null
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
+    formatQuote?: (channelId: string, message: Message) => string | null
     oncopylink?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onnavigate?: (target: NavigationTarget) => void
     onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
@@ -569,6 +572,21 @@
   const topicUnavailableEmpty = $derived(
     topicUnavailable && view.messages.length === 0 && pending.length === 0,
   )
+  const composerDisabled = $derived(targetUnavailable || sendDisabled)
+
+  export function quoteMessage(message: Message): boolean {
+    if (composerDisabled || !formatQuote || message.deleted) return false
+    const startChannelId = currentChannelId
+    const startTopicId = topicId
+    return applyQuoteToComposer({
+      quoteText: formatQuote(startChannelId, message),
+      getDraft: () => composerState.draft,
+      setDraft: (draft) => tc.setDraft(draft),
+      getComposer: () => composerRef,
+      isCurrent: () => currentChannelId === startChannelId && topicId === startTopicId && !composerDisabled,
+      afterUpdate: tick,
+    })
+  }
   const showInitialSkeleton = $derived(
     !topicUnavailableEmpty &&
       !positioning &&
@@ -711,6 +729,9 @@
             onopenreplies={onopenreplies && !targetUnavailable
               ? (opener) => onopenreplies(m, opener)
               : undefined}
+            onquote={formatQuote && !composerDisabled
+              ? () => { quoteMessage(m) }
+              : undefined}
             oncopylink={oncopylink
               ? (opener) => oncopylink(currentChannelId, m, opener)
               : undefined}
@@ -801,7 +822,7 @@
       placeholder="トピックにメッセージを入力"
       value={composerState.draft}
       error={composerState.composerError}
-      disabled={targetUnavailable || sendDisabled}
+      disabled={composerDisabled}
       submitDisabled={!topicName}
       oninput={(b) => tc.setDraft(b)}
       onsubmit={handleSubmit}

@@ -437,11 +437,13 @@ test('keyboard path: open Unread Channel, enter Unread Topic via real key presse
     await expect(targetChannelRow.locator('.ui-badge--unread')).toHaveCount(0)
     await expect(accordionTopic.locator('.ui-badge--unread')).toHaveCount(0)
 
-    // Shift+Tab from Topic textarea -> active row's copy-link action -> roving Message row -> panel toggle -> チャンネルへ戻る, then Enter
+    // Shift+Tab from Topic textarea -> active row's copy-link & quote actions -> roving Message row -> panel toggle -> チャンネルへ戻る, then Enter
     const topicRow = page.locator('#main-content .ui-message-row[data-focusable="true"]').last()
     await expect(topicRow).toHaveAttribute('tabindex', '0')
     await page.keyboard.press('Shift+Tab')
     await expect(topicRow.getByRole('button', { name: 'リンクをコピー', exact: true })).toBeFocused()
+    await page.keyboard.press('Shift+Tab')
+    await expect(topicRow.getByRole('button', { name: '引用', exact: true })).toBeFocused()
     await page.keyboard.press('Shift+Tab')
     await expect(topicRow).toBeFocused()
     await page.keyboard.press('Shift+Tab')
