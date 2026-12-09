@@ -20,6 +20,7 @@ afterEach(() => {
 function setup(organizationId = 'o') {
   const net = fakeNetwork()
   const options = net.options()
+  const placement = vi.spyOn(options.sectionsApi!, 'placement')
   const rows = [listRow('A', 0)]
   options.channelsApi!.listChannels = async () => ok({ history_generation: history, channels: rows.map(row => ({ ...row })) })
   const pendingEvents = deferred<Result<ChannelEventPage>>()
@@ -34,7 +35,7 @@ function setup(organizationId = 'o') {
   function start(notifications: SessionOptions['notifications'], signal?: AbortSignal) {
     return createSession({ ...options, selfId: 'me', organizationId, notifications, onEnded, accountSignal: signal })
   }
-  return { net, readEvents, pendingEvents, readMessage, pendingClick, onEnded, navigate, start,
+  return { net, placement, readEvents, pendingEvents, readMessage, pendingClick, onEnded, navigate, start,
     async ready(confirm = true) {
       net.socket.onReady()
       net.event({ type: 'activity_ready' })
@@ -95,6 +96,21 @@ it('C8 clamp closes the Channel notification and fences late event results', asy
 it.each([
   ['channel_access_revoked', (c: Awaited<ReturnType<typeof active>>) => c.net.event({ type: 'channel_access_revoked', channel_id: 'A' })],
   ['channel_access_lost', (c: Awaited<ReturnType<typeof active>>) => c.net.event({ type: 'channel_access_lost', channel_id: 'A' })],
+  ['ambiguous channel_not_found', async (c: Awaited<ReturnType<typeof active>>) => {
+    const socket = c.net.socket
+    await c.session.sync.unwatch('A')
+    await c.session.sync.watch('A')
+    expect(c.net.subscribeCount('A')).toBe(2)
+    c.net.event({ type: 'error', channel_id: 'A', code: 'channel_not_found' })
+    expect(socket.closed).toBe(true)
+    expect(c.session.sync.get().channels.A.state).not.toBe('unavailable')
+  }],
+  ['placement 404', async (c: Awaited<ReturnType<typeof active>>) => {
+    const denial = { ok: false, kind: 'http', status: 404, error: 'channel not found' } as const
+    c.placement.mockResolvedValueOnce(denial)
+    await expect(c.session.sections.placement('A')).resolves.toEqual(denial)
+    expect(c.session.sync.get().channels.A.state).toBe('ready')
+  }],
   ['history_generation_changed', (c: Awaited<ReturnType<typeof active>>) => c.net.event({ type: 'error', code: 'history_generation_changed', channel_id: 'A' })],
   ['4001', (c: Awaited<ReturnType<typeof active>>) => c.net.socket.onClose(4001)],
   ['4003', (c: Awaited<ReturnType<typeof active>>) => c.net.socket.onClose(4003)],
@@ -107,7 +123,7 @@ it.each([
   expect(c.readMessage).toHaveBeenCalledOnce()
   await c.advanceBaseline(c.session, 3)
   expect(c.readEvents).toHaveBeenCalledOnce()
-  lose(c)
+  await lose(c)
   expect(c.shown[1].close).toHaveBeenCalledOnce()
   c.pendingEvents.resolve(ok(eventPage([create(mentioned(3))])))
   c.pendingClick.resolve(ok({ history_generation: history, messages: [mentioned(1)], has_more: false, as_of_seq: 3, observed_seq: 3 }))
@@ -116,6 +132,22 @@ it.each([
   expect(c.navigate).not.toHaveBeenCalled()
   if (_name === '4001') expect(c.account.get()).toBe('off')
   else expect(c.account.get()).toBe('on')
+  c.session.close()
+})
+
+it.each([
+  ['Session', 'sessionId', 'other-session'],
+  ['Organization', 'organizationId', 'other-organization'],
+] as const)('a notification click with another %s in data only focuses the page', async (_scope, field, value) => {
+  const c = await active()
+  c.net.event(create(mentioned(1)))
+  expect(c.shown).toHaveLength(1)
+  c.shown[0].data[field] = value
+  c.shown[0].onclick?.()
+  await settle()
+  expect(c.focus).toHaveBeenCalledOnce()
+  expect(c.readMessage).not.toHaveBeenCalled()
+  expect(c.navigate).not.toHaveBeenCalled()
   c.session.close()
 })
 

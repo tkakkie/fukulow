@@ -138,6 +138,41 @@ it('requires a fresh baseline after revocation and re-grant and rejects the prev
   c.delivery.close()
 })
 
+it('pauses on list omission and seeds the floor from the returning baseline', async () => {
+  const c = await setup()
+  const pending = deferred<Result<ChannelEventPage>>()
+  c.readEvents.mockReturnValueOnce(pending.promise)
+  c.baseline(0)
+  c.message(mentioned(1))
+  c.message(mentioned(7))
+  c.baseline(3, 1)
+  await vi.advanceTimersByTimeAsync(200)
+  expect(c.readEvents).toHaveBeenCalledOnce()
+
+  c.delivery.ordinaryList([], c.delivery.capture(), false)
+  expect(c.shown[0].close).toHaveBeenCalledOnce()
+  expect(c.shown[1].close).toHaveBeenCalledOnce()
+  expect(c.readEvents.mock.calls[0][2].aborted).toBe(true)
+  c.message(mentioned(4))
+  pending.resolve(ok(eventPage([create(mentioned(2)), create(mentioned(3))])))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(c.seqs()).toEqual([1, 7])
+
+  c.delivery.ordinaryList([listRow('A', 5, { mention_unread_count: 1 })], c.delivery.capture(), false)
+  c.message(mentioned(5))
+  c.message(mentioned(7))
+  await vi.advanceTimersByTimeAsync(200)
+  expect(c.readEvents).toHaveBeenCalledOnce()
+  expect(c.seqs()).toEqual([1, 7])
+
+  c.readEvents.mockResolvedValueOnce(ok(eventPage([create(mentioned(6))])))
+  c.baseline(6, 1)
+  await vi.advanceTimersByTimeAsync(200)
+  expect(c.readEvents.mock.calls[1][1].after_seq).toBe(5)
+  expect(c.seqs()).toEqual([1, 7, 6])
+  c.delivery.close()
+})
+
 it('rejects a non-contiguous page atomically and retries through A10 backoff', async () => {
   const c = await setup()
   c.baseline(0)

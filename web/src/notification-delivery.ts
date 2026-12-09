@@ -138,8 +138,12 @@ export function createNotificationDelivery(options: {
       decide,
       listKind: () => latest.kind === 'dm' ? 'dm' : latest.archived ? 'archived' : 'channel',
       baseline(next: Baseline) {
-        active = true
-        if (next.as_of_seq >= latest.as_of_seq) latest = next
+        if (!active) {
+          // N4: seed the floor from the returning list while retaining earlier decisions.
+          positions.advance(next.as_of_seq)
+          latest = next
+          active = true
+        } else if (next.as_of_seq >= latest.as_of_seq) latest = next
         if (current() && needed()) target.invalidate()
       },
       pause() {
@@ -178,7 +182,7 @@ export function createNotificationDelivery(options: {
       if (!fresh(stamp)) return
       const ids = new Set(rows.map(row => row.id))
       for (const [id, entry] of channels) {
-        // K6: omission can be archive or restore. Retire current list authority, preserving the floor.
+        // K6: omission can be archive or restore. Suspend until a list authorizes delivery again.
         if (fresh(stamp, id) && entry.listKind() === (archived ? 'archived' : 'channel') && !ids.has(id)) entry.pause()
       }
       for (const row of rows) baseline(row, stamp)
