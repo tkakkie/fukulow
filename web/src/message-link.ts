@@ -124,12 +124,13 @@ export function createMessageLink(
   const invalidateToIdle = () => {
     generation++
     key = ''
+    lastRequest = null
     abortActive()
     deadlines.cancel()
     if (state.status !== 'idle') publish(idle)
   }
   const restartPendingOrInvalidate = () => {
-    const pending = state.status === 'loading' ? lastRequest : null
+    const pending = state.status === 'loading' && activeAbort ? lastRequest : null
     if (pending && (!pending.isCurrent || pending.isCurrent()) && !isChannelBlocked(pending.channelId)) {
       generation++
       key = ''
@@ -218,7 +219,7 @@ export function createMessageLink(
         lastRequest = { channelId, link, onResolved, isCurrent }
         return
       }
-      if (!lastRequest?.isCurrent || lastRequest.isCurrent()) return
+      if (lastRequest && (!lastRequest.isCurrent || lastRequest.isCurrent())) return
     }
     key = nextKey
     lastRequest = { channelId, link, onResolved, isCurrent }
@@ -227,6 +228,8 @@ export function createMessageLink(
     deadlines.cancel()
 
     if (isChannelBlocked(channelId)) {
+      lastRequest = null
+      key = ''
       publish(idle)
       return
     }
@@ -258,11 +261,16 @@ export function createMessageLink(
       limit: 1,
       ...(historyGeneration ? { history_generation: historyGeneration } : {}),
     }
-    const result = await deadlines.wait(
-      reads.listMessages(channelId, query, abort.signal),
-      { ok: false, kind: 'network' } as Result<MessagePage>,
-      { timeoutMs: 10_000 },
-    )
+    let result: Result<MessagePage>
+    try {
+      result = await deadlines.wait(
+        reads.listMessages(channelId, query, abort.signal),
+        { ok: false, kind: 'network' } as Result<MessagePage>,
+        { timeoutMs: 10_000 },
+      )
+    } finally {
+      if (activeAbort === abort) activeAbort = null
+    }
 
     const currentSync = sync?.get()
     const currentChannel = currentSync?.channels[channelId]
@@ -281,21 +289,31 @@ export function createMessageLink(
       (startChannelVersionEpoch !== undefined && currentChannel?.versionEpoch !== startChannelVersionEpoch) ||
       (channelResetGen.get(channelId) ?? 0) !== startChannelResetGen
     ) {
+      if (mine === generation) {
+        lastRequest = null
+        key = ''
+        if (!closed && state.status === 'loading') publish(idle)
+      }
       return
     }
-    if (activeAbort === abort) activeAbort = null
 
     if (!result.ok) {
       if (isSessionEnded(result)) {
+        lastRequest = null
+        key = ''
         publish(idle)
         return
       }
       if (isOrganizationUnavailable(result)) {
+        lastRequest = null
+        key = ''
         reads.organizationUnavailable?.()
         publish(idle)
         return
       }
       if (result.kind === 'http' && (result.status === 403 || result.status === 404)) {
+        lastRequest = null
+        key = ''
         reads.channelUnavailable(channelId)
         publish(idle)
         return
@@ -320,6 +338,8 @@ export function createMessageLink(
       return
     }
 
+    lastRequest = null
+    key = ''
     publish(idle)
     activeOnResolved({
       channelId: resolved.channel_id,

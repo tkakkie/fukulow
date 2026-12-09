@@ -591,6 +591,72 @@ describe('createMessageLink resolution', () => {
     nav.destroy()
   })
 
+  it('reopening the same link after the old read settles before the deferred effect runs starts a fresh read and resolves', async () => {
+    let href = '/o/org-1/c/ch-1?m=msg-1&s=7'
+    let historyState: unknown = null
+    const browser = {
+      location: { get href() { return href } },
+      history: {
+        get state() { return historyState },
+        pushState(value: unknown, _: string, url: string) { href = url; historyState = value },
+        replaceState(value: unknown, _: string, url: string) { href = url; historyState = value },
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    } as unknown as NavigationBrowser
+    const nav = createNavigation(browser)
+
+    const pendingFetches: ((result: Result<MessagePage>) => void)[] = []
+    const listMessages = vi.fn<MessageLinkReads['listMessages']>(
+      () => new Promise<Result<MessagePage>>(resolve => { pendingFetches.push(resolve) }),
+    )
+    const controller = createMessageLink({ listMessages, channelUnavailable: vi.fn() })
+
+    const rev1 = nav.get().revision
+    const onResolvedRev1 = vi.fn()
+    controller.sync(nav.get().target, onResolvedRev1, () => nav.get().revision === rev1)
+    expect(listMessages).toHaveBeenCalledTimes(1)
+    expect(controller.get().status).toBe('loading')
+
+    // Reopen the exact same link, advancing the revision before the deferred effect runs.
+    nav.openUrl(parseNavigation('/o/org-1/c/ch-1?m=msg-1&s=7')!)
+    const rev2 = nav.get().revision
+    expect(rev2).toBeGreaterThan(rev1)
+
+    // Old read settles before the deferred navigation effect runs for rev2.
+    pendingFetches[0](pageOf([makeMessage({ id: 'msg-1', channel_id: 'ch-1', created_seq: 7, topic_id: 'topic-1' })]))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(onResolvedRev1).not.toHaveBeenCalled()
+
+    // Deferred effect now runs for rev2; must start a fresh read rather than attaching to the settled read.
+    const onResolvedRev2 = vi.fn((result: SearchResultTarget) => {
+      nav.openSearchResult('org-1', result, { replace: true })
+    })
+    controller.sync(nav.get().target, onResolvedRev2, () => nav.get().revision === rev2)
+    expect(listMessages).toHaveBeenCalledTimes(2)
+    expect(controller.get().status).toBe('loading')
+
+    // Fresh read settles and resolves rev2.
+    pendingFetches[1](pageOf([makeMessage({ id: 'msg-1', channel_id: 'ch-1', created_seq: 7, topic_id: 'topic-1' })]))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(onResolvedRev1).not.toHaveBeenCalled()
+    expect(onResolvedRev2).toHaveBeenCalledTimes(1)
+    expect(onResolvedRev2).toHaveBeenCalledWith({
+      channelId: 'ch-1',
+      topicId: 'topic-1',
+      replyRootId: null,
+      messageId: 'msg-1',
+      createdSeq: 7,
+      source: 'link',
+    })
+    expect(controller.get().status).toBe('idle')
+    controller.close()
+    nav.destroy()
+  })
+
   it('fences a late completion that lands after a History change before the deferred sync effect runs', async () => {
     let href = '/o/org-1/c/ch-1?m=msg-1&s=7'
     const calls: string[] = []
