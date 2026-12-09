@@ -33,10 +33,10 @@ export function dbCommand(logAutovacuum = false) {
     ...(logAutovacuum ? ['-c', 'log_autovacuum_min_duration=0'] : [])];
 }
 
-async function startVerifiedMigration(dc: (...args: string[]) => string, gate: string, verify: VerifyPlacement) {
+async function startVerifiedMigration(dc: (...args: string[]) => string, gate: string, verify: (name: string) => void) {
   dc('up', '-d', '--no-build', '--no-deps', '--pull', 'never', 'migrate');
   const migrate = dc('ps', '--all', '-q', 'migrate');
-  verify(migrate, 'server');
+  verify(migrate);
   writeFileSync(join(gate, placementGateFile), '', { flag: 'wx' });
   const { stdout } = await exec('docker', ['wait', migrate], { timeout: 90_000 });
   if (stdout.trim() !== '0') throw new Error('Migration failed');
@@ -46,7 +46,10 @@ export async function startStack(o: { arm?: Arm; id: string; project: string; so
   burst: number; refill: number; labels?: Record<string, string>; port?: string; diagnostic?: boolean; largerAppLogs?: boolean;
   appEnvironment?: Record<string, string>; dbOptions?: string[];
   prepareDatabase?: (sql: (query: string) => string) => void;
-  ubuntu?: { placement: { cgroup_parent: string; cpuset: string }; verify: VerifyPlacement; verifyMigration?: boolean;
+  ubuntu?: { placement?: { cgroup_parent: string; cpuset: string };
+    verify: (name: string, role: Parameters<VerifyPlacement>[1], service?: 'app' | 'db' | 'migrate') => void;
+    verifyMigration?: boolean;
+    checkCompose?: (config: string) => void;
     labels?: Record<string, string>; postgresSocketVolume?: string }; }) {
   const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: process.env.HOME, DOCKER_HOST: process.env.DOCKER_HOST, DOCKER_CONTEXT: process.env.DOCKER_CONTEXT,
     LOAD_PROJECT: `${o.project}-${o.id}`.toLowerCase(), LOAD_PORT: o.port ?? port, LOAD_DB_PASSWORD: randomUUID(), LOAD_APP_PASSWORD: randomUUID(),
@@ -80,20 +83,22 @@ export async function startStack(o: { arm?: Arm; id: string; project: string; so
   // The arm's own load/compose.yml, so ../deploy is that arm's deploy/.
   const compose = ['compose', '--env-file', '/dev/null', '-p', env.LOAD_PROJECT!, '-f', `${o.source}/load/compose.yml`, '-f', override];
   const dc = (...args: string[]) => command('docker', [...compose, ...args], undefined, env);
+  o.ubuntu?.checkCompose?.(dc('config', '--format', 'json'));
   const down = () => dc('down', '--volumes', '--remove-orphans');
   const up = ['up', '-d', '--no-build', '--wait', ...(o.labels || o.ubuntu ? ['--pull', 'never', '--wait-timeout', '90'] : [])];
   const sql = (query: string) => command('docker', [...compose, 'exec', '-T', 'db', 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'fukulow', '-d', 'fukulow', '-At'], query, env);
   let app: string, db: string;
-  if (migrationGate && o.ubuntu) {
+  const ubuntu = o.ubuntu;
+  if (migrationGate && ubuntu) {
     // Compose normally waits for migrate to exit, which would lose its live cgroup readback.
     try {
       dc(...up, 'db');
       db = dc('ps', '-q', 'db');
-      o.ubuntu.verify(db, 'server');
-      await startVerifiedMigration(dc, migrationGate, o.ubuntu.verify);
+      ubuntu.verify(db, 'server', 'db');
+      await startVerifiedMigration(dc, migrationGate, name => ubuntu.verify(name, 'server', 'migrate'));
       dc(...up, '--no-deps', 'app');
       app = dc('ps', '-q', 'app');
-      o.ubuntu.verify(app, 'server');
+      ubuntu.verify(app, 'server', 'app');
     } catch (error) {
       try { down(); } catch { /* reported by the caller's cleanup */ }
       throw error;
@@ -115,8 +120,8 @@ export async function startStack(o: { arm?: Arm; id: string; project: string; so
     }
     try {
       app = dc('ps', '-q', 'app'); db = dc('ps', '-q', 'db');
-      o.ubuntu?.verify(app, 'server');
-      o.ubuntu?.verify(db, 'server');
+      o.ubuntu?.verify(app, 'server', 'app');
+      o.ubuntu?.verify(db, 'server', 'db');
     } catch (error) {
       if (o.ubuntu) down();
       throw error;

@@ -1,17 +1,18 @@
 import type { Census } from './census.ts';
+import { criteria, productionPerCycle } from './joint-criteria.ts';
 import type { JointExactness } from './joint-exactness.ts';
 import type { Fixture } from './fixture.ts';
 import type { observeJoint } from './joint-observations.ts';
 import { candidates } from './joint-pages.ts';
-import { misses } from './joint-plan.ts';
+import { jointCells, jointId, misses } from './joint-plan.ts';
+import { cycles } from './plan.ts';
 import { allPresent } from './validity.ts';
 import { all, type Evidence, type Gate } from './joint-verdict.ts';
 
 const gate = (value: boolean): Gate => value ? 'PASS' : 'FAIL';
 const count = (r: {ok: boolean}[]) => ({ok: r.filter(x => x.ok).length, diff: r.filter(x => !x.ok).length});
 const id = ({suite, id, scope}: Pick<JointExactness, 'suite' | 'id' | 'scope'>) => `${suite}/${id}/${scope}`;
-// #1320 A3: the typical (T1) and heavy (T4a) cases.
-const v0Anchors = ['T1-224-V0', 'T4a-224-V0'];
+const complete = productionPerCycle * cycles;
 
 export function jointEligibility(fixture: Fixture, census: Census, observed: ReturnType<typeof observeJoint>,
   controls: JointExactness[], winners: Record<typeof candidates[number], string>) {
@@ -21,25 +22,29 @@ export function jointEligibility(fixture: Fixture, census: Census, observed: Ret
     allPresent(keys, controls.filter(record => record.variant === variant).map(id));
   const covered = coverage('V1', [...historical, ...censusIds]) && coverage('V0', historical) &&
     candidates.every(arm => coverage(arm, [...historical, ...censusIds]));
-  const errors = !covered ? ['Missing, unexpected or duplicate exactness record'] :
-    controls.some(r => r.variant === 'V1' && !r.ok) ? ['V1 exactness failure'] : [];
+  const errors = [];
+  if (!covered || controls.some(r => r.variant === 'Vf')) errors.push('Missing, unexpected or duplicate exactness record');
+  if (controls.some(r => r.variant === 'V1' && !r.ok)) errors.push('V1 exactness failure');
+  if (!allPresent(jointCells.map(jointId), observed.cells.map(c => c.id))) errors.push('Missing, unexpected or duplicate observed cell');
   const a4 = (arm: JointExactness['variant']) => count(controls.filter(r => r.variant === arm && r.suite === 'A4'));
   const v0 = a4('V0');
-  const anchors = all(observed.cells.filter(c => v0Anchors.includes(c.id)).map(c => c.planAndCounters));
+  const anchors = all(observed.cells.filter(c => c.arm === 'V0').map(c => c.a3));
   // Reference timeouts belong to the timing gates. Completed reference plans still constrain eligibility.
-  const referencePlans = gate(!observed.cells.some(c =>
-    !candidates.some(arm => arm === c.arm) && c.planAndCounters === 'FAIL'));
+  const references = observed.cells.filter(c => c.arm === 'V0' || c.arm === 'V1' || c.arm === 'Vf');
+  const referencePlans = gate(!references.some(c => c.a3 === 'FAIL' || c.planCheck === 'FAIL'));
+  const fingerprint = all(references.map(c => c.fingerprint));
   const gates = candidates.map(arm => {
     const cells = observed.cells.filter(c => c.arm === arm);
     const anchor = cells.find(cell => cell.id === `T1-224-${arm}`);
     const counts = a4(arm);
     const parity = count(controls.filter(r => r.variant === arm && r.suite === 'census'));
-    const a1 = gate(cells.find(cell => cell.id === `T4a-224-${arm}`)?.complete === 12);
-    const a2 = anchor?.complete !== 12 || winners[arm] !== 'api' ? 'FAIL' : !anchor.counters ? 'NOT DECIDABLE'
-      : gate(anchor.counters.driving === 4704 && anchor.counters.probes === 2490 && anchor.counters.visits === 21);
+    const a1 = gate(cells.find(cell => cell.id === `T4a-224-${arm}`)?.complete === complete);
+    const a2 = anchor?.complete !== complete || winners[arm] !== criteria.a2.winner ? 'FAIL' : !anchor.counters ? 'NOT DECIDABLE'
+      : gate(anchor.counters.driving === criteria.a2.driving && anchor.counters.probes === criteria.a2.probes &&
+        anchor.counters.visits === criteria.a2.visits);
     const a3 = all([anchors, ...cells.map(c => c.a3)]);
-    const plan = all([referencePlans, ...cells.map(c => c.planCheck)]);
-    const a4Gate = gate(v0.ok === 66 && v0.diff === 0 && counts.ok === 66 && counts.diff === 0 &&
+    const plan = all([referencePlans, fingerprint, ...cells.map(c => c.planCheck)]);
+    const a4Gate = gate(v0.ok === criteria.a4.cases && v0.diff === 0 && counts.ok === criteria.a4.cases && counts.diff === 0 &&
       parity.ok === censusIds.length && parity.diff === 0);
     const empty = misses.every(({query, scope}) => controls.some(record => record.variant === arm &&
       record.suite === 'census' && record.id === query && record.scope === scope && record.ok &&

@@ -3,12 +3,12 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path';
 import { sha256 } from '../harness-core/sealed-jsonl.ts';
 import { hostRecord, linuxViolations } from '../harness-core/host-record.ts';
-import { defaultPool, resources, s6, type Mode } from './plan.ts';
+import { defaultPool, s6, type Mode } from './plan.ts';
 import { checkInterruptedProject } from './interruption.ts';
 import { waitEdgesMs } from './decisions.ts';
 import { populate } from './fixture.ts';
 import { runRounds } from './rounds.ts';
-import { withStack } from './stack.ts';
+import { stackLimits, withStack } from './stack.ts';
 import { scale } from './workload.ts';
 import { rehearsalLabel } from './gate.ts';
 import type { Pins } from './pins.ts';
@@ -17,7 +17,7 @@ export const smokeLabel = 'MAC FUNCTIONAL SMOKE / NOT EVIDENCE';
 
 export async function runSession(options: {out: string; scratch: string; signal: AbortSignal; mode: Mode;
   pins: Pins & {db?: string}; owner?: string; guard: () => Promise<void>;
-  verifyEnd: () => void; extra?: object}) {
+  verifyEnd: () => void; extra?: object; daemonCpuCount?: number}) {
   const {out, scratch, signal, mode, pins, guard} = options;
   const owner = options.owner ?? randomUUID();
   const label = pins.smoke ? smokeLabel : mode === 'formal' ? 'FORMAL' : rehearsalLabel;
@@ -37,11 +37,12 @@ export async function runSession(options: {out: string; scratch: string; signal:
   };
   let complete = false;
   try {
-    record({mode: pins.smoke ? 'smoke' : mode, label, pins, pool: defaultPool, waitEdgesMs, s6, resources, owner, ...options.extra});
+    record({mode: pins.smoke ? 'smoke' : mode, label, pins, pool: defaultPool, waitEdgesMs, s6,
+      resources: stackLimits(!pins.smoke), owner, ...options.extra});
     host('before');
     await guard();
     if (mode === 'rehearsal') record({interruption: await checkInterruptedProject(owner, pins.app, scratch, !pins.smoke, signal)});
-    await withStack({scratch, app: pins.app, db: pins.db, signal, record, owner}, async (stack, snapshot, restore) => {
+    await withStack({scratch, app: pins.app, db: pins.db, signal, record, owner, daemonCpuCount: options.daemonCpuCount}, async (stack, snapshot, restore) => {
       const started = performance.now();
       const fixture = await populate(stack, profile, signal);
       record({fixtureMessages: profile.messages, channels: fixture.channels.length, members: fixture.members.length,

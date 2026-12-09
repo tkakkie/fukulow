@@ -45,7 +45,7 @@ const lifecycle = !transferOut && (process.env.CHECK_COMPOSE_ACCEPTANCE === '1' 
 // Only the renewal check depends on Pebble never reusing an authorization (#939).
 let ca = pebbleImage
 const owner = { email: 'owner@example.com', password: 'correct horse battery' }
-const permissionsPolicy = 'accelerometer=(), autoplay=(), camera=(), clipboard-read=(), clipboard-write=(), display-capture=(), encrypted-media=(), fullscreen=(), geolocation=(), gyroscope=(), hid=(), idle-detection=(), magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(), screen-wake-lock=(), serial=(), usb=(), web-share=(), xr-spatial-tracking=()'
+const permissionsPolicy = 'accelerometer=(), autoplay=(), camera=(), clipboard-read=(), clipboard-write=(self), display-capture=(), encrypted-media=(), fullscreen=(), geolocation=(), gyroscope=(), hid=(), idle-detection=(), magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(), screen-wake-lock=(), serial=(), usb=(), web-share=(), xr-spatial-tracking=()'
 const baseOverride = `services:
   migrate:
     image: ${image}

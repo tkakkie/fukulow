@@ -49,7 +49,8 @@ export function readHostPlacement(launcher: number) {
   return { host, processes, problem };
 }
 
-export function verifyStackContainer(name: string, role: Placement['role'], save: (entry: Placement) => void) {
+export function verifyStackContainer(name: string, role: Placement['role'], save: (entry: Placement) => void,
+  expected = sets796[role]) {
   const budget = commandBudget();
   verifyContainer(name, role, save, (...args) => {
     const result = spawnSync('docker', args, {
@@ -57,7 +58,7 @@ export function verifyStackContainer(name: string, role: Placement['role'], save
     });
     if (result.status !== 0) throw new Error('Docker placement inspect failed');
     return result.stdout;
-  });
+  }, undefined, expected);
 }
 
 type ContainerIdentity = { id: string; pid: number; start: number; cgroup: string };

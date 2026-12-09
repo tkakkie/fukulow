@@ -12,6 +12,7 @@ test('the source guard accepts the pin and the reviewed Edit revision', () => {
   assertSourceDriftFree(path => Buffer.from(pinned(path)));
   assertSourceDriftFree(path => Buffer.from(path === sources.page
     ? pinned(path) : pinned(path, '1dc80b73f5cc328c9fbc0b6e5a027f28e6dca264')));
+  assertSourceDriftFree(path => Buffer.from(pinned(path, '8020c4dfb03d29a5cd1f7644a41c1b38651103d5')));
 });
 
 for (const source of ['engine', 'page', 'search'] as const) {

@@ -5,6 +5,8 @@
   import DmSendStatus from './DmSendStatus.svelte'
   import { formatAriaLabelWithShortcut } from './keymap-format'
   import type { MentionName } from './mentions'
+  import type { MessageLinkState } from './message-link'
+  import type { NavigationTarget } from './navigation-url'
   import type { RepliesAdapter } from './replies.svelte'
   import type { SearchState, SearchTarget } from './search'
   import type { SearchPresentation } from './search-anchor.svelte'
@@ -43,6 +45,7 @@
     activeTopicId = null,
     resolvedTopicName = '',
     topicStatus = 'idle',
+    messageLinkStatus = 'idle',
     search,
     organizationName,
     selfId = '',
@@ -84,10 +87,13 @@
     onmentionrequest,
     onopentopic,
     onopenreplies,
+    oncopylink,
+    onnavigate,
     onopenreactors,
     onopenreactionpicker,
     onrequestdelete,
     onretrytopicmeta,
+    onretrymessagelink,
     ongoToChannelList,
     onrecheckmembership,
     onswitchorganization,
@@ -113,6 +119,7 @@
     activeTopicId?: string | null
     resolvedTopicName?: string
     topicStatus?: 'idle' | 'loading' | 'ready' | 'unavailable' | 'error'
+    messageLinkStatus?: MessageLinkState['status']
     search?: SearchPresentation
     organizationName?: string
     selfId?: string
@@ -154,10 +161,13 @@
     onmentionrequest?: () => void
     onopentopic?: (topicId: string) => void
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
+    oncopylink?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
+    onnavigate?: (target: NavigationTarget) => void
     onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
     onopenreactionpicker?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onrequestdelete?: (channelId: string, message: Message, senderName: string, afterDelete: () => void, opener?: HTMLElement | null) => void
     onretrytopicmeta?: () => void
+    onretrymessagelink?: () => void
     ongoToChannelList?: () => void
     onrecheckmembership?: () => void
     onswitchorganization?: () => void
@@ -278,6 +288,21 @@
           : 'チャンネルの状態を確認しています。確認が終わるまでメッセージを送信できません。'} />
       </div>
     {/if}
+    {#if messageLinkStatus === 'not_found' && !organizationUnavailable && !currentTimelineUnavailable}
+      <div class="main-card__notice">
+        <StatusBanner tone="info" role={null} message="リンク先のメッセージは見つかりませんでした。" />
+      </div>
+    {:else if messageLinkStatus === 'error' && !organizationUnavailable && !currentTimelineUnavailable}
+      <div class="main-card__notice">
+        <StatusBanner
+          tone="danger"
+          role="alert"
+          message="メッセージを読み込めませんでした。通信状況を確認して、もう一度お試しください。"
+          actionLabel="再試行"
+          onaction={onretrymessagelink}
+        />
+      </div>
+    {/if}
     <div class="main-card__timeline">
       {#if activeTopicId && currentTopics}
         {#key `${selected.id}:${activeTopicId}`}
@@ -309,6 +334,8 @@
             {onmentionrequest}
             bind:composerRef={composerRef}
             {onopenreplies}
+            {oncopylink}
+            {onnavigate}
             {onopenreactors}
             {onopenreactionpicker}
             {onrequestdelete}
@@ -351,6 +378,8 @@
             bind:topicInputRef={topicInputRef}
             {onopentopic}
             {onopenreplies}
+            {oncopylink}
+            {onnavigate}
             {onopenreactors}
             {onopenreactionpicker}
             {onrequestdelete}

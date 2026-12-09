@@ -73,7 +73,10 @@ function withOrderedPage(sql: string) {
   const probeStart = bounded.indexOf('            AND NOT EXISTS (');
   const probeEnd = bounded.indexOf('        ORDER BY c.created_at DESC');
   assert.ok(probeStart >= 0 && probeEnd > probeStart);
-  const probe = bounded.slice(probeStart, probeEnd).trim().replace(/^AND /, '');
+  // Keep other.term in the lookup key instead of letting the planner pull the
+  // inner NOT EXISTS up into an anti join over the candidate's keys.
+  const probe = replace(bounded.slice(probeStart, probeEnd), 'AND o.created_at = c.created_at AND o.message_id = c.message_id',
+    'AND o.created_at = c.created_at AND o.message_id = c.message_id\n                    OFFSET 0').trim().replace(/^AND /, '');
   let ordered = replace(bounded, 'bounded_page AS', 'ordered_page AS');
   ordered = replace(ordered, bounded.slice(probeStart, probeEnd), '');
   ordered = replace(ordered, `WHERE ${ok} AND NOT EXISTS`, `WHERE ${ok} AND ${omitted} > 0 AND NOT EXISTS`);
