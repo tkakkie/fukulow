@@ -3,8 +3,8 @@ services:
   caddy: !reset null
   nginx: !reset null
   app:
-    profiles: [none]
-    ports:
+    profiles: !override [none]
+    ports: !override
       - host_ip: ${FUKULOW_PUBLISH_ADDR:-127.0.0.1}
         published: ${FUKULOW_PUBLISH_PORT:-8080}
         target: ${FUKULOW_CONTAINER_PORT:-8080}

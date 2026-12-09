@@ -8,6 +8,7 @@ use fukulow_server::{
 };
 use sqlx::postgres::PgPoolOptions;
 
+mod http_trial;
 mod init;
 mod measurement_listener;
 mod probe;
@@ -94,6 +95,9 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         _ => return Err(USAGE.into()),
     }
     let config = ServerConfig::from_env()?;
+    if !config.cookie_secure {
+        tracing::warn!(target: "fukulow", event = "http_trial", "Local HTTP trial uses non-Secure cookies. Do not use in production.");
+    }
     let pools = config
         .pool_config
         .connect_app_pools(&config.database_url)
@@ -228,13 +232,10 @@ impl ServerConfig {
         let ws_allowed_origins = AllowedOrigins::configured(origins.as_deref())?;
         let proxy_peers = optional_env("FUKULOW_TRUSTED_PROXIES")?;
         let proxy_header = optional_env("FUKULOW_CLIENT_IP_HEADER")?;
+        let cookie_secure =
+            http_trial::cookie_secure(proxy_peers.as_deref(), proxy_header.as_deref())?;
         let sign_in_throttle =
             SignInThrottle::with_proxy_config(proxy_peers.as_deref(), proxy_header.as_deref())?;
-        let cookie_secure = match std::env::var("FUKULOW_COOKIE_SECURE").as_deref() {
-            Ok("false") => false,
-            Ok("true") | Err(std::env::VarError::NotPresent) => true,
-            _ => return Err("FUKULOW_COOKIE_SECURE must be true or false".into()),
-        };
         let allowed_host = match std::env::var("FUKULOW_ALLOWED_HOST") {
             Ok(value) => AllowedHost::configured(&value)?,
             Err(std::env::VarError::NotPresent) => Default::default(),

@@ -249,7 +249,11 @@ async function check(profile: string) {
           E2E_TEST_DOMAIN: testDomain, E2E_SETUP_TOKEN: env.FUKULOW_SETUP_TOKEN,
           E2E_ROTATE_NETWORK: `${project}_backend`, E2E_ROTATE_IMAGE: image } })
     } else assert.equal(request('/api/v1/setup', { ...setup, setup_token: env.FUKULOW_SETUP_TOKEN }).status, 201)
-    assert.equal(request('/api/v1/session', owner).status, 200)
+    const signIn = curl(['-skS', '--max-time', '10', '-D', '-', '-o', '/dev/null',
+      '-H', 'Content-Type: application/json', '--data', JSON.stringify(owner), url + '/api/v1/session'])
+    assert.ok(/^HTTP\/\S+ 200\b/.test(signIn), `${profile}: web sign-in must succeed`)
+    assert.ok(/^set-cookie: __Host-fukulow_session=[^;\r\n]+;[^\r\n]*; Secure\r?$/im.test(signIn),
+      `${profile}: web sign-in must issue the Secure __Host- cookie`)
     const native = request('/api/v1/native/session', owner)
     assert.equal(native.status, 200)
     const session = JSON.parse(native.body)
@@ -349,7 +353,8 @@ try {
     execFileSync('docker', [...compose, 'build', 'app'], { cwd, env, stdio: 'inherit' })
   }
   if (!transferOut) for (const token of [undefined, '', ' \t', '\u2003', 'setup-token-local-test-only', ' setup-token-local-test-only ']) {
-    const result = spawnSync('docker', ['run', '--rm', '--network', 'none', '-e', 'FUKULOW_COOKIE_SECURE=false',
+    const result = spawnSync('docker', ['run', '--rm', '--network', 'none',
+      '-e', 'FUKULOW_COOKIE_SECURE=false', '-e', 'FUKULOW_HTTP_TRIAL=true',
       ...(token === undefined ? [] : ['-e', `FUKULOW_SETUP_TOKEN=${token}`]), image], { cwd, env, encoding: 'utf8' })
     assert.equal(result.status, 1)
     assert.match(result.stderr, /FUKULOW_SETUP_TOKEN must/)

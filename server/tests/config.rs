@@ -268,6 +268,9 @@ fn startup_requires_setup_token_regardless_of_cookie_security() {
             if let Some(value) = cookie_secure {
                 command.env("FUKULOW_COOKIE_SECURE", value);
             }
+            if cookie_secure == Some("false") {
+                command.env("FUKULOW_HTTP_TRIAL", "true");
+            }
             if let Some(value) = setup_token {
                 command.env("FUKULOW_SETUP_TOKEN", value);
             }

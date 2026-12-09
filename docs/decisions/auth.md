@@ -8,7 +8,7 @@
 - #300 sign-out 401 expires current and legacy cookies for explicit Invite recovery without anonymous fallback.
 - #299 shared raw-text validation rejects NUL before DB/hash or sign-in throttle because PostgreSQL cannot store it.
 - #197 uses explicit cookie/bearer endpoints to keep web tokens out of JSON. No flag/User-Agent routing. Same-origin XSS can still act as the user or call native sign-in with captured credentials. Migration revoked old bearers because cookie expiry was insufficient.
-- #197 FUKULOW_COOKIE_SECURE describes the public HTTPS path, including behind proxies. It selects cookie/CSP wss/Origin policy. False is for local HTTP. Cookie WS requires one same-Host Origin including port or exact FUKULOW_WS_ALLOWED_ORIGINS match. Bearer needs no Origin. Forwarded headers cannot select policy.
+- #197 FUKULOW_COOKIE_SECURE describes the public HTTPS path and selects cookie/CSP/Origin policy. Cookie WS requires one same-Host Origin with port or exact FUKULOW_WS_ALLOWED_ORIGINS match. Bearer needs no Origin. Forwarding cannot select policy. [Local HTTP opt-in](../spec/deployment.md#local-http-trial-809)
 - #197 app-wide CSP allows external same-origin scripts/styles and ws(s) to validated Host including port. Forwarded headers cannot widen CSP. Frame denial, nosniff and strict-origin-when-cross-origin cover errors too.
 - #197 HSTS max-age=31536000 lives at TLS termination (#469). No subdomains/preload or HTTP challenge/redirect headers. Caddy skips localhost/loopback to protect other dev ports.
 - #401: app and both proxies send COOP and Permissions-Policy to cover direct access/proxy errors. Browser acceptance gates deployment and regressions require a decision. [Contract](../spec/deployment.md#deployment-194-c)

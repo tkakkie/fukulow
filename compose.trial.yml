@@ -1,0 +1,16 @@
+# Local HTTP trial only. Do not use in production or share a production Compose project.
+services:
+  caddy: !reset null
+  nginx: !reset null
+  app:
+    profiles: !override [trial]
+    networks: !override [backend]
+    ports: !override ["127.0.0.1:8080:8080"]
+    environment:
+      FUKULOW_ADDR: 0.0.0.0:8080
+      FUKULOW_ALLOWED_HOST: 127.0.0.1:8080
+      FUKULOW_HTTP_TRIAL: "true"
+      FUKULOW_COOKIE_SECURE: "false"
+      FUKULOW_TRUSTED_PROXIES: !reset null
+      FUKULOW_CLIENT_IP_HEADER: !reset null
+      FUKULOW_WS_ALLOWED_ORIGINS: !reset null
