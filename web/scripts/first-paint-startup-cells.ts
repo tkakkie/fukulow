@@ -10,6 +10,7 @@ import {
 } from './first-paint-startup-treatment.ts'
 import { scoreStartupNavigation } from './first-paint-startup-outcome.ts'
 import { faultLabel, isStagedArm, STARTUP_ARMS, STARTUP_REHEARSAL_LABEL } from './first-paint-startup-plan.ts'
+import type { VerifyStartupAffinity } from './first-paint-startup-affinity-receipt.ts'
 import { cappedStartupTimes } from './first-paint-startup-stats.ts'
 
 type Path = { label: typeof STARTUP_PATHS[number]; path: string }
@@ -115,7 +116,7 @@ export async function prepareStartupFaultCells(options: {
   proxy: Awaited<ReturnType<typeof startStartupProxy>>
   output: string
   runsPerCell: number
-  verifyAffinity?: () => Promise<void>
+  verifyAffinity?: VerifyStartupAffinity
   prime: (context: BrowserContext, path: string, network: NetworkProfile) => Promise<unknown>
   preparePage: (page: Page, network: NetworkProfile) => Promise<Parameters<typeof captureStartupNavigation>[0]['cdp']>
 }) {
@@ -126,29 +127,34 @@ export async function prepareStartupFaultCells(options: {
     const profile = STARTUP_PROFILES.find((value) => value === network.label)
     if (!profile || (config.profile && config.profile !== profile)) return []
     return paths.filter((path) => !config.path || config.path === path.label).map((path) => {
-      const navigate = async (run: number): Promise<StartupAttempt> => {
+      const capture = async <T>(run: number, result: (evidence: StartupRun) => T, captureError: (error: unknown) => T): Promise<T> => {
         let context: BrowserContext | undefined
+        let capturing = false
         try {
           context = await options.browser.newContext(options.contextOptions)
           await options.prime(context, path.path, network)
           const page = await context.newPage()
-          if (options.verifyAffinity) await options.verifyAffinity()
+          if (options.verifyAffinity) await options.verifyAffinity('page-setup', run)
           const cdp = await options.preparePage(page, network)
+          capturing = true
           const evidence = await captureStartupNavigation({
             page, cdp, url: `${proxy.origin}${path.path}`, run, output: options.output, proxy, appliedProfile: network.cdp,
             observationArm: config.mode ? config.arm : undefined,
             screenshotPrefix: `${screenshotDir}/${path.label === '/' ? 'root' : 'channel'}-${profile}-${run}`,
           })
-          return { ...evidence, ...scoreStartupNavigation(evidence, config.fault, profile, config.arm, config.target, config.faultMode) }
+          return result(evidence)
         } catch (error) {
-          return { run, captureError: String(error), validityFailures: ['capture_failed'] }
+          return captureError(error)
         } finally {
           try {
-            if (options.verifyAffinity) await options.verifyAffinity()
+            if (options.verifyAffinity) await options.verifyAffinity(capturing ? 'after-capture' : undefined, run)
           } finally { await context?.close() }
         }
       }
-      return { key: `${path.label}|${profile}|warm`, navigate,
+      const navigate = (run: number) => capture<StartupAttempt>(run, evidence => ({
+        ...evidence, ...scoreStartupNavigation(evidence, config.fault, profile, config.arm, config.target, config.faultMode),
+      }), error => ({ run, captureError: String(error), validityFailures: ['capture_failed'] }))
+      return { key: `${path.label}|${profile}|warm`, navigate, smoke: () => capture(1, evidence => evidence, error => { throw error }),
         summarize: (runs: StartupAttempt[]) => summarizeStartupCell(path.label, path.path, profile, runs) }
     })
   })

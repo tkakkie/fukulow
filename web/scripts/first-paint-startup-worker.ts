@@ -4,6 +4,9 @@ import { faultLabel } from './first-paint-startup-plan.ts'
 import { prepareStartupFaultCells, replaceStartupNavigations, type StartupAttempt } from './first-paint-startup-cells.ts'
 import { attachStartupAppTimings } from './first-paint-startup-app-timing.ts'
 
+import { runStartupSmokeCapture } from './first-paint-startup-smoke-capture.ts'
+import { startupSmokeWorker } from './first-paint-startup-smoke-mode.ts'
+
 type Command = { kind: 'navigate'; run: number } | { kind: 'report'; attempts: StartupAttempt[] } | { kind: 'stop' }
 type Reply = { kind: 'ready' | 'saved' } | { kind: 'navigation'; attempt: StartupAttempt }
 
@@ -96,6 +99,8 @@ export async function runStartupCapture(
     console.log(`Startup fault mode ${config.faultMode}${label ? ` (${label})` : ''}`)
   }
   const { cells, envelope } = await prepareStartupFaultCells(options)
+  const smoke = startupSmokeWorker(process.env)
+  if (smoke) return runStartupSmokeCapture(smoke, options.output, cells)
   function save(rawCells: Record<string, StartupAttempt[]>) {
     if (options.proxy.appLogIds?.size) {
       attachStartupAppTimings(Object.values(rawCells).flatMap((runs) =>

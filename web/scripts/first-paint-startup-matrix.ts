@@ -17,6 +17,9 @@ import { checkStartupPins, plannedStartupCells, STARTUP_ARMS, STARTUP_DIAGNOSTIC
 import { startupCellRunner, startupProjects, type StartupImage } from './first-paint-startup-run-cell.ts'
 import { ownerFilter, startupOwnership } from '../../load/startup-1367-diag/ownership.ts'
 import { renderStartupSummary, summarizeStartupMatrix, summarizeStartupCriteria } from './first-paint-startup-summary.ts'
+import { runStartupSmokeMatrix } from './first-paint-startup-smoke-matrix.ts'
+import { startupSmokeMode } from './first-paint-startup-smoke-mode.ts'
+import { recordStartupScope } from './first-paint-startup-scope-receipt.ts'
 import type { StartupFaultMode } from './first-paint-startup-fault.ts'
 
 type Config = {
@@ -60,6 +63,12 @@ function inspectImage({ image, sha }: Config['images']['A']) {
 
 export async function runStartupMatrix(args: string[]) {
   const [configPath, mode, rehearsalDir, extra] = args
+  if (configPath && mode === '--preflight-smoke' && !extra) {
+    const output = process.env.FUKULOW_STARTUP_OUTPUT
+    if (!output) throw new Error('Startup smoke requires its launcher supervisor')
+    return runStartupSmokeMatrix(output, startupSmokeMode(rehearsalDir),
+      () => startupMatrixConfig(readFileSync(configPath, 'utf8')), inspectImage)
+  }
   if (!configPath || extra || (mode === '--formal' ? !rehearsalDir :
       !['--rehearsal', '--check'].includes(mode) || rehearsalDir !== undefined)) {
     throw new Error('Usage: first-paint-startup-matrix.ts config.json --check | --rehearsal | --formal <rehearsal-dir>')
@@ -110,6 +119,7 @@ export async function runStartupMatrix(args: string[]) {
   }
   record('RUNNING')
   try {
+    if (host.platform === 'linux') recordStartupScope(output, ownership.owner)
     for (const arm of STARTUP_ARMS) {
       const { id, revision } = inspectImage(config.images[arm])
       images[arm] = id

@@ -99,8 +99,9 @@ On Ubuntu the supervisor creates a run-specific systemd scope in
 `fukulow796.slice` with the #796 client CPUs. The kernel constrains every
 process in the scope, including short-lived helpers. The browser worker
 verifies thread affinity after Chromium launch, at page setup, after each
-capture, and before closing Chromium. During scored windows the five-second
-monitor checks host conditions only. A failed affinity check marks the
+capture, and before closing Chromium. The worker appends successful checks to
+each cell's `chromium-affinity.jsonl` at these boundaries. During scored
+windows the five-second monitor checks host conditions only. A failed affinity check marks the
 matrix `INVALID`. macOS uses process group teardown.
 
 The launcher supervisor records the process group and the run's exclusive
@@ -119,6 +120,24 @@ process groups (and `fukulow668-fp1367-<run UUID>.scope` on Ubuntu) have
 stopped. Check the same Docker daemon for
 `io.fukulow.first-paint-startup-owner=<run UUID>` on all three resource types
 before manually clearing the marker. Use a new chain directory after recovery.
+
+For the approved #1367 Ubuntu diagnostic, use the reviewed single-job
+rehearsal queue with a fresh output, the shared `HOST-BUSY` path, and pinned
+image IDs. Start the checklist and rehearsal together:
+
+```sh
+node web/scripts/first-paint-startup-preflight.ts --queue "$D/queue.json" --measurement-user tomoya
+```
+
+Each smoke uses its own scope and Compose stack. The checklist runs a normal
+unscored capture, injects an affinity reader mismatch before navigation,
+signals the launcher with SIGTERM, then kills a disposable supervisor with
+SIGKILL and probes the retained claim. Recovery verifies the scope, recorded
+process groups and labelled Docker resources before clearing that claim.
+The checklist writes receipts and logs under `<chainDir>/startup-preflight`.
+A failure marks the attempt `INVALID` before sampling. The same command
+checks teardown again after the scored batch. Add `--preflight-only` for a
+separately approved smoke-only run with a fresh chain directory.
 
 Use `--rehearsal` for the rehearsal and `--formal <rehearsal-dir>` for formal
 capture with the rehearsal's image IDs and T fault modes. The standalone

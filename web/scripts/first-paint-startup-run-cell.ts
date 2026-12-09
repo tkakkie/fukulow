@@ -7,6 +7,7 @@ import { SCORED_NAVIGATIONS, STARTUP_WARMUPS, type StartupAttempt } from './firs
 import { checkStartupInterleave, interleaveStartupGroup } from './first-paint-startup-interleave.ts'
 import { faultTarget, startupCellId, startupCellKey, type StartupArm, type StartupCell } from './first-paint-startup-plan.ts'
 import { checkStagedStartupReport } from './first-paint-startup-report.ts'
+import type { StartupSmokeMode } from './first-paint-startup-smoke-mode.ts'
 import { startupWorker } from './first-paint-startup-worker.ts'
 import type { StartupOwnership } from '../../load/startup-1367-diag/ownership.ts'
 
@@ -31,8 +32,9 @@ export function startupCellRunner(options: {
     if (options.inspectImage(options.pins[arm]) !== options.images[arm]) throw new Error(`Image changed for arm ${arm}`)
   }
 
-  function launch(cell: StartupCell, round: number, invalidate: (failure: string) => void, interleaved = false) {
-    const out = join(options.attemptRoot, `r${round}-${startupCellId(cell)}`)
+  function launch(cell: StartupCell, round: number, invalidate: (failure: string) => void, interleaved = false,
+    smoke?: StartupSmokeMode) {
+    const out = join(options.attemptRoot, smoke ? 'capture' : `r${round}-${startupCellId(cell)}`)
     mkdirSync(out)
     verifyImage(cell.arm)
     const log = openSync(join(out, 'run.log'), 'wx')
@@ -43,7 +45,9 @@ export function startupCellRunner(options: {
         FIRST_PAINT_PROJECT: projects[cell.arm],
         FIRST_PAINT_OUT: out, FIRST_PAINT_IMAGE: options.images[cell.arm], FIRST_PAINT_SOURCE_SHA: '',
         FIRST_PAINT_IMAGE_DIGEST: options.images[cell.arm], FIRST_PAINT_STARTUP_WORKER: interleaved ? '1' : '0',
-        FIRST_PAINT_RTT_MS: '', FIRST_PAINT_WARMUP: String(STARTUP_WARMUPS), FIRST_PAINT_RUNS: String(SCORED_NAVIGATIONS),
+        FIRST_PAINT_STARTUP_SMOKE: smoke ? `${options.ownership.owner}:${smoke}` : '',
+        FIRST_PAINT_RTT_MS: '', FIRST_PAINT_WARMUP: String(smoke ? 0 : STARTUP_WARMUPS),
+        FIRST_PAINT_RUNS: String(smoke ? 0 : SCORED_NAVIGATIONS),
         FIRST_PAINT_SCENARIO: cell.path, FIRST_PAINT_STARTUP_ARM: cell.arm, FIRST_PAINT_STARTUP_MODE: options.mode,
         FIRST_PAINT_STARTUP_FAULT_MODE: cell.faultMode, FIRST_PAINT_STARTUP_PROFILE: cell.profile,
         FIRST_PAINT_STARTUP_FAULT: cell.fault, FIRST_PAINT_STARTUP_TARGET: faultTarget(cell),
@@ -84,6 +88,14 @@ export function startupCellRunner(options: {
   }
 
   return {
+    async runSmoke(cell: StartupCell, mode: StartupSmokeMode, invalidate: (failure: string) => void) {
+      const run = launch(cell, 0, invalidate, false, mode)
+      const status = await new Promise<number | null>((resolve, reject) => {
+        run.child.once('error', reject)
+        run.child.once('exit', resolve)
+      })
+      if (status !== 0) throw new Error(`Startup smoke worker exited ${status}; see capture/run.log`)
+    },
     runCell(cell: StartupCell, round: number, failures: string[]) {
       return monitored(failures, async invalidate => {
         const run = launch(cell, round, invalidate)
