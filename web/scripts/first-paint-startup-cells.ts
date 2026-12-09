@@ -115,6 +115,7 @@ export async function prepareStartupFaultCells(options: {
   proxy: Awaited<ReturnType<typeof startStartupProxy>>
   output: string
   runsPerCell: number
+  verifyAffinity?: () => Promise<void>
   prime: (context: BrowserContext, path: string, network: NetworkProfile) => Promise<unknown>
   preparePage: (page: Page, network: NetworkProfile) => Promise<Parameters<typeof captureStartupNavigation>[0]['cdp']>
 }) {
@@ -131,6 +132,7 @@ export async function prepareStartupFaultCells(options: {
           context = await options.browser.newContext(options.contextOptions)
           await options.prime(context, path.path, network)
           const page = await context.newPage()
+          if (options.verifyAffinity) await options.verifyAffinity()
           const cdp = await options.preparePage(page, network)
           const evidence = await captureStartupNavigation({
             page, cdp, url: `${proxy.origin}${path.path}`, run, output: options.output, proxy, appliedProfile: network.cdp,
@@ -141,7 +143,9 @@ export async function prepareStartupFaultCells(options: {
         } catch (error) {
           return { run, captureError: String(error), validityFailures: ['capture_failed'] }
         } finally {
-          await context?.close()
+          try {
+            if (options.verifyAffinity) await options.verifyAffinity()
+          } finally { await context?.close() }
         }
       }
       return { key: `${path.label}|${profile}|warm`, navigate,

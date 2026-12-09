@@ -5,14 +5,17 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { SCORED_NAVIGATIONS, STARTUP_WARMUPS, type StartupAttempt } from './first-paint-startup-cells.ts'
 import { checkStartupInterleave, interleaveStartupGroup } from './first-paint-startup-interleave.ts'
-import { faultTarget, STARTUP_PROJECTS, startupCellId, startupCellKey, type StartupArm, type StartupCell } from './first-paint-startup-plan.ts'
+import { faultTarget, startupCellId, startupCellKey, type StartupArm, type StartupCell } from './first-paint-startup-plan.ts'
 import { checkStagedStartupReport } from './first-paint-startup-report.ts'
 import { startupWorker } from './first-paint-startup-worker.ts'
+import type { StartupOwnership } from '../../load/startup-1367-diag/ownership.ts'
 
 const harness = fileURLToPath(new URL('./first-paint.ts', import.meta.url))
 const cwd = fileURLToPath(new URL('../..', import.meta.url))
 
 export type StartupImage = { image: string; sha: string }
+export const startupProjects = (owner: string) => ({ B: `fp1367-b-${owner}`, A: `fp1367-a-${owner}`,
+  'A′': `fp1367-staged-${owner}`, 'A″': `fp1367-next-${owner}` }) satisfies Record<StartupArm, string>
 
 export function startupCellRunner(options: {
   attemptRoot: string
@@ -21,21 +24,23 @@ export function startupCellRunner(options: {
   images: Partial<Record<StartupArm, string>>
   inspectImage: (pin: StartupImage) => string
   hostFailures: () => string[]
+  ownership: StartupOwnership
 }) {
+  const projects = startupProjects(options.ownership.owner)
   function verifyImage(arm: StartupArm) {
     if (options.inspectImage(options.pins[arm]) !== options.images[arm]) throw new Error(`Image changed for arm ${arm}`)
   }
 
-  function launch(cell: StartupCell, round: number, interleaved = false) {
+  function launch(cell: StartupCell, round: number, invalidate: (failure: string) => void, interleaved = false) {
     const out = join(options.attemptRoot, `r${round}-${startupCellId(cell)}`)
     mkdirSync(out)
     verifyImage(cell.arm)
     const log = openSync(join(out, 'run.log'), 'wx')
     let child: ChildProcess
     try {
-      child = spawn(process.execPath, [harness], { cwd, stdio: ['ignore', log, log, ...(interleaved ? ['ipc' as const] : [])], env: {
+      child = spawn(process.execPath, [harness], { cwd, stdio: ['ignore', log, log, 'ipc'], env: {
         ...process.env, FIRST_PAINT_EXTERNAL: '0', FIRST_PAINT_DOMAIN: 'localhost',
-        FIRST_PAINT_PROJECT: STARTUP_PROJECTS[cell.arm],
+        FIRST_PAINT_PROJECT: projects[cell.arm],
         FIRST_PAINT_OUT: out, FIRST_PAINT_IMAGE: options.images[cell.arm], FIRST_PAINT_SOURCE_SHA: '',
         FIRST_PAINT_IMAGE_DIGEST: options.images[cell.arm], FIRST_PAINT_STARTUP_WORKER: interleaved ? '1' : '0',
         FIRST_PAINT_RTT_MS: '', FIRST_PAINT_WARMUP: String(STARTUP_WARMUPS), FIRST_PAINT_RUNS: String(SCORED_NAVIGATIONS),
@@ -46,6 +51,9 @@ export function startupCellRunner(options: {
     } finally {
       closeSync(log)
     }
+    child.on('message', (reply: { kind?: string; failure?: string }) => {
+      if (reply?.kind === 'invalid') invalidate(`${startupCellId(cell)}: ${reply.failure ?? 'Chromium guard failed'}`)
+    })
 
     function readReport(requireComplete: boolean) {
       verifyImage(cell.arm)
@@ -59,14 +67,16 @@ export function startupCellRunner(options: {
     return { child, readReport }
   }
 
-  async function monitored<T>(failures: string[], run: () => Promise<T>) {
+  async function monitored<T>(failures: string[], run: (invalidate: (failure: string) => void) => Promise<T>) {
     let inCellLoad1Max = loadavg()[0]
     const poll = setInterval(() => {
       inCellLoad1Max = Math.max(inCellLoad1Max, loadavg()[0])
       for (const failure of options.hostFailures()) if (!failures.includes(failure)) failures.push(failure)
     }, 5_000)
     try {
-      const result = await run()
+      let invalidate: (failure: string) => void = () => {}
+      const invalid = new Promise<never>((_, reject) => { invalidate = failure => reject(new Error(failure)) })
+      const result = await Promise.race([invalid, run(invalidate)])
       return { ...result, inCellLoad1Max }
     } finally {
       clearInterval(poll)
@@ -75,8 +85,8 @@ export function startupCellRunner(options: {
 
   return {
     runCell(cell: StartupCell, round: number, failures: string[]) {
-      return monitored(failures, async () => {
-        const run = launch(cell, round)
+      return monitored(failures, async invalidate => {
+        const run = launch(cell, round, invalidate)
         const code = await new Promise<number | null>((resolve, reject) => {
           run.child.once('error', reject)
           run.child.once('exit', resolve)
@@ -86,13 +96,13 @@ export function startupCellRunner(options: {
       })
     },
     runGroup(cells: StartupCell[], round: number, failures: string[]) {
-      return monitored(failures, async () => {
+      return monitored(failures, async invalidate => {
         const order = cells.map(({ arm }) => arm)
         const workers = new Map<StartupArm, ReturnType<typeof startupWorker> & { readReport: ReturnType<typeof launch>['readReport'] }>()
         let failure: string | undefined
         try {
           for (const cell of cells) {
-            const { child, readReport } = launch(cell, round, true)
+            const { child, readReport } = launch(cell, round, invalidate, true)
             const worker = { ...startupWorker(child), readReport }
             workers.set(cell.arm, worker)
             await worker.ready

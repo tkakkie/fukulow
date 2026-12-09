@@ -92,10 +92,35 @@ prime before each scored attempt. F0 interleaves A/A′/A″. Other matched cell
 interleave A′/A″. Each group completes a replacement before advancing to the
 next arm, and reverses arm order on even rounds.
 
-Each run requires its own maintainer approval. The Mac queue in
-`load/launch.ts` uses `io.fukulow.first-paint-startup=1367` as
-`workloadLabel` for cleanup across the four Compose projects. Use
-`--rehearsal` for the rehearsal and `--formal <rehearsal-dir>` for formal
+Each run requires its own maintainer approval. Use a single-job queue in
+`load/launch.ts` with the matrix command as plain Node argv, for example
+`["node", "web/scripts/first-paint-startup-matrix.ts", "config.json", "--rehearsal"]`.
+On Ubuntu the supervisor creates a run-specific systemd scope in
+`fukulow796.slice` with the #796 client CPUs. The kernel constrains every
+process in the scope, including short-lived helpers. The browser worker
+verifies thread affinity after Chromium launch, at page setup, after each
+capture, and before closing Chromium. During scored windows the five-second
+monitor checks host conditions only. A failed affinity check marks the
+matrix `INVALID`. macOS uses process group teardown.
+
+The launcher supervisor records the process group and the run's exclusive
+Docker label in the job's `*-teardown` directory. It stops the workload on
+SIGINT, SIGTERM, SIGHUP, failure, or loss of the launcher. It removes only
+containers, networks, and volumes with that run's label. It polls for
+resources from in-flight Docker requests for 35 seconds, then makes a final
+removal and verification pass.
+The launcher releases `HOST-BUSY` after confirmed teardown. If the launcher
+dies, its supervisor can release the claim after the same checks.
+
+If the supervisor is also killed or teardown cannot be confirmed, the next
+matrix start refuses the retained `HOST-BUSY` marker. Check the job log and
+`*-teardown/status.json` for the reason and run UUID. Verify the recorded
+process groups (and `fukulow668-fp1367-<run UUID>.scope` on Ubuntu) have
+stopped. Check the same Docker daemon for
+`io.fukulow.first-paint-startup-owner=<run UUID>` on all three resource types
+before manually clearing the marker. Use a new chain directory after recovery.
+
+Use `--rehearsal` for the rehearsal and `--formal <rehearsal-dir>` for formal
 capture with the rehearsal's image IDs and T fault modes. The standalone
 check of saved rehearsal artifacts is
 `node web/scripts/first-paint-startup-gate.ts --reh <rehearsal-dir>`.
