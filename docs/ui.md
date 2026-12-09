@@ -148,8 +148,7 @@ Keyboard first: every action has a keyboard path; frequent ones have shortcuts a
 | `Esc` | close the topmost layer: menu, palette or dialog, then the panel; from a Message row, back to the Composer | not while the IME is composing |
 | `↑` / `↓`, `Home` / `End` | move between Messages (roving `tabindex`) | a focused Message row |
 | `Enter` or `R` | open 返信のつながり of focused Message | a focused Message row |
-| `L` | copy link of focused Message | a focused Message row |
-| `Q` | quote focused Message into Composer | a focused Message row |
+| `L` / `Q` | copy link / quote into Composer, of focused Message | a focused Message row |
 | `↑` | focus the latest Message | an empty Composer, no IME |
 | `Enter` / `Shift+Enter` | send / new line | Composer |
 - Conflicts: browser, OS and screen-reader shortcuts are not overridden (`⌘W/T/N/L/R/F`, `⌘[ ]`, `Alt+←/→`, `Tab`, `F6`). One deliberate exception: `Ctrl+K`/`⌘K`, which Chrome on Windows uses for address-bar search; a chat convention, always paired with the visible 検索 button. Regions are reached by landmarks and the skip link, not by a shortcut.
