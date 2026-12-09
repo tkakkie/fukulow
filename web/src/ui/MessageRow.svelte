@@ -41,6 +41,7 @@
 
   let {
     body,
+    bodyId,
     mentions = [],
     resolveMentionName,
     selfId = '',
@@ -85,6 +86,7 @@
     onrowkeydown,
   }: {
     body: string
+    bodyId: string
     mentions?: Message['mentions']
     resolveMentionName?: MentionName
     selfId?: string
@@ -243,7 +245,7 @@
           oncancel={handleEditCancel}
         />
       {:else}
-        <MessageBody {body} {mentions} {resolveMentionName} pending={Boolean(pendingStatus)} {linkTabindex} />
+        <MessageBody {body} {bodyId} {mentions} {resolveMentionName} pending={Boolean(pendingStatus)} {linkTabindex} />
       {/if}
     </div>
 

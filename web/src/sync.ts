@@ -14,7 +14,7 @@ import type { ListMessagesQuery, Message, MessagePage, ReactionResponse, Result,
 import { connectRealtime, type Connection, type RealtimeHandlers } from './realtime'
 import { createCore, inputMessages } from '#sync-core'
 import { accessOutcome, syncDelay } from './core-wasm'
-import { clearMessageFormatCache } from './message-format'
+import { clearMessageFormatCache, clearMessageFormatCacheForDeletedBodies, discardPendingMessageFormats } from './message-format'
 import { messageBodyError, topicNameError } from './message-rules'
 import { createSendObservers, type SendObserver, type SubmitReceipt } from './send-observers'
 import type { SyncCore } from './protocol-types'
@@ -166,7 +166,12 @@ export function createSync(options: SyncOptions) {
     const previousRequest = input.type === 'history_failed' ? core.request(input.request) : undefined
     const result = core.step(input)
     state = core.get()
-    if (result.learnedDeletion) clearMessageFormatCache()
+    if (state.historyEpoch !== previous.historyEpoch) clearMessageFormatCache()
+    else {
+      if (result.deletedBodies) clearMessageFormatCacheForDeletedBodies(result.deletedBodies, result.learnedDeletion === true)
+      const confirmed = result.sendTransitions?.flatMap(t => t.confirmation === 'confirmed' ? [t.client_message_id] : [])
+      if (confirmed?.length) discardPendingMessageFormats(confirmed)
+    }
     if (input.type === 'session_start' || input.type === 'session_replaced' || input.type === 'stop') {
       for (const channel of Object.keys(previous.channels)) channelAccess.setUnavailable(channel, false)
     }

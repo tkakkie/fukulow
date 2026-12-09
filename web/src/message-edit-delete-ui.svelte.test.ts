@@ -60,6 +60,7 @@ describe('Edit and Delete UI components (#287)', () => {
       const row = mount(MessageRow, {
         target: host as unknown as HTMLElement,
         props: {
+          bodyId: 'test-message',
           senderName: 'Alice',
           createdAt: '2026-01-01T00:00:00Z',
           editedAt: '2026-01-02T00:00:00Z',
@@ -148,6 +149,7 @@ describe('Edit and Delete UI components (#287)', () => {
       const inst = mount(MessageRow, {
         target: host as unknown as HTMLElement,
         props: {
+          bodyId: 'test-message',
           deletedPlaceholder: true,
           senderName: 'Alice',
           createdAt: '2026-01-01T00:00:00Z',
@@ -180,6 +182,7 @@ describe('Edit and Delete UI components (#287)', () => {
       const inst = mount(MessageRow, {
         target: host as unknown as HTMLElement,
         props: {
+          bodyId: 'test-message',
           senderName: 'Alice',
           createdAt: '2026-01-01T00:00:00Z',
           body: 'initial',
@@ -228,6 +231,7 @@ describe('Edit and Delete UI components (#287)', () => {
       const remounted = mount(MessageRow, {
         target: host as unknown as HTMLElement,
         props: {
+          bodyId: 'test-message',
           senderName: 'Alice',
           createdAt: '2026-01-01T00:00:00Z',
           body: 'initial',

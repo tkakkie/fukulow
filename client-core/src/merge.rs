@@ -466,9 +466,84 @@ pub(super) fn coalesce(mut ranges: Vec<Range>) -> Vec<Range> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::message as message_fixture;
 
     fn r(start: i64, end: i64) -> Range {
         Range { start, end }
+    }
+
+    #[test]
+    fn rereading_a_tombstone_reports_its_identity_after_both_maps_evict_it() {
+        let channel = Uuid::nil();
+        let mut core = Core::new(Uuid::from_u128(2));
+        let mut setup = Step::new(&mut core);
+        let view = setup.channel(channel);
+        view.watched = true;
+        view.versions = Rc::new(
+            (3..)
+                .take(TOTAL_MESSAGE_LIMIT)
+                .map(|seq| (Uuid::from_u128(seq as u128), (seq + 1, false, seq)))
+                .collect(),
+        );
+        let mut reactions = (3..)
+            .take(TOTAL_MESSAGE_LIMIT)
+            .map(|seq| {
+                let mut message: Message =
+                    serde_json::from_value(message_fixture(seq, seq)).unwrap();
+                message.reactions_version = Some(seq as i64);
+                message.reactions = Some(Vec::new());
+                message
+            })
+            .collect::<Vec<_>>();
+        setup.finish();
+
+        let mut tombstone: Message = serde_json::from_value(message_fixture(1, 2)).unwrap();
+        tombstone.deleted = true;
+        tombstone.body = None;
+        for _ in 0..2 {
+            let mut step = Step::new(&mut core);
+            step.observe_message_reactions(channel, &mut reactions, None);
+            assert_eq!(step.channel(channel).reactions.len(), TOTAL_MESSAGE_LIMIT);
+            step.merge(channel, vec![tombstone.clone()], Source::Projection(None));
+            assert_eq!(step.finish().deleted_bodies, [tombstone.id]);
+
+            let view = core.channel(channel).unwrap();
+            assert!(view.messages.is_empty());
+            assert!(!view.reactions.contains_key(&tombstone.id));
+            assert_eq!(view.versions.len(), TOTAL_MESSAGE_LIMIT);
+            assert!(!view.versions.contains_key(&tombstone.id));
+        }
+    }
+
+    #[test]
+    fn projection_tombstone_reports_the_body_after_reaction_deletion() {
+        let channel = Uuid::nil();
+        let mut core = Core::new(Uuid::from_u128(2));
+        let mut message: Message = serde_json::from_value(message_fixture(1, 1)).unwrap();
+        let mut step = Step::new(&mut core);
+        step.channel(channel).watched = true;
+        step.merge(channel, vec![message.clone()], Source::Projection(None));
+        assert!(step.finish().deleted_bodies.is_empty());
+        assert!(core.channel(channel).unwrap().messages.is_empty());
+
+        let event = serde_json::from_value(serde_json::json!({
+            "type": "message", "kind": "reaction", "history_generation": Uuid::nil(),
+            "channel_id": channel, "seq": 2, "message_id": message.id,
+            "actor_member_id": Uuid::nil(), "emoji": "👍", "present": true,
+            "operation_id": Uuid::nil(), "reactions_version": 2, "deleted": true,
+        }))
+        .unwrap();
+        let mut step = Step::new(&mut core);
+        step.merge_reaction_position(event, Source::Events);
+        assert_eq!(step.finish().deleted_bodies, [message.id]);
+
+        message.version = 3;
+        message.deleted = true;
+        message.body = None;
+        let mut step = Step::new(&mut core);
+        let id = message.id;
+        step.merge(channel, vec![message], Source::Projection(None));
+        assert_eq!(step.finish().deleted_bodies, [id]);
     }
 
     #[test]

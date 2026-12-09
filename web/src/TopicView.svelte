@@ -683,6 +683,7 @@
             editedAt={m.edited_at}
             searchMatch={searchId === m.id}
             body={m.body ?? ''}
+            bodyId={m.id}
             mentions={m.mentions}
             {resolveMentionName}
             {selfId}
@@ -743,6 +744,7 @@
         {#snippet pendingRow(p)}
           <MessageRow
             body={p.body}
+            bodyId={p.clientMessageId}
             pendingStatus={p.status}
             failureCode={p.failureCode}
             retryable={p.retryable}

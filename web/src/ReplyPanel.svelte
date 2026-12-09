@@ -623,6 +623,7 @@
             createdAt={m.deleted ? undefined : m.created_at}
             editedAt={m.deleted ? null : m.edited_at}
             body={m.deleted ? '' : (m.body ?? '')}
+            bodyId={m.id}
             mentions={m.deleted ? [] : m.mentions}
             {resolveMentionName}
             {selfId}
@@ -683,6 +684,7 @@
         {#snippet pendingRow(p)}
           <MessageRow
             body={p.body}
+            bodyId={p.clientMessageId}
             pendingStatus={p.status}
             retryable={p.retryable}
             failureCode={p.failureCode}
