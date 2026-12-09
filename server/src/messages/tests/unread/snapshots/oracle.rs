@@ -233,9 +233,29 @@ async fn move_to(f: &Shared, message: &Value, dest: &str) {
     );
 }
 
-#[fukulow_test::test]
-async fn snapshot_matches_eager_tuples_counts_pages_and_forward_conversion(pool: PgPool) {
-    let mut f = Shared::private(&pool, 100).await;
+async fn delete(f: &Shared, message: &Value) {
+    let response = request(
+        &f.app,
+        "POST",
+        &format!(
+            "/api/v1/channels/{}/messages/{}/delete",
+            f.channel,
+            message["id"].as_str().unwrap()
+        ),
+        &f.sender,
+        json!({"operation_id":Uuid::new_v4(),"expected_version":message["version"]}),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "{}",
+        body(response).await
+    );
+}
+
+async fn private_with_delete(pool: &PgPool) -> Shared {
+    let mut f = Shared::private(pool, 100).await;
     f.app = crate::app(
         AppState::for_test(pool.clone()).await,
         crate::ServeOptions {
@@ -243,6 +263,87 @@ async fn snapshot_matches_eager_tuples_counts_pages_and_forward_conversion(pool:
             ..Default::default()
         },
     );
+    f
+}
+
+#[fukulow_test::test]
+async fn snapshot_density_counts_live_authors_at_the_cutoff(pool: PgPool) {
+    let f = private_with_delete(&pool).await;
+    roles::grant(&pool, f.org, f.channel, f.viewer).await;
+    let deleted = f.reader_post(Some("Topic")).await;
+    let moving = f.reader_post(None).await;
+    for author in &f.cohort[..5] {
+        historical_post(&pool, f.org, *author, f.channel, Some("Topic")).await;
+    }
+    delete(&f, &deleted).await;
+    roles::revoke(&pool, f.org, f.channel, f.viewer).await;
+    switch(&pool, f.org, true).await;
+
+    let mut at_cap = scoped(&f.runtime, f.org).await;
+    visibility(&mut at_cap, f.org, f.channel, true).await;
+    assert!(physical(&mut *at_cap, f.org).await[2].is_array());
+    at_cap.rollback().await.unwrap();
+
+    move_to(&f, &moving, "Topic").await;
+    f.set_visibility(true).await;
+    assert!(f.pointer(&pool, f.viewer).await.is_none());
+    f.counts_check(&pool).await;
+}
+
+#[fukulow_test::test]
+async fn snapshot_matches_eager_after_pre_admission_deletes_and_moves(pool: PgPool) {
+    let f = private_with_delete(&pool).await;
+    roles::grant(&pool, f.org, f.channel, f.viewer).await;
+    let deleted = f.reader_post(Some("Deleted")).await;
+    let into_topic = f.reader_post(None).await;
+    let out_of_topic = f.reader_post(Some("Source")).await;
+    let between_topics = f.post(Some("Between")).await;
+    f.post(Some("Destination")).await;
+    delete(&f, &deleted).await;
+    move_to(&f, &into_topic, "Destination").await;
+    move_to(&f, &out_of_topic, "New destination").await;
+    move_to(&f, &between_topics, "Destination").await;
+    roles::revoke(&pool, f.org, f.channel, f.viewer).await;
+
+    let tip = f.post(Some("Destination")).await["created_seq"]
+        .as_i64()
+        .unwrap();
+    let floor: i64 = sqlx::query_scalar(
+        "SELECT mutation_seq FROM channel_message_sequences WHERE (organization_id,channel_id)=($1,$2)",
+    )
+    .bind(f.org)
+    .bind(f.channel)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut eager = scoped(&f.runtime, f.org).await;
+    visibility(&mut eager, f.org, f.channel, true).await;
+    let expected_positions = effective(&mut eager, &f).await;
+    let expected_reads = reads(&mut eager, &f, f.channel, tip, floor).await;
+    eager.rollback().await.unwrap();
+
+    switch(&pool, f.org, true).await;
+    f.set_visibility(true).await;
+    assert!(f.pointer(&pool, f.viewer).await.is_some());
+    let mut shared = scoped(&f.runtime, f.org).await;
+    assert_eq!(effective(&mut shared, &f).await, expected_positions);
+    assert_eq!(
+        reads(&mut shared, &f, f.channel, tip, floor).await,
+        expected_reads
+    );
+    shared.rollback().await.unwrap();
+
+    f.post(Some("Deleted")).await;
+    f.post(Some("Source")).await;
+    f.reader_post(Some("Destination")).await;
+    assert_eq!(f.list().await["unread_count"], 2);
+    compare_eager(&pool, &f, f.channel, true).await;
+    assert!(f.pointer(&pool, f.viewer).await.is_none());
+}
+
+#[fukulow_test::test]
+async fn snapshot_matches_eager_tuples_counts_pages_and_forward_conversion(pool: PgPool) {
+    let f = private_with_delete(&pool).await;
     roles::grant(&pool, f.org, f.channel, f.viewer).await;
     let emptied = f.reader_post(Some("Empty then revived")).await;
     f.reader_post(None).await;
@@ -261,19 +362,7 @@ async fn snapshot_matches_eager_tuples_counts_pages_and_forward_conversion(pool:
     post(&f.app, &f.sender, legacy, Some("Eager")).await;
 
     move_to(&f, &moving, "Later Topic by Move").await;
-    let removed = request(
-        &f.app,
-        "POST",
-        &format!(
-            "/api/v1/channels/{}/messages/{}/delete",
-            f.channel,
-            tombstone["id"].as_str().unwrap()
-        ),
-        &f.sender,
-        json!({"operation_id":Uuid::new_v4(),"expected_version":tombstone["version"]}),
-    )
-    .await;
-    assert_eq!(removed.status(), StatusCode::OK, "{}", body(removed).await);
+    delete(&f, &tombstone).await;
     f.post(Some("Empty then revived")).await;
     let mention = sent(
         &f.app,

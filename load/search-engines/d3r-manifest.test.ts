@@ -237,8 +237,30 @@ function pinnedV49(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
+function pinnedV50(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v50.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '1f092a5cf4d09eee2035c9cbd4cc72e8c35ab604fe65467bd024736023152654');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v51 pins the reviewed Unread snapshot migrations with v50 run conditions', () => {
+  const {version, date, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, date: previousDate, sourceHashes: previousSources, ...previousConditions} = pinnedV50();
+  assert.deepEqual([previousVersion, version], [50, 51]);
+  assert.deepEqual([previousDate, date], ['2026-12-08', '2026-12-09']);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path), [
+    'load/search-engines/d3r/manifest.ts', 'server/migrations/202612090001_unread_snapshots.sql',
+    'server/migrations/202612090004_unread_snapshot_gc.sql',
+  ]);
+});
+
 test('v50 pins the Unread snapshot migrations and grants with v49 run conditions', () => {
-  const {version, sourceHashes, migrations, ...conditions} = loadManifest().frozen;
+  const {version, sourceHashes, migrations, ...conditions} = pinnedV50();
   const {version: previousVersion, sourceHashes: previousSources, migrations: previousMigrations, ...previousConditions} = pinnedV49();
   const added = [
     'server/migrations/202612090001_unread_snapshots.sql',

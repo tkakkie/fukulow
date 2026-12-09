@@ -3,6 +3,18 @@ LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     retired timestamptz;
 BEGIN
+    IF TG_OP = 'DELETE' THEN
+        -- The invoker-side Member and grant triggers remove positions on loss.
+        -- Only an owner or a nested trigger may delete a shared position.
+        IF pg_trigger_depth() = 1 AND NOT EXISTS (
+            SELECT FROM pg_class WHERE oid = 'public.channel_read_positions'::regclass
+                AND relowner = (current_user::regrole)::oid
+        ) THEN
+            RAISE EXCEPTION 'Unread snapshot position cannot be deleted directly' USING ERRCODE = 'insufficient_privilege';
+        END IF;
+        RETURN OLD;
+    END IF;
+
     IF TG_OP = 'INSERT' THEN
         IF NOT EXISTS (
             SELECT FROM pg_class WHERE oid = 'public.channel_read_positions'::regclass
@@ -50,6 +62,9 @@ BEGIN
     END IF;
     RETURN NEW;
 END $$;
+
+CREATE TRIGGER channel_read_positions_snapshot_delete BEFORE DELETE ON channel_read_positions
+FOR EACH ROW WHEN (OLD.snapshot_id IS NOT NULL) EXECUTE FUNCTION unread_snapshot_pointer_fixed();
 
 -- Discovery crosses Organizations only to return one id. Seek past the previous
 -- Organization's snapshot headers, including those left after disabling creation.

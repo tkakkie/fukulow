@@ -347,6 +347,7 @@ async fn snapshot_rls_acls_and_foreign_keys_reject_untrusted_references(pool: Pg
         "DELETE FROM unread_snapshots WHERE organization_id=$1 RETURNING organization_id",
         "DELETE FROM unread_snapshot_totals WHERE organization_id=$1 RETURNING organization_id",
         "DELETE FROM unread_snapshot_own WHERE organization_id=$1 RETURNING organization_id",
+        "DELETE FROM channel_read_positions WHERE organization_id=$1 AND snapshot_id IS NOT NULL RETURNING organization_id",
         "UPDATE channel_read_positions SET snapshot_id=NULL WHERE organization_id=$1 RETURNING organization_id",
         "SELECT $1::uuid FROM unread_snapshot_initialize($1,gen_random_uuid(),0)",
         "SELECT $1::uuid FROM unread_snapshot_convert($1,gen_random_uuid(),gen_random_uuid())",
@@ -416,4 +417,60 @@ async fn snapshot_rls_acls_and_foreign_keys_reject_untrusted_references(pool: Pg
             Some("channel_read_positions_snapshot_fk")
         );
     }
+}
+
+#[fukulow_test::test]
+async fn runtime_access_loss_can_remove_shared_positions(pool: PgPool) {
+    let f = Shared::private(&pool, 100).await;
+    let topic = f.post(Some("Topic")).await;
+    switch(&pool, f.org, true).await;
+    f.set_visibility(true).await;
+
+    roles::grant(&pool, f.org, f.channel, f.viewer).await;
+    roles::role(&pool, f.org, f.viewer, "guest").await;
+    f.post(Some("Topic")).await;
+    f.mark(Some(&topic), i64::MAX).await;
+    assert!(f.pointer(&pool, f.viewer).await.is_some());
+    assert!(
+        !roles::topic_positions(&pool, f.org, f.channel, f.viewer)
+            .await
+            .is_empty()
+    );
+    let mut tx = scoped(&f.runtime, f.org).await;
+    sqlx::query(
+        "DELETE FROM channel_members WHERE (organization_id,channel_id,member_id)=($1,$2,$3)",
+    )
+    .bind(f.org)
+    .bind(f.channel)
+    .bind(f.viewer)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert!(
+        roles::position(&pool, f.org, f.channel, f.viewer)
+            .await
+            .is_none()
+    );
+    assert!(
+        roles::topic_positions(&pool, f.org, f.channel, f.viewer)
+            .await
+            .is_empty()
+    );
+
+    let peer = f.cohort[0];
+    assert!(f.pointer(&pool, peer).await.is_some());
+    let mut tx = scoped(&f.runtime, f.org).await;
+    sqlx::query("UPDATE users SET deactivated_at=now() WHERE (organization_id,id)=($1,$2)")
+        .bind(f.org)
+        .bind(peer)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(
+        roles::position(&pool, f.org, f.channel, peer)
+            .await
+            .is_none()
+    );
 }

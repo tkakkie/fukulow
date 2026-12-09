@@ -140,6 +140,7 @@ BEGIN
     IF topic_count = 0 THEN RETURN false; END IF;
     -- Direct SQL can leave the counter behind an append. In that case use the
     -- Eager ordinal trigger, which derives the exact value at the counter.
+    -- With no tail, message_count_ordinals reduces to the append counters.
     IF EXISTS (SELECT FROM public.messages m
         WHERE (m.organization_id, m.channel_id) = (o, c) AND m.seq > frontier) THEN
         RETURN false;
@@ -152,16 +153,35 @@ BEGIN
         WHERE u.organization_id = o AND u.deactivated_at IS NULL AND u.role <> 'guest'
             AND NOT EXISTS (SELECT FROM public.channel_read_positions p
                 WHERE (p.organization_id, p.channel_id, p.member_id) = (o, c, u.id))
-    ), sparse AS MATERIALIZED (
+    ), appended AS NOT MATERIALIZED (
         SELECT k.scope_id AS topic_id, k.member_id, k.appended
         FROM public.message_append_counts k
         JOIN public.topics t ON (t.organization_id, t.channel_id, t.id) = (o, c, k.scope_id)
         JOIN admitted a ON a.id = k.member_id
         WHERE (k.organization_id, k.channel_id) = (o, c) AND k.member_id <> nil AND k.appended > 0
-        LIMIT density_cap + 1
+    ), corrections AS MATERIALIZED (
+        SELECT x.scope_id AS topic_id, x.sender AS member_id, x.delta
+        FROM public.message_count_corrections x
+        JOIN public.topics t ON (t.organization_id, t.channel_id, t.id) = (o, c, x.scope_id)
+        JOIN admitted a ON a.id = x.sender
+        WHERE (x.organization_id, x.channel_id) = (o, c) AND x.seq <= frontier
+    ), density AS (
+        -- Routing counts live authorship. Stored ordinals count creations, so
+        -- reads and forward conversion agree with Eager after further mutations.
+        SELECT CASE WHEN EXISTS (SELECT FROM corrections) THEN (
+            SELECT count(*) FROM (
+                SELECT topic_id, member_id FROM (
+                    SELECT topic_id, member_id, appended AS delta FROM appended
+                    UNION ALL
+                    SELECT topic_id, member_id, delta FROM corrections
+                ) changes
+                GROUP BY topic_id, member_id HAVING sum(delta) > 0
+                LIMIT density_cap + 1
+            ) live_authors
+        ) ELSE (SELECT count(*) FROM (SELECT FROM appended LIMIT density_cap + 1) authors) END AS pairs
     ), header AS (
         INSERT INTO public.unread_snapshots (organization_id, channel_id, frontier, snapshot_id)
-        SELECT o, c, frontier, batch WHERE (SELECT count(*) FROM sparse) <= density_cap
+        SELECT o, c, frontier, batch FROM density WHERE pairs <= density_cap
         RETURNING snapshot_id
     ), totals AS (
         INSERT INTO public.unread_snapshot_totals
@@ -174,7 +194,7 @@ BEGIN
     ), own AS (
         INSERT INTO public.unread_snapshot_own
         SELECT o, c, frontier, t.snapshot_id, t.topic_id, s.member_id, s.appended
-        FROM sparse s JOIN totals t USING (topic_id)
+        FROM appended s JOIN totals t USING (topic_id)
         RETURNING member_id
     )
     INSERT INTO public.channel_read_positions
