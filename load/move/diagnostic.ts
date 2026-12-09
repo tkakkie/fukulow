@@ -13,6 +13,7 @@ import { timestamp } from './diagnostic-stream.ts';
 import { diagnosticLabel } from './diagnostic-mode.ts';
 import { samplerAlias } from './breakdown-sql.ts';
 import type { samplerWindows } from './breakdown-control.ts';
+import { sendTimingRecords } from './breakdown-timing-records.ts';
 
 const exec = promisify(execFile);
 export type SteadyCpu = { window: Window; app: ReturnType<typeof steadyCpuUsage>; postgres: ReturnType<typeof steadyCpuUsage> };
@@ -163,7 +164,8 @@ export function appLogAnchor(stdout: string, stderr: string): { line: string; at
     }).sort((a, b) => b.at - a.at)[0];
 }
 
-export function retainedAppLog(log: string, anchor: ReturnType<typeof appLogAnchor>, window: Window, organizations: Organizations, stock = false) {
+export function retainedAppLog(log: string, anchor: ReturnType<typeof appLogAnchor>, window: Window, organizations: Organizations,
+  stock = false, timed = false) {
   const lines = log.split('\n');
   const anchorRetained = anchor !== undefined && lines.includes(anchor.line);
   const body = lines.flatMap(line => {
@@ -178,7 +180,8 @@ export function retainedAppLog(log: string, anchor: ReturnType<typeof appLogAnch
     return (!prefixed || !message.startsWith('{')) &&
       (appDiagnosticEvents.test(message) || /truncat|error (?:from daemon|while reading)|error grabbing logs|corrupt/i.test(message));
   }).length;
-  return { ...appEvidence(body.join('\n'), organizations, window, stock), anchorRetained, truncationSigns };
+  return { ...appEvidence(body.join('\n'), organizations, window, stock), anchorRetained, truncationSigns,
+    ...(timed && { sendTiming: sendTimingRecords(body) }) };
 }
 
 function collectorFailure(name: string, error: unknown) {
@@ -228,7 +231,7 @@ async function sampleVmClock(app: string, boundary: 'start' | 'end', failures: s
 }
 
 export async function captureDiagnostic(stack: Stack, name: string, metricsFile: string, organizations: Organizations, fusedRank: boolean,
-  schedule?: () => ReturnType<typeof samplerWindows>) {
+  schedule?: () => ReturnType<typeof samplerWindows>, timed = false) {
   stack.sql('CREATE EXTENSION IF NOT EXISTS pg_stat_statements; SELECT pg_stat_statements_reset();');
   let anchor: ReturnType<typeof appLogAnchor>;
   const failures: string[] = [];
@@ -249,7 +252,7 @@ export async function captureDiagnostic(stack: Stack, name: string, metricsFile:
     const since = new Date((anchor?.at ?? window.start) - 1000).toISOString();
     const [app, generator, statements] = await Promise.allSettled([
       exec('docker', ['logs', '--timestamps', '--since', since, stack.app], { timeout: 15000, maxBuffer: 128 * 1024 * 1024 })
-        .then(({ stdout, stderr }) => retainedAppLog(stdout + '\n' + stderr, anchor, window, organizations, Boolean(schedule))),
+        .then(({ stdout, stderr }) => retainedAppLog(stdout + '\n' + stderr, anchor, window, organizations, Boolean(schedule), timed)),
       readK6(metricsFile, fusedRank),
       schedule ? Promise.resolve([]) : exec('docker', ['exec', stack.db, 'psql', '-XAtq', '-v', 'ON_ERROR_STOP=1', '-U', 'fukulow', '-d', 'fukulow',
         '-c', statementsSql], { timeout: 5000 }).then(result => parseStatements(result.stdout.trim())),

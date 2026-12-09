@@ -2,7 +2,7 @@ import { parseArgs } from 'node:util';
 import type { Mode } from '../harness-core/stages.ts';
 import { diagnosticSelection } from './diagnostic-mode.ts';
 import { plan, rehearsalPlan, rehearsalSteps, steps, type Plan } from './plan.ts';
-import { breakdownApp } from './breakdown-plan.ts';
+import { breakdownApp, breakdownPatch } from './breakdown-plan.ts';
 
 export function parseRunArgs(args?: string[]) {
   return parseArgs({ args, tokens: true, options: { commit: { type: 'string' }, image: { type: 'string' },
@@ -20,7 +20,7 @@ function breakdownSelection(values: ReturnType<typeof parseRunArgs>['values']) {
     throw new Error('--breakdown-1321 requires --harness-sha and fixes the app, load and both D-100 round-1 arms');
   const p = plan(false);
   return { breakdown: true as const, commit: breakdownApp, plan: p, readLanes: 'all' as const,
-    readTimingSampleEvery: null, splitPools: true, patch: undefined, sendBreakdown: undefined, armRef: undefined, sendRate: p.sendRate,
+    readTimingSampleEvery: null, splitPools: true, patch: breakdownPatch, sendBreakdown: undefined, armRef: undefined, sendRate: p.sendRate,
     steps: steps(p).filter(step => step.part === 'D' && step.size === 100 && step.round === 1) };
 }
 

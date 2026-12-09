@@ -5,6 +5,7 @@ import { appEvidence } from './diagnostic-evidence.ts';
 import { plan } from './plan.ts';
 import { breakdownArm, channelQueueCriterion } from './breakdown-summary.ts';
 import { renderBreakdown } from './breakdown-report.ts';
+import { timerOverhead } from './breakdown-timer-overhead.ts';
 import type { ClientOutcome } from './diagnostic-requests.ts';
 
 test('stock INFO aggregates preserve only the allowlisted queue count without requiring diagnostic HTTP IDs', () => {
@@ -49,6 +50,20 @@ test('a missing capture yields diagnostic reports with explicit unknowns, never 
   assert.equal(arm.capacity.perAcceptedMs, null);
   assert.equal(arm.criteria.perChannelUtilisationBelow100Percent, 'NOT EVALUATED');
   assert.match(report.markdown, /DIAGNOSTIC \/ NOT EVIDENCE/);
-  assert.match(report.markdown, /admitted_work \| unavailable \| unavailable \| unavailable \| unavailable/);
+  assert.match(report.markdown, /admitted_work \| unavailable \| unavailable \| unavailable \| unavailable \| unavailable/);
   assert.match(report.markdown, /Skipped arms D-100-r1-move/);
+});
+
+test('timer overhead pairs stock and timed rates by workload and leaves an incomplete pair unevaluated', () => {
+  const base = breakdownArm(plan(false), { part: 'D', size: 100, round: 1, arm: 'baseline' });
+  const stock = { ...base, timers: 'stock' as const, captureProblems: [],
+    capacity: { ...base.capacity, perSecond: 80, perAcceptedMs: 12.5 } };
+  const timed = { ...base, timers: 'timed' as const, captureProblems: [],
+    capacity: { ...base.capacity, perSecond: 64, perAcceptedMs: 15.625 } };
+  const [baseline, move] = timerOverhead([stock, timed]);
+  assert.equal(baseline.paired, true);
+  assert.equal(baseline.effectiveMsPerAcceptedDelta, 3.125);
+  assert.ok(Math.abs(baseline.relativeChangePercent! + 20) < 1e-10);
+  assert.equal(move.paired, false);
+  assert.equal(move.relativeChangePercent, null);
 });

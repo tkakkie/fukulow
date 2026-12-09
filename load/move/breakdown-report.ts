@@ -1,7 +1,11 @@
 import type { breakdownArm } from './breakdown-summary.ts';
+import { sqlTimers, sqlTimerNames } from './breakdown-timing-records.ts';
+import { speedUpOptions } from './breakdown-options.ts';
+import { timerOverhead } from './breakdown-timer-overhead.ts';
 
 const label = 'DIAGNOSTIC / NOT EVIDENCE';
 type Arm = ReturnType<typeof breakdownArm>;
+type Distribution = NonNullable<Arm['timing']>['phaseMs']['channel_hold'];
 const show = (value: string | number | null | undefined) => typeof value === 'number' ? Number(value.toFixed(3)).toString() : value ?? 'unavailable';
 const table = (header: string[], rows: (string | number | null | undefined)[][]) => [
   `| ${header.join(' | ')} |`, `| ${header.map(() => '---').join(' | ')} |`,
@@ -9,33 +13,59 @@ const table = (header: string[], rows: (string | number | null | undefined)[][])
 ];
 
 const sources = [
-  ['admitted_work mean, p50, p95 and p99', 'Unavailable. Needs a monotonic timer around persist_admitted on stock main.'],
-  ['Channel permit hold distribution', 'Unavailable. Needs timestamps at Channel permit grant and actual release, including preparation, global admission and interrupted cleanup.'],
-  ['Normalisation', 'Unavailable. Needs a timer in the blocking preparation job.'],
-  ['Search term extraction', 'Unavailable. Needs its own timer in the blocking preparation job.'],
-  ['Mention extraction', 'Unavailable. Needs its own timer in the blocking preparation job.'],
-  ['Writer checkout', 'Production INFO pool_stats v3, send_admitted only. Histogram bucket upper bounds across Send and Move. Exact Send-only times, mean and request joins need application timers.'],
-  ['SQL step time', 'PostgreSQL pg_stat_statements executor/utility times by query ID and SQL shape. Shared statements mix routes. Per-Send SQL round trip distributions and request attribution need application timers.'],
-  ['Lock waits', 'pg_stat_activity active wait samples, plus log_lock_waits for heavyweight waits over deadlock_timeout. Short waits can be missed.'],
-  ['WAL and COMMIT waits', 'pg_stat_wal volume, pg_stat_io per backend type and object, and pg_stat_activity COMMIT wait observations. pg_stat_statements supplies mixed-route COMMIT execution time.'],
-  ['Request-level overlap and unexplained time', 'Unavailable. Needs a common monotonic clock and request/connection correlation for interval unions and exclusive time.'],
-  ['Observer overhead', 'Sampler on/off windows, query counts and SQL elapsed time. The PostgreSQL timing switches and k6 metrics stay enabled across the comparison.'],
+  ['admitted_work and Channel permit hold', 'One interval from the Channel grant to release. It includes preparation, waiting for the global writer permit, writer checkout, persistence through COMMIT, and connection release.'],
+  ['Permit waits and global writer permit hold', 'Channel and global semaphore acquire intervals, plus grant to release for the global permit.'],
+  ['Preparation', 'Full prepare call plus normalisation, Search term extraction and Mention extraction on the blocking worker.'],
+  ['16 SQL steps', 'Monotonic application timings for individual SQL calls from BEGIN through COMMIT. PostgreSQL pg_stat_statements is a separate executor-side view, with shared SQL shapes and nested statements.'],
+  ['Lock waits', 'pg_stat_activity active wait samples and heavyweight lock waits in log_lock_waits over deadlock_timeout.'],
+  ['WAL and COMMIT waits', 'pg_stat_wal volume, pg_stat_io per backend type and object, and pg_stat_activity COMMIT wait observations.'],
+  ['Overlap and unexplained time', 'Monotonic request and phase intervals. The child sum uses leaf timers to exclude double counting the preparation and permit parents.'],
+  ['Timer overhead', 'Stock and timed images of the same product SHA, paired per workload. PostgreSQL sampling follows the same schedule within each pair.'],
 ];
 
-function improvements(a: Arm) {
-  const gap = a.capacity.gapMs;
-  const steps = a.database.exclusiveSql;
-  const find = (step: string) => steps?.find(row => row.step === step)?.msPerAccepted ?? null;
-  const commit = a.database.statements.find(row => row.step === 'COMMIT' && row.topLevel)?.meanMs ?? null;
-  const eight = 8 * a.capacity.targetMs;
+const distributionHeader = ['Time in ms', 'Count', 'Mean', 'p50', 'p95', 'p99'];
+const distribution = (name: string, row?: Distribution) => [name, row?.count, row?.mean, row?.p50, row?.p95, row?.p99];
+
+function renderTimers(a: Arm) {
+  const timing = a.timing;
+  const phase = timing?.phaseMs;
   return [
-    ['Skip empty Mention writes/lookup', `Count-matched Mention insert execution ${show(find('Mention insert'))} ms/Send. The identity lookup is shared. The avoided round-trip cost is unavailable.`],
-    ['Fuse admission checks/transaction setup', 'Use the visibility, context, key and lock statement rows to identify candidates. SQLx round trips, RLS scope and snapshot boundaries still need to be accounted for.'],
-    ['Prepare before taking the Channel permit', 'Normalisation and extraction savings are unquantified. Any design needs to preserve ticket ordering and bound the retained preparation work.'],
-    ['Pipeline transaction setup before the ordering gate', `Shared BEGIN/context and writer checkout are diagnostic context. The required saving is ${show(gap)} ms per accepted Send at the observed rate. The overlap with Channel admission is unknown.`],
-    ['Cheaper synchronous Search writes', `Count-matched Search insert execution ${show(find('Search term insert'))} ms/Send. Use the WAL counters to assess write volume. Keep Search atomic with the Send.`],
-    ['Group COMMIT alone', `Mixed-route COMMIT mean ${show(commit)} ms/call is context for the required ${show(gap)} ms saving. Eight Sends and their durable COMMIT have a ${show(eight)} ms group budget at 250/s.`],
-    ['Group COMMIT with set-based writes', `At 3 ms of per-Send work, eight Sends leave ${show(eight - 24)} ms for shared work. Current timings cannot validate batching savings. Preserve contiguous ticket order, per-Send RLS and authorisation, same-key receipts, durable atomic acknowledgement, and Move boundaries.`],
+    '### Send timers', '',
+    ...table(distributionHeader, [
+      distribution('admitted_work', phase?.channel_hold),
+      distribution('Channel permit hold (all observed holders)', timing?.observedChannelHoldMs),
+      distribution('Channel permit wait', phase?.channel_wait),
+      distribution('Global writer permit hold', phase?.global_hold),
+      distribution('Global writer permit wait', phase?.global_wait),
+      distribution('Preparation', phase?.preparation),
+      distribution('Normalisation', phase?.normalisation),
+      distribution('Search term extraction', phase?.search_extraction),
+      distribution('Mention extraction', phase?.mention_extraction),
+      distribution('Preparation outside worker timers', timing?.preparationOutsideWorkerMs),
+      distribution('Writer checkout', phase?.writer_checkout),
+      distribution('HTTP request span (recorded cohort)', timing?.sampledRequestMs),
+    ]),
+    'Phase distributions use fresh Sends matched to HTTP 201s unless marked otherwise. Records cover every released Channel holder and HTTP 201, plus one in 32 remaining request IDs. HTTP intervals cover server middleware and can end while detached Send work continues.',
+    `Reconciliation: ${show(timing?.ids.accepted)} client 201s, ${show(timing?.ids.matched)} matched 201s, ${show(timing?.ids.complete)} fresh 201s with all phases, ${show(timing?.ids.freshCommits)} app commits, ${show(a.capacity.committed)} DB commits, ${show(timing?.ids.mismatches)} timing ID or phase mismatches, and ${show(timing?.ids.invalid)} invalid records.`,
+    '', '### Send SQL round trips', '',
+    ...table(distributionHeader, sqlTimerNames.map(name => distribution(sqlTimers[name], phase?.[name]))),
+    'Application SQL timers include the driver round trip and task resumption. PostgreSQL timing and waits can already be included in these intervals.',
+    '', '### Interval accounting', '',
+    ...table(distributionHeader, [
+      distribution('Leaf phase sum', timing?.childSumMs),
+      distribution('Overlapping leaf time (sum − union)', timing?.childOverlapMs),
+      distribution('Unexplained (admitted_work − leaf sum)', timing?.unexplainedMs),
+      distribution('Time outside all leaves (admitted_work − leaf union)', timing?.outsideChildrenMs),
+    ]),
+    'The leaf timers cover worker extraction, global wait, writer checkout and SQL. Residual includes preparation scheduling, work between calls and connection release.',
+    ...table(['Offered-window intervals', 'Sum ms', 'Union ms', 'Overlap ms', 'Peak concurrent'], [
+      ['Recorded Send HTTP requests', timing?.requestsInWindow?.sumMs, timing?.requestsInWindow?.unionMs,
+        timing?.requestsInWindow?.overlapMs, timing?.requestsInWindow?.maxConcurrent],
+      ['Send Channel holds', timing?.channelInWindow?.sumMs, timing?.channelInWindow?.unionMs,
+        timing?.channelInWindow?.overlapMs, timing?.channelInWindow?.maxConcurrent],
+    ]),
+    'HTTP overlap reflects the recorded cohort. Channel occupancy covers recorded Send holds and excludes Move time. Offered-window clipping uses the process clock anchor and the arm clock checks.',
+    '',
   ];
 }
 
@@ -47,14 +77,14 @@ function renderArm(a: Arm) {
   const io = db.io ?? [];
   const waitRows = sqlWaits.map(row => [stepForWait(row), row.queryId, row.type, row.event, row.observations, row.estimatedBackendMs]);
   return [
-    `## ${a.step}`, '',
-    `Capture ${a.captureProblems.length ? 'incomplete. ' + a.captureProblems.join('. ') : 'complete for available stock sources'}.`, '',
+    `## ${a.step} · ${a.timers}`, '',
+    `Capture ${a.captureProblems.length ? 'incomplete. ' + a.captureProblems.join('. ') : 'complete'}.`, '',
     ...(a.coverageLimitations.length ? [`Server-side read failure correlation unavailable (${a.coverageLimitations.join(', ')}).`, ''] : []),
     ...table(['Original criterion', 'Status', 'Observation'], [
       ['No Send client timeouts', criteria.noSendClientTimeout, workload?.send?.clientTimeouts],
       ['No channel_queue_full on Sends', criteria.channelQueue.status,
         `${show(criteria.channelQueue.minimumSendQueueFull)} minimum from stock aggregate. ${show(workload?.send?.rejected503)} Send 503 responses.`],
-      ['Per-Channel utilisation below 100%', criteria.perChannelUtilisationBelow100Percent, 'Needs permit hold time'],
+      ['Per-Channel utilisation below 100%', criteria.perChannelUtilisationBelow100Percent, `${show(c.demandPercent)}% at the target rate, using mean Channel hold`],
     ]),
     ...table(['Lane', 'Attempts', 'Accepted', '503', 'Client timeouts', 'Dropped iterations', 'Accepted p50 ms', 'Accepted p95 ms'],
       Object.entries(workload ?? {}).map(([name, lane]) => [name, lane.attempted, lane.accepted, lane.rejected503, lane.clientTimeouts,
@@ -65,14 +95,11 @@ function renderArm(a: Arm) {
     'Accepted/s uses all 201s from the offered cohort including drain completions, divided by the offered seconds. Effective ms/accepted is its reciprocal.',
     'The stock send_channel_queue counter combines Sends and Moves and is emitted every 60 s. Subtracting all Move attempts gives a lower bound when a window sample exists.',
     '',
-    ...table(['Time in ms', 'Mean', 'p50', 'p95', 'p99'], [
-      ['admitted_work', null, null, null, null], ['Channel permit hold', null, null, null, null],
-      ['Normalisation', null, null, null, null], ['Search term extraction', null, null, null, null], ['Mention extraction', null, null, null, null],
-      ['Admitted writer checkout (upper bucket edge)', null, ...([checkout?.p50Us, checkout?.p95Us, checkout?.p99Us]
-        .map(value => typeof value === 'number' ? value / 1000 : value ? '>5000' : null))],
-      ['k6 Send 201 HTTP duration', a.clientHttpMs.mean, a.clientHttpMs.p50, a.clientHttpMs.p95, a.clientHttpMs.p99],
+    ...table(['Accepted Send HTTP duration (ms)', 'Mean', 'p50', 'p95', 'p99'], [
+      ['k6', a.clientHttpMs.mean, a.clientHttpMs.p50, a.clientHttpMs.p95, a.clientHttpMs.p99],
     ]),
-    `Checkout rows cover ${show(checkout?.acquires)} acquires. PostgreSQL counter snapshot times (Unix ms) are ${show(db.window.before)} and ${show(db.window.after)}. Readback settings and query counters are in JSON.`, '',
+    ...(a.timers === 'timed' ? renderTimers(a) : []),
+    `Stock writer checkout histogram edges (p50/p95/p99 in µs) are ${show(checkout?.p50Us)} / ${show(checkout?.p95Us)} / ${show(checkout?.p99Us)} across ${show(checkout?.acquires)} Send and Move acquires. PostgreSQL counter snapshots (Unix ms) are ${show(db.window.before)} and ${show(db.window.after)}.`, '',
     '### PostgreSQL SQL steps', '',
     ...table(['SQL step', 'Query ID', 'Level', 'Calls', 'Total ms', 'Mean ms', 'Min ms', 'Max ms', 'WAL bytes'],
       db.statements.map(row => [row.step, row.queryId, row.topLevel ? 'top' : 'nested', row.calls, row.totalMs,
@@ -91,28 +118,42 @@ function renderArm(a: Arm) {
         .map(row => [row.backend, row.object, row.context, row.delta?.reads, row.delta?.read_time, row.delta?.writes,
           row.delta?.write_time, row.delta?.fsyncs, row.delta?.fsync_time])),
     'Lock-log intervals can overlap across backends. Sampled lock records describe the same class of waits as the lock log. WAL I/O can occur inside COMMIT and other SQL; nested SQL and waits can already be included in top-level statement duration. Keep these clocks and totals separate.',
-    '', '### Unexplained time and throughput', '',
+    '', '### Throughput reconciliation', '',
     ...table(['Count-matched Send SQL step', 'Calls', 'PostgreSQL ms per accepted Send'],
       (db.exclusiveSql ?? []).map(row => [row.step, row.calls, row.msPerAccepted])),
-    `The count-matched subset accounts for ${show(c.knownSqlMs)} ms per accepted Send. Effective interval minus that subset is ${show(c.effectiveIntervalOutsideCountMatchedSqlMs)} ms. This is a throughput proxy covering all remaining work, contention and idle time. The per-request unexplained interval is unavailable.`,
-    '', '### Observer overhead', '',
+    `The count-matched subset accounts for ${show(c.knownSqlMs)} ms per accepted Send. Effective interval minus that subset is ${show(c.effectiveIntervalOutsideCountMatchedSqlMs)} ms. The PostgreSQL subset is counted separately from the application residual.`,
+    ...(a.timers === 'timed' ? [
+      `Mean hold alone implies ${show(c.holdOnlyPerSecond)} Sends/s with a continuously busy permit. Effective ms per accepted Send minus mean hold is ${show(c.effectiveIntervalMinusHoldMs)} ms. Send holds cover ${show(a.timing?.channelBusyPercent)}% of the offered window, and ${show(a.timing?.acceptedInWindow)} HTTP 201s completed inside it. Compare window occupancy and drain completions when interpreting the difference.`,
+    ] : []),
+    '', '### PostgreSQL sampler overhead', '',
     ...table(['Sampler', 'Interior start (Unix ms)', 'Interior end (Unix ms)', 'Seconds', 'Send 201 completions', 'Completions/s'],
       o.windows.map(row => [row.on ? 'on' : 'off', row.interiorStart, row.interiorEnd, row.seconds, row.accepted, row.acceptedPerSecond])),
     `Sampler on/off completion rates ${show(o.comparison.on)} / ${show(o.comparison.off)} per second (${show(o.comparison.relativeChangePercent)}% relative change). Load and queue carryover can affect this comparison. The sampled SQL used ${show(o.sampler?.execMs)} executor-ms in ${show(o.sampler?.calls)} calls. Issued ${show(o.issued)}, skipped ${show(o.skippedTicks)} busy ticks.`,
-    '', '### Speed-up options', '',
-    ...table(['Option', 'Reading at the measured load'], improvements(a)),
+    ...(a.timers === 'timed' ? [
+      '', '### Speed-up options', '',
+      `A sole Channel permit has a ${show(c.targetMs)} ms mean budget at ${show(c.targetPerSecond)} Sends/s. The observed effective interval is ${show(c.gapMs)} ms over budget. Each ceiling below models removing that option's measured time from the matched mean hold. Savings interact and batching remains unmeasured.`, '',
+      ...table(['Option', 'Ceiling ms saved', 'Remaining mean ms', 'Modelled Sends/s', 'Interpretation'],
+        speedUpOptions(a).map(row => [row.option, row.ceilingMs, row.remainingMs, row.modelledPerSecond, row.interpretation])),
+    ] : []),
   ];
 }
 
 export function renderBreakdown(commit: string, arms: Arm[], skipped: string[], complete: boolean, cleanupIssues: string[]) {
+  const overhead = timerOverhead(arms);
   const json = { label, mode: 'DIAGNOSTIC', evidence: false, issue: 1321, commit, complete, cleanupIssues, skipped, sources, arms,
-    speedUpOptions: Object.fromEntries(arms.map(arm => [arm.step, improvements(arm)])) };
+    timerOverhead: overhead,
+    speedUpOptions: Object.fromEntries(arms.filter(arm => arm.timers === 'timed').map(arm => [arm.step, speedUpOptions(arm)])) };
   const markdown = [
     `# #1321 D-100 Send breakdown — ${label}`, '',
-    `Stock app ${commit}. One D-100 round with baseline and Move arms, 250 Sends/s and all read lanes.`,
+    `Product SHA ${commit}. One attempt with four D-100 windows at 250 Sends/s and all read lanes. Each workload runs once per image.`,
     `Capture ${complete ? 'complete' : 'incomplete'}. Skipped arms ${skipped.join(', ') || 'none'}. Cleanup issues ${cleanupIssues.join(', ') || 'none'}.`, '',
     ...table(['Requested measure', 'Source and coverage'], sources),
-    'The older #758 build added INFO move_diag_timing hooks via a diagnostic patch. Stock main has INFO http_completed handler times and aggregate admission counters. Its fixed allowlist excludes SQLx query tracing, and RUST_LOG cannot add phase timers.',
+    'Each timed record is one INFO event containing monotonic timestamps. The paired control uses the stock image and the same fixture, arrival schedule, client diagnostics and PostgreSQL settings.',
+    '', '## Application timer overhead', '',
+    ...table(['Workload', 'Stock accepted/s', 'Timed accepted/s', 'Rate change (%)', 'Δ effective ms/Send', 'Δ HTTP p95 ms', 'Δ app cores', 'Δ PG cores'],
+      overhead.map(row => [row.step, row.stockPerSecond, row.timedPerSecond, row.relativeChangePercent,
+        row.effectiveMsPerAcceptedDelta, row.p95HttpMsDelta, row.appCoresDelta, row.postgresCoresDelta])),
+    'Differences are timed minus stock. One pair per workload estimates overhead including log emission. Order reverses between workloads. Thermal, fixture and load variation can contribute to the difference.',
     'The sampler uses one persistent connection at 100 ms, at most one query in flight, a 500 ms statement timeout and at most 320 queries per arm. Track I/O timing and lock logging apply only to the disposable cluster. The same k6 diagnostics run throughout.',
     'auto_explain and log_nested_statements stay off. Plans would add logging overhead and would leave COMMIT and application timings uncovered. The existing pg_stat_statements.track=all collects nested execution counters.',
     '',

@@ -27,7 +27,7 @@ import { bootSnapshot } from '../slice5/ubuntu-host.ts';
 import { PlacementError, type VerifyPlacement } from '../slice5/ubuntu-placement.ts';
 import { assertDockerHeadroom } from '../harness-core/host.ts';
 import { stages, type RunCheck } from '../harness-core/stages.ts';
-import { breakdownPgImage, verifyBreakdownLaunch } from './breakdown-plan.ts';
+import { breakdownPgImage, breakdownSchedule, verifyBreakdownLaunch, type TimerArm } from './breakdown-plan.ts';
 import { captureBreakdownPg } from './breakdown-pg.ts';
 import { breakdownDbOptions } from './breakdown-sql.ts';
 import { samplerWindows } from './breakdown-control.ts';
@@ -82,7 +82,7 @@ export function k6Started(stdout: string, generatorSamples: number) {
 
 export async function generator(stack: Stack, seeded: Seeded, p: Plan, step: Step, dir: string, labels: Record<string, string>, k6: string, signal: AbortSignal,
   startSampling: () => void, diagnosticRun = false, readLanes: ReadLanes = 'all', fusedRank = false, dbLog?: string, verify?: VerifyPlacement,
-  breakdown = false) {
+  breakdown?: TimerArm) {
   save(join(dir, 'data.json'), seeded.data);
   save(join(dir, 'tokens.json'), seeded.tokens);
   const name = `${stack.env.LOAD_PROJECT}-k6`;
@@ -99,7 +99,7 @@ export async function generator(stack: Stack, seeded: Seeded, p: Plan, step: Ste
   const resources = diagnosticRun ? undefined : sampler(stack, () => name);
   const capture = output ? await captureDiagnostic(stack, name, output.file,
     { partD: seeded.data.organization, reader: seeded.data.otherOrganization }, fusedRank,
-    breakdown ? () => samplerWindows(Date.now(), step.arm === 'move') : undefined) : undefined;
+    breakdown ? () => samplerWindows(Date.now(), step.arm === 'move') : undefined, breakdown === 'timed') : undefined;
   const breakdownPg = breakdown ? await captureBreakdownPg(stack) : undefined;
   const host = capture && dbLog ? captureUbuntuHost(dirname(dbLog)) : undefined;
   let postgres: Awaited<ReturnType<typeof capturePostgresArm>> | undefined;
@@ -220,6 +220,8 @@ function postgresImage() {
 export async function main(args?: string[]) {
   const { values } = parseRunArgs(args);
   const { mode, selection, p, orderedSteps } = selectRun(values);
+  const schedule = selection?.breakdown ? breakdownSchedule(orderedSteps)
+    : orderedSteps.map(step => ({ step, id: stepId(step), timers: undefined }));
   if (!values.out || (!selection && (!values.commit || !values.image))) throw new Error(usage);
   const commit = selection ? selection.commit : values.commit!;
   const attribution = selection && attributionLabel(selection.readLanes, p);
@@ -233,6 +235,7 @@ export async function main(args?: string[]) {
   // status.json: setup-failure before the first measured sample, result-failure after it (#769).
   const run = stages(output, mode, project);
   const tag = `fukulow-move-diagnostic:${project}`;
+  const stockTag = `fukulow-move-diagnostic:${project}-stock`;
   const k6Tag = `fukulow-move-k6:${project}`;
   const scratch = mkdtempSync(join(platform() === 'darwin' ? '/private/tmp' : tmpdir(), 'fukulow-move-'));
   const abort = new AbortController();
@@ -246,6 +249,7 @@ export async function main(args?: string[]) {
   let stoppedEarly: string | undefined;
   const cleanupIssues: string[] = [];
   let image: { id: string; revision: string; patchSha256?: string } | undefined;
+  let stockImage: Awaited<ReturnType<typeof diagnosticImage>> | undefined;
   let armSource: ReturnType<typeof verifyAppSource>;
   let armLabel: string | undefined;
   let diagnosticK6Built = false;
@@ -282,9 +286,15 @@ export async function main(args?: string[]) {
       console.log('DIAGNOSTIC: building k6 with the finite arrival schedule');
       await buildDiagnosticK6(repo, k6Base, k6Tag, abort.signal);
       diagnosticK6Built = true;
-      console.log(selection.breakdown ? 'DIAGNOSTIC / NOT EVIDENCE: building stock main for #1321'
-        : 'DIAGNOSTIC: building the instrumented Part D image' + (attribution ? ` (${attribution})` : ''));
+      if (selection.breakdown) {
+        const stockScratch = join(scratch, 'stock');
+        mkdirSync(stockScratch);
+        console.log('DIAGNOSTIC / NOT EVIDENCE: building the #1321 stock control');
+        stockImage = await diagnosticImage(repo, stockScratch, stockTag, abort.signal, { commit });
+      }
+      console.log('DIAGNOSTIC: building the instrumented Part D image' + (attribution ? ` (${attribution})` : ''));
       image = await diagnosticImage(repo, scratch, tag, abort.signal, selection);
+      if (stockImage?.id === image.id) throw new Error('#1321 timed and stock image IDs must differ');
     }
     const [k6Id, k6Arch] = docker('image', 'inspect', '--format', '{{.Id}} {{.Architecture}}', k6).split(' ');
     if (!image) throw new Error('Missing app image');
@@ -306,21 +316,21 @@ export async function main(args?: string[]) {
         : { ...(p.rehearsal && { mode, evidence: false }), commit, image, k6, k6Id, project, plan: p,
           thresholds: { ...thresholds, moveP95Ms: moveLimits } }),
       orderedSteps,
-      ...(selection?.breakdown && { label: 'DIAGNOSTIC / NOT EVIDENCE', sendTimingSampleEvery: null,
-        postgresImage: breakdownPgImage, breakdownLaunch }),
+      ...(selection?.breakdown && { label: 'DIAGNOSTIC / NOT EVIDENCE', sendTimingSampleEvery: 1, unadmittedSampleEvery: 32,
+        postgresImage: breakdownPgImage, breakdownLaunch, schedule, stockImage }),
       harnessCommit: command('git', ['-C', repo, 'rev-parse', 'HEAD']),
       harnessHashes: Object.fromEntries(tracked.map(file => [file, createHash('sha256').update(readFileSync(join(repo, file))).digest('hex')])),
       machine: { platform: platform(), arch: arch(), os: release(), cpu: cpus().length, memory: totalmem(), load: loadavg(), node: process.version },
       started: new Date().toISOString(),
       ...(headroom && { headroom }),
     });
-    for (const step of orderedSteps) {
+    for (const { step, id: scheduledId, timers } of schedule) {
       abort.signal.throwIfAborted();
       const row: Result = { ...step, attempts: [] };
       results.push(row);
       let placementInvalid = false;
       for (;;) {
-        const id = stepId(step) + (row.attempts.length ? '-rerun' : '');
+        const id = scheduledId + (row.attempts.length ? '-rerun' : '');
         const labels = { [runLabel]: project, [stepLabel]: id };
         const dir = join(scratch, id);
         mkdirSync(dir, { mode: 0o700 });
@@ -335,12 +345,14 @@ export async function main(args?: string[]) {
         run.enter(selection ? `DIAGNOSTIC ${id}` : id);
         try {
           const source = selection?.breakdown ? join(scratch, 'source') : repo;
-          const stack = await startStack({ id, project, source, image: image.id, privateDir: dir,
+          const appImage = timers === 'stock' ? stockImage : image;
+          if (!appImage) throw new Error('Missing scheduled app image');
+          const stack = await startStack({ id, project, source, image: appImage.id, privateDir: dir,
             burst: p.burst, refill: p.refill, labels, port: '0', diagnostic: Boolean(selection && !selection.breakdown),
-            ...(selection?.breakdown && { dbOptions: breakdownDbOptions }),
+            ...(selection?.breakdown && { dbOptions: breakdownDbOptions, largerAppLogs: true }),
             appEnvironment: selection && readSampleEnvironment(selection.readTimingSampleEvery), ...(ubuntu && { ubuntu }) });
           stage = 'app image check';
-          if (docker('inspect', '--format', '{{.Image}}', stack.app) !== image.id) throw new Error('App image changed');
+          if (docker('inspect', '--format', '{{.Image}}', stack.app) !== appImage.id) throw new Error('App image changed');
           stage = 'fixture';
           const seeded = await buildFixture(stack, p, step);
           stage = 'measurement setup';
@@ -348,7 +360,7 @@ export async function main(args?: string[]) {
             : step.part === 'F' ? await storage(stack, seeded, p, step, abort.signal, startSampling)
             : await generator(stack, seeded, p, step, dir, labels, k6, abort.signal, startSampling, Boolean(selection),
               selection?.readLanes, k6Arch === 'arm64', selection && join(output, `DIAGNOSTIC-${id}-postgres.log`), ubuntu?.verify,
-              selection?.breakdown);
+              timers);
           attempt.measurement = measured.measurement;
           if ('problem' in measured) attempt.problem = measured.problem;
           artifacts = measured;
@@ -371,9 +383,9 @@ export async function main(args?: string[]) {
             cleanupIssues.push(`${id}: step cleanup failed`);
             if (selection) attempt.problem ??= 'DIAGNOSTIC arm cleanup failed';
           }
-          if (selection?.breakdown) {
-            const arm = breakdownArm(p, step, captured?.summary, captured?.extra, captured?.breakdownDb, attempt.problem);
-            if (arm.captureProblems.length) attempt.problem ??= 'DIAGNOSTIC stock arm capture incomplete';
+          if (timers) {
+            const arm = breakdownArm(p, step, captured?.summary, captured?.extra, captured?.breakdownDb, attempt.problem, timers);
+            if (arm.captureProblems.length) attempt.problem ??= 'DIAGNOSTIC breakdown arm capture incomplete';
             breakdownArms.push(arm);
             save(join(output, `DIAGNOSTIC-${id}.json`), {
               label: 'DIAGNOSTIC / NOT EVIDENCE', mode: diagnosticMode, evidence: false, arm, capture: captured?.extra,
@@ -429,15 +441,15 @@ export async function main(args?: string[]) {
         abort.signal.throwIfAborted();
         cleanup(project);
       }
-      run.done(stepId(step));
+      run.done(scheduledId);
       if (placementInvalid && !selection) {
         stoppedEarly = `${stepId(step)}: ${row.attempts.at(-1)?.problem}`;
         console.log(`Move harness stopped after ${stoppedEarly}`);
         break;
       }
-      if (remainingArmsSkipped(Boolean(selection), row.attempts[0]?.problem) && results.length < orderedSteps.length) {
-        stoppedEarly = `${stepId(step)}: ${row.attempts[0]?.problem}`;
-        console.log(`DIAGNOSTIC stopped after ${stepId(step)}: ${row.attempts[0]?.problem}. See DIAGNOSTIC-report.md.`);
+      if (remainingArmsSkipped(Boolean(selection), row.attempts[0]?.problem) && results.length < schedule.length) {
+        stoppedEarly = `${scheduledId}: ${row.attempts[0]?.problem}`;
+        console.log(`DIAGNOSTIC stopped after ${scheduledId}: ${row.attempts[0]?.problem}. See DIAGNOSTIC-report.md.`);
         break;
       }
       const invalid = results.length === 1 && results.length < orderedSteps.length ? firstArmInvalid(p, Boolean(selection), row) : [];
@@ -454,6 +466,9 @@ export async function main(args?: string[]) {
     if (selection && image) {
       try { docker('image', 'rm', tag); } catch { cleanupIssues.push('DIAGNOSTIC image tag cleanup failed'); }
     }
+    if (stockImage) {
+      try { docker('image', 'rm', stockTag); } catch { cleanupIssues.push('DIAGNOSTIC stock image tag cleanup failed'); }
+    }
     if (diagnosticK6Built) {
       try { docker('image', 'rm', k6Tag); } catch { cleanupIssues.push('DIAGNOSTIC k6 image tag cleanup failed'); }
     }
@@ -461,9 +476,9 @@ export async function main(args?: string[]) {
     process.removeListener('SIGINT', stop);
     process.removeListener('SIGTERM', stop);
     const finished = complete && cleaned && !abort.signal.aborted;
-    const allArms = finished && cleanupIssues.length === 0 && results.length === orderedSteps.length;
+    const allArms = finished && cleanupIssues.length === 0 && results.length === schedule.length;
     const captured = selection?.breakdown
-      ? allArms && breakdownArms.length === orderedSteps.length && breakdownArms.every(arm => arm.captureProblems.length === 0)
+      ? allArms && breakdownArms.length === schedule.length && breakdownArms.every(arm => arm.captureProblems.length === 0)
       : diagnosticRunComplete(allArms, orderedSteps.length, diagnosticArms);
     const armProblem = results.some(row => row.attempts.at(-1)?.problem !== undefined);
     // Judge before status.json so its flags follow the verdict; a judge() error still reaches run.finish as a summary failure.
@@ -486,7 +501,7 @@ export async function main(args?: string[]) {
     let line = '';
     const status = run.finish(() => {
       if (selection?.breakdown) {
-        const skipped = orderedSteps.slice(breakdownArms.length).map(stepId);
+        const skipped = schedule.slice(breakdownArms.length).map(arm => arm.id);
         const report = renderBreakdown(commit, breakdownArms, skipped, captured, cleanupIssues);
         save(join(output, 'DIAGNOSTIC-results.json'), report.json);
         writeFileSync(join(output, 'DIAGNOSTIC-report.md'), report.markdown, { mode: 0o600 });

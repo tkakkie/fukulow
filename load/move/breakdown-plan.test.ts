@@ -3,17 +3,20 @@ import test from 'node:test';
 import { formatHostBusy } from '../launcher/host-busy.ts';
 import { parseQueue } from '../launcher/queue.ts';
 import { workloadLabelValue } from '../slice5/ubuntu-options.ts';
-import { breakdownApp, breakdownJob, breakdownQueue, verifyBreakdownLaunch } from './breakdown-plan.ts';
+import { breakdownApp, breakdownJob, breakdownPatch, breakdownQueue, breakdownSchedule, verifyBreakdownLaunch } from './breakdown-plan.ts';
 import { plan } from './plan.ts';
 import { parseRunArgs, selectRun } from './run-selection.ts';
 import { workloadOptions } from './workload-options.ts';
 
 const sha = 'a'.repeat(40);
 
-test('the stock breakdown pins the app and preserves both full D-100 workloads and fixtures', () => {
+test('the breakdown pins the app and preserves both full D-100 workloads and fixtures', () => {
   const { selection, p, orderedSteps } = selectRun(parseRunArgs(['--breakdown-1321', '--harness-sha', sha, '--out', '/runs/1321']).values);
   assert.equal(selection?.commit, breakdownApp);
-  assert.equal(selection?.patch, undefined);
+  assert.equal(selection?.patch, breakdownPatch);
+  assert.deepEqual(breakdownSchedule(orderedSteps).map(row => row.id), [
+    'D-100-r1-baseline-stock', 'D-100-r1-baseline-timed', 'D-100-r1-move-timed', 'D-100-r1-move-stock',
+  ]);
   assert.equal(selection?.readLanes, 'all');
   assert.deepEqual(p, plan(false));
   assert.deepEqual(orderedSteps, [
@@ -34,6 +37,7 @@ test('the queue requests one launcher job with disk and cleanup guards', () => {
   assert.equal(queue.jobs.length, 1);
   const [job] = queue.jobs;
   assert.equal(job.issue, 1321);
+  assert.deepEqual(job.command, ['node', 'load/move/run.ts', '--breakdown-1321', '--harness-sha', sha, '--out', '/runs/1321/DIAGNOSTIC-D100']);
   assert.equal(job.commit, sha);
   assert.equal(job.workloadLabel, workloadLabelValue);
   assert.equal(job.thermalSampleSeconds, 5);

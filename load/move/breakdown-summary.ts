@@ -6,6 +6,8 @@ import { controlRates, overheadWindows } from './breakdown-control.ts';
 import { lockIntervals, sampledWaits } from './breakdown-waits.ts';
 import type { ClientOutcome } from './diagnostic-requests.ts';
 import { stepId, type Plan, type Step } from './plan.ts';
+import type { TimerArm } from './breakdown-plan.ts';
+import { summarizeSendTiming } from './breakdown-timings.ts';
 
 type Capture = Awaited<ReturnType<Awaited<ReturnType<typeof captureDiagnostic>>['finish']>>;
 type Postgres = Awaited<ReturnType<Awaited<ReturnType<typeof captureBreakdownPg>>['finish']>>;
@@ -48,7 +50,8 @@ function acceptedLatency(outcomes: ClientOutcome[], capture?: Capture) {
     ...(capture?.k6?.stream.latencies.send ?? { p50: null, p95: null, p99: null }) };
 }
 
-export function breakdownArm(p: Plan, step: Step, summary?: DiagnosticSummary, capture?: Capture, db?: Postgres, problem?: string) {
+export function breakdownArm(p: Plan, step: Step, summary?: DiagnosticSummary, capture?: Capture, db?: Postgres,
+  problem?: string, timers: TimerArm = 'timed') {
   const id = stepId(step);
   const send = summary?.lanes.send;
   const accepted = send?.accepted;
@@ -75,6 +78,10 @@ export function breakdownArm(p: Plan, step: Step, summary?: DiagnosticSummary, c
   const lock = db?.lock && capture ? lockIntervals(db.lock, capture.window) : null;
   const postgresSettingsVerified = !!db?.before && ['track_io_timing', 'track_wal_io_timing', 'log_lock_waits',
     'compute_query_id', 'pg_stat_statements.track_utility'].every(name => db.before?.settings[name] === 'on');
+  const committed = db?.committed?.count ?? null;
+  const logTiming = capture?.app?.sendTiming;
+  const timing = logTiming && summarizeSendTiming(logTiming.records, outcomes, clockGood ? offered : null,
+    committed, logTiming.invalid);
   const captureProblems = [
     ...(problem ? [problem] : []), ...workProblems.filter(item => !coverageLimitations.includes(item)),
     ...(!clockGood ? ['clock coverage failed'] : []),
@@ -86,29 +93,33 @@ export function breakdownArm(p: Plan, step: Step, summary?: DiagnosticSummary, c
     ...(!waits || waits.coveredMs < 15_000 || capture?.postgres.failures ||
       !db?.cost || db.cost.calls !== capture?.postgres.samples.length ? ['insufficient wait sampler coverage or accounting'] : []),
     ...(!useLog ? ['missing or rotated app log'] : []),
+    ...(timers === 'timed' && !timing?.valid ? ['Send timers failed request or committed Message reconciliation'] : []),
     ...(db?.failures ?? []), ...(capture?.failures ?? []),
     ...(db?.committed && accepted !== undefined && send
       && (db.committed.count < accepted || db.committed.count > accepted + send.clientTimeouts + send.transportErrors + send.otherErrors)
       ? ['committed Message count disagrees with client outcomes'] : []),
   ];
-  const committed = db?.committed?.count ?? null;
   const exclusiveSql = db?.statementCountersIntact ? safeExclusiveSql(statements, accepted, committed ?? undefined) : null;
   const perAcceptedMs = accepted ? p.seconds * 1000 / accepted : null;
   const fourMs = 1000 / p.sendRate;
   const knownSqlMs = exclusiveSql?.reduce((sum, row) => sum + row.msPerAccepted, 0) ?? null;
-  return { step: id, offered, captureProblems: [...new Set(captureProblems)], coverageLimitations,
+  const holdMs = timing?.valid && clientGood && useLog ? timing.phaseMs.channel_hold.mean : null;
+  const demandPercent = holdMs === null ? null : 100 * holdMs / fourMs;
+  return { step: id, timers, offered, captureProblems: [...new Set(captureProblems)], coverageLimitations,
     criteria: {
       noSendClientTimeout: send && clientGood ? send.clientTimeouts === 0 ? 'MET' : 'NOT MET' : 'NOT EVALUATED',
       channelQueue: queue,
-      perChannelUtilisationBelow100Percent: 'NOT EVALUATED',
+      perChannelUtilisationBelow100Percent: demandPercent === null ? 'NOT EVALUATED' : demandPercent < 100 ? 'MET' : 'NOT MET',
     },
     capacity: { accepted: accepted ?? null, committed, seconds: p.seconds, targetPerSecond: p.sendRate,
       perSecond: accepted === undefined ? null : accepted / p.seconds,
       perAcceptedMs, targetMs: fourMs, gapMs: perAcceptedMs === null ? null : perAcceptedMs - fourMs,
+      demandPercent, holdOnlyPerSecond: holdMs ? 1000 / holdMs : null,
+      effectiveIntervalMinusHoldMs: perAcceptedMs === null || holdMs === null ? null : perAcceptedMs - holdMs,
       knownSqlMs, effectiveIntervalOutsideCountMatchedSqlMs: perAcceptedMs === null || knownSqlMs === null ? null : perAcceptedMs - knownSqlMs },
     clientHttpMs: acceptedLatency(outcomes, capture), workload: summary?.lanes ?? null, clientLatenciesMs: k6?.stream.latencies ?? {},
     cpu: capture?.containers.steadyCpu ?? null,
-    admittedWorkMs: { mean: null, p50: null, p95: null, p99: null }, permitHoldMs: null, requestResidualMs: null,
+    timing: timing ?? null,
     writerCheckout: offered ? admissionEvidence(true, capture?.app, offered).pools?.send_admitted ?? null : null,
     database: { window: { before: db?.before?.at ?? null, after: db?.after?.at ?? null }, settings: db?.before?.settings ?? null,
       statementCountersIntact: db?.statementCountersIntact ?? false, statements, exclusiveSql,
