@@ -12,7 +12,7 @@ export const readSources = (source?: Parameters<typeof projectionSources>[0]) =>
   [countSource, ...projectionSources(source)].map(file => `server/src/${file}`).concat(visibilityFile);
 export const sha256 = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 
-export function resolveArm(repo: string, revision: string, destination: string) {
+export function resolveArm(repo: string, revision: string, destination: string, extraSources: readonly string[] = []) {
   const git = (...args: string[]) => execFileSync('git', args, { cwd: repo });
   const commit = git('rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`).toString().trim();
   const migrations = git('ls-tree', '-rz', '--name-only', commit, '--', 'server/migrations/')
@@ -20,7 +20,7 @@ export function resolveArm(repo: string, revision: string, destination: string) 
   if (!migrations.length) throw new Error(`${commit} has no migrations`);
   const files: Record<string, string> = {};
   const sources = readSources(file => git('show', `${commit}:server/src/${file}`).toString('utf8'));
-  for (const file of [...migrations, grantsFile, ...sources]) {
+  for (const file of new Set([...migrations, grantsFile, ...sources, ...extraSources])) {
     const bytes = git('show', `${commit}:${file}`);
     const path = join(destination, file);
     mkdirSync(dirname(path), { recursive: true });
