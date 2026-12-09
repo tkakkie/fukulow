@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs'
 import type { ChildProcess } from 'node:child_process'
 import { faultLabel } from './first-paint-startup-plan.ts'
 import { prepareStartupFaultCells, replaceStartupNavigations, type StartupAttempt } from './first-paint-startup-cells.ts'
+import { attachStartupAppTimings } from './first-paint-startup-app-timing.ts'
 
 type Command = { kind: 'navigate'; run: number } | { kind: 'report'; attempts: StartupAttempt[] } | { kind: 'stop' }
 type Reply = { kind: 'ready' | 'saved' } | { kind: 'navigation'; attempt: StartupAttempt }
@@ -87,6 +88,7 @@ export async function runStartupCapture(
   options: Parameters<typeof prepareStartupFaultCells>[0],
   resultsPath: string,
   reportEnvelope: object,
+  readAppLogs?: () => string,
 ) {
   const { config } = options
   if (config.mode) {
@@ -95,6 +97,12 @@ export async function runStartupCapture(
   }
   const { cells, envelope } = await prepareStartupFaultCells(options)
   function save(rawCells: Record<string, StartupAttempt[]>) {
+    if (options.proxy.appLogIds?.size) {
+      attachStartupAppTimings(Object.values(rawCells).flatMap((runs) =>
+        runs.flatMap((run) => 'proxyRequests' in run ? run.proxyRequests : [])),
+      options.proxy.appLogIds, readAppLogs ?? (() => ''))
+      options.proxy.appLogIds.clear()
+    }
     writeFileSync(resultsPath, JSON.stringify({ ...reportEnvelope, ...envelope(rawCells) }, null, 2))
     console.log(`Saved full measurement results to ${resultsPath}`)
   }

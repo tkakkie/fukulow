@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { timelineTag, type TimelineTag } from './first-paint-startup-timeline-evidence.ts'
 import type { components } from '../src/api-schema.d.ts'
 import { fault1487, type Condition1487 } from './first-paint-1487-fault.ts'
+import { startupProxyTiming, type StartupProxyTiming } from './first-paint-startup-proxy-timing.ts'
 
 export type StartupFaultMode = 'first-only' | 'all-matching-T'
 
@@ -48,6 +49,7 @@ export type ProxyTransfer = {
   downstreamBodyBytes: number
 }
 export type ProxyRequest = {
+  timing?: StartupProxyTiming
   timeline?: TimelineTag | null
   transfer?: ProxyTransfer
   path: string
@@ -81,13 +83,14 @@ export type ProxyEvidence = {
 }
 
 export async function startStartupProxy(upstream: URL, fault: StartupFault, faultTarget: StartupFaultTarget = 'startup',
-  diagnostic?: ReturnType<typeof diagnosticProxy>, faultMode: StartupFaultMode = 'first-only') {
+  diagnostic?: ReturnType<typeof diagnosticProxy>, faultMode: StartupFaultMode = 'first-only', requestTracing = false) {
   if (faultMode === 'all-matching-T' && (faultTarget !== 'timeline' || !['delay', 'hang'].includes(fault.kind))) {
     throw new Error('all-matching-T requires a Timeline delay or hang')
   }
   let active: ReturnType<typeof beginNavigation> | undefined
   const { key, cert, spkiHash } = startupProxyTls()
   const upstreamPool = startupUpstream(upstream)
+  const timingCapture = requestTracing ? startupProxyTiming(startupNow, upstream.protocol === 'https:') : undefined
   const sockets = new Set<Socket>()
   const owner = new WeakMap<Socket, NonNullable<typeof active>>()
   const server = createSecureServer({ key, cert, allowHTTP1: true }, (req, res) => {
@@ -120,7 +123,13 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
   server.on('upgrade', (req, socket: Socket, head: Buffer) => {
     const { record, entry, finish } = track(req, true)
     const trace = diagnostic?.track(req, origin)
+    const timing = entry.timing
+    const transfer: ProxyTransfer | undefined = timing ? {
+      upstreamDispatchAt: startupNow(), upstreamCompleteAt: null, upstreamBodyBytes: 0, downstreamBodyBytes: 0,
+    } : undefined
+    if (transfer) entry.transfer = transfer
     const target = trace ? trace.dispatched(upstreamPool) : upstreamPool.request(req)
+    if (timing) timingCapture?.dispatched(timing, target)
     let peer: Socket | undefined
     socket.on('error', (error) => reportTransport(record, error.message))
     function release() {
@@ -139,6 +148,7 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
       socket.destroy()
     })
     target.on('response', (response) => {
+      if (timing) timingCapture?.headers(timing, response)
       if (record?.tearingDown) {
         response.destroy()
         return
@@ -149,6 +159,7 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
       writeUpgradeHead(socket, response, false)
       response.once('end', () => {
         entry.bodyEndAt = startupNow()
+        if (transfer) transfer.upstreamCompleteAt = entry.bodyEndAt
         finish('response')
       })
       response.on('error', (error) => {
@@ -156,9 +167,21 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
         socket.destroy()
       })
       trace?.reply(response)
+      if (timing && transfer) response.on('data', (chunk: Buffer) => {
+        const at = startupNow()
+        timing.upstreamFirstDataAt ??= at
+        timing.upstreamLastDataAt = at
+        transfer.upstreamBodyBytes += chunk.length
+        if (!socket.destroyed) {
+          timing.downstreamFirstDataAt ??= at
+          timing.downstreamLastDataAt = at
+          transfer.downstreamBodyBytes += chunk.length
+        }
+      })
       response.pipe(socket)
     })
     target.on('upgrade', (response, upstreamSocket, upstreamHead) => {
+      if (timing) timingCapture?.headers(timing, response)
       peer = upstreamSocket
       if (record?.tearingDown) {
         peer.destroy()
@@ -212,6 +235,9 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
         }
         const heldRequests = navigation.stops.size
         active = undefined
+        if (timingCapture) {
+          for (const { timing } of navigation.proxyRequests) if (timing) timingCapture.finalize(timing)
+        }
         return {
           proxyRequests: structuredClone(navigation.proxyRequests),
           injections: structuredClone(navigation.injections),
@@ -232,6 +258,8 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
       path, timeline: timelineTag(path, (name) => req.headers[name]), method: req.method ?? 'GET', upgrade, startAt: startupNow(),
       upstreamMs: null, headersAt: null, bodyEndAt: null, endAt: null, proxyMs: null, status: null, outcome: 'pending', error: null,
     }
+    const timing = timingCapture?.incoming(req, !!record)
+    if (timing) entry.timing = timing
     const index = record ? record.proxyRequests.push(entry) - 1 : -1
     function finish(outcome: ProxyRequest['outcome'], error?: unknown, status?: number) {
       if (entry.outcome !== 'pending' || (record?.tearingDown && outcome !== 'released')) return
@@ -257,6 +285,7 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
   async function forward(req: Http2ServerRequest, res: Http2ServerResponse) {
     const trace = diagnostic?.track(req, origin, res)
     const { record, entry, index, finish } = track(req)
+    const timing = entry.timing
     const transfer: ProxyTransfer = { upstreamDispatchAt: null, upstreamCompleteAt: null,
       upstreamBodyBytes: 0, downstreamBodyBytes: 0 }
     entry.transfer = transfer
@@ -328,6 +357,7 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
       writeHeaders(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers })
       const encoded = JSON.stringify(body)
       transfer.downstreamBodyBytes += Buffer.byteLength(encoded)
+      if (timing) timing.downstreamFirstDataAt = timing.downstreamLastDataAt = startupNow()
       res.end(encoded)
     }
     try {
@@ -360,8 +390,12 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
       }
       const requestAt = transfer.upstreamDispatchAt = startupNow()
       target = trace ? trace.dispatched(upstreamPool) : upstreamPool.request(req)
+      if (timing) timingCapture?.dispatched(timing, target)
       const response = new Promise<IncomingMessage>((resolve, reject) => {
-        target!.once('response', resolve)
+        target!.once('response', timing ? (reply) => {
+          if (!signal.aborted && !record?.tearingDown) timingCapture?.headers(timing, reply)
+          resolve(reply)
+        } : resolve)
         target!.on('error', reject)
       })
       if (injection) target.end()
@@ -382,10 +416,21 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
       })
       const writeBody = (chunk: Buffer) => {
         transfer.downstreamBodyBytes += chunk.length
+        if (timing) {
+          const at = startupNow()
+          timing.downstreamFirstDataAt ??= at
+          timing.downstreamLastDataAt = at
+        }
         return res.write(chunk)
       }
       reply.on('data', (chunk: Buffer) => {
-        if (!signal.aborted && !record?.tearingDown) transfer.upstreamBodyBytes += chunk.length
+        if (signal.aborted || record?.tearingDown) return
+        transfer.upstreamBodyBytes += chunk.length
+        if (timing) {
+          const at = startupNow()
+          timing.upstreamFirstDataAt ??= at
+          timing.upstreamLastDataAt = at
+        }
       })
       if (injection && selectedFault.kind === 'delay') {
         const chunks: Buffer[] = []
@@ -414,10 +459,20 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
       } else {
         writeHeaders(reply.statusCode!, responseHeaders(reply))
         trace?.reply(reply)
-        const resume = () => reply.resume()
+        if (timing) timing.downstreamDrainWaitMs = 0
+        const resume = () => {
+          if (timing?.downstreamBlockedAt != null) {
+            timing.downstreamDrainWaitMs = (timing.downstreamDrainWaitMs ?? 0) + (startupNow() - timing.downstreamBlockedAt)
+            timing.downstreamBlockedAt = null
+          }
+          reply.resume()
+        }
         res.on('drain', resume)
         reply.on('data', (chunk: Buffer) => {
-          if (!signal.aborted && !record?.tearingDown && !writeBody(chunk)) reply.pause()
+          if (!signal.aborted && !record?.tearingDown && !writeBody(chunk)) {
+            if (timing) timing.downstreamBlockedAt = startupNow()
+            reply.pause()
+          }
         })
         reply.once('end', () => { if (!signal.aborted && !record?.tearingDown) res.end() })
         try {
@@ -443,6 +498,7 @@ export async function startStartupProxy(upstream: URL, fault: StartupFault, faul
 
   return {
     origin, spkiHash, beginNavigation,
+    appLogIds: timingCapture?.appLogIds,
     ...(diagnostic ? { diagnosticIdleSockets: upstreamPool.idleSockets } : {}),
     async close() {
       for (const socket of sockets) socket.destroy()

@@ -43,7 +43,7 @@ export function parallelInitialReads(observation: StartupObservation) {
       timeline.abortedMs ?? Infinity, list.endMs ?? Infinity, timeline.endMs ?? Infinity)
 }
 
-export function sumStartupUpstreamMs(
+export function selectStartupUpstreamReads(
   proxyRequests: ProxyRequest[], timeOrigin: number, observation: StartupObservation, arm: 'A' | 'A′' | 'A″',
 ) {
   const cutoff = timeOrigin + observation.cutoffMs
@@ -51,18 +51,32 @@ export function sumStartupUpstreamMs(
   const early = proxyRequests.filter(({ startAt }) => startAt <= cutoff)
   const startup = early.find(({ path, method }) =>
     arm === 'A' ? isStartupRequest(path, method) && !isListRequest(path, method) : isListRequest(path, method))
-  if (!startup) return null
+  if (!startup) return arm === 'A' ? [undefined, undefined] : [undefined, undefined, undefined]
   const org = startup.path.split('/')[4]
   const me = early.find(({ path, method, startAt }) =>
     method === 'GET' && path === `/api/v1/orgs/${org}/me` && startAt < beforeReady)
   const reads = [me, startup]
   if (isStagedArm(arm)) reads.push(early.find(({ path, method }) => isInitialTimelineRequest(path, method) &&
     path.split('/')[4] === org && !new URL(path, 'https://localhost').searchParams.has('history_generation')))
+  return reads
+}
+
+export function startupUpstreamDuration(read: ProxyRequest | undefined, cutoff: number) {
+  if (!read || read.endAt === null || read.endAt > cutoff || read.upstreamMs === null ||
+      read.outcome !== 'response' || read.status !== 200 || !Number.isFinite(read.upstreamMs) || read.upstreamMs < 0) return null
+  return read.upstreamMs
+}
+
+export function sumStartupUpstreamMs(
+  proxyRequests: ProxyRequest[], timeOrigin: number, observation: StartupObservation, arm: 'A' | 'A′' | 'A″',
+) {
+  const cutoff = timeOrigin + observation.cutoffMs
+  const reads = selectStartupUpstreamReads(proxyRequests, timeOrigin, observation, arm)
   let sum = 0
   for (const read of reads) {
-    if (!read || read.endAt === null || read.endAt > cutoff || read.upstreamMs === null ||
-        read.outcome !== 'response' || read.status !== 200 || !Number.isFinite(read.upstreamMs) || read.upstreamMs < 0) return null
-    sum += read.upstreamMs
+    const duration = startupUpstreamDuration(read, cutoff)
+    if (duration === null) return null
+    sum += duration
   }
   return sum
 }
