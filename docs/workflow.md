@@ -167,7 +167,7 @@ Only the maintainer pushes, moves or deletes `v*` tags or changes GHCR package s
 
 ## 16. Tests
 - Use the nextest version pinned in `.github/workflows/ci.yml`. Use CI's nextest command for timing probes. Its exclusive slots in `.config/nextest.toml` avoid PostgreSQL test overlap possible with `cargo test`.
-- Extend `web/src/svelte-dom-test-helpers.ts` for Svelte DOM tests. Only tests may import `web/scripts`. Use the shared request deadline helper (target until #834 merges).
+- Extend `web/src/svelte-dom-test-helpers.ts` for Svelte DOM tests. Only tests may import `web/scripts`. Use the shared request deadline helper.
 - Rust (#844) tests await observable barriers (lock waiter, gate `entered()`, counter) with timeouts. Use fixed sleeps only to test duration and say so in a comment.
 - Before the third copy, share domain-free helpers in `crate::test_support` and table-writing helpers in the owning module as `#[cfg(test)] pub(crate)`. No module edge for a test helper.
 - Tests may move (#852 R1), never be renamed. Keep named wrappers for shared bodies and separate denial case names. Use plain `mod x;` without `#[path]` or `include!`. Moving inline `mod tests` to a file preserves runner names. Child modules add a segment. PRs list changed runner names and update invariants rows and `contract/realtime/` citations (CI), plus docs, `--exact` strings and subprocess tests (review).

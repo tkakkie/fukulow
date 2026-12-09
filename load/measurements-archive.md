@@ -2394,3 +2394,17 @@ The stage percentiles cannot be added up. Most of the time was spent waiting for
 Replay SQL (2026-11-22 JST) put A's page statement +0.38–0.53 ms p50 over B. App path (2026-11-23 JST) put A − B HTTP p50 at 0.48–0.58 ms, almost all in the component sum.
 
 INVALID full run, reference only: [record](#channel-log-full-run-reference-160-moved-2026-12-02)
+
+## Search engine and PGroonga M1 pointers (#153, moved 2026-12-10)
+
+Moved verbatim from `docs/measurements.md` (#1550 doc budget). Superseded: Search uses d3r ([#689](../docs/measurements.md#d3r-message-search-689)).
+
+2026-11-18 JST, frozen v2 at `df13a2c` (#510, #518). At 1,000,000 Messages, 5 concurrent searches and 28 classes, P2 PGroonga passed the measured subset (worst p95 309.9 ms). pg_trgm and pg_bigm missed latency (2568.7 / 1154.9 ms). Micro F1 for split-query/kana-query/literal was 0.830 / 0.829 / 0.639.
+
+Run `node load/search-engines/run.ts` and `node load/search-engines/quality/run.ts` at the frozen manifest. The [selection gate](../docs/decisions/process.md#rules-ci-and-ai-process) stays open for P2 security, DMs and deploy/restore. [Full record](../load/measurements-archive.md#search-engine-comparison-p2-definer-at-1m-153-2026-11-18-jst-mac)
+
+2026-11-20 JST at `31118ce`, Mac. **No material impact** on sends at 50–250/s, but at 250/s WAL/send rose 26–29 %, DB growth ~2.5× and peak DB CPU ~1.8×. Search uses d3r instead. [Full record](../load/measurements-archive.md#pgroonga-message-send-write-cost-153-m1-2026-11-20-jst-mac) · [Command and limits](../load/measurements-archive.md#pgroonga-m1-summary-153-moved-2026-12-08)
+
+## Organization switch (#1184, moved 2026-12-10)
+
+#1184 Organization switch **MET**: p50 −181/−707 ms at 80/250 ms RTT. Old path +12–17 ms accepted (#1043).
