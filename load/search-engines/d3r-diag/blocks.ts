@@ -4,6 +4,7 @@ import { boundedCommand } from '../bench.ts';
 import type { CensusQuery } from './census.ts';
 import { planFacts, readExplain, type Explain } from './explain.ts';
 import type { Fixture } from './fixture.ts';
+import { productionPerCycle, samples } from './joint-criteria.ts';
 import type { JointCell } from './joint-plan.ts';
 import { type Cell } from './plan.ts';
 import { transaction, withPsql, type Query, type Timeout } from './psql.ts';
@@ -55,7 +56,7 @@ async function take(query: Query, fixture: Fixture, statement: string, timeout: 
         '-U', fixture.owner, '-d', fixture.database], 10_000, `SELECT pg_cancel_backend(${pid});`);
     }
     catch (error) { cancelError = error; }
-  }, 60_000) : undefined;
+  }, samples.T.guardMs) : undefined;
   let output: string;
   try {
     output = await query(`\\set ON_ERROR_STOP 0
@@ -107,12 +108,15 @@ export async function runBlock<V extends Cell['variant'] | JointCell['variant']>
     const v4 = cell.variant === 'V4';
     const prep = prepare(pages[cell.variant], cell.variant);
     if (block === 'P') {
-      for (let n = 0; n < 4; n++) production.push(await take(query, fixture, exec, timeout, pid, undefined, n === 0 ? prep : '', v4));
+      for (let n = 0; n < productionPerCycle; n++) {
+        production.push(await take(query, fixture, exec, timeout, pid, undefined, n === 0 ? prep : '', v4));
+      }
     } else {
       cold = await take(query, fixture, exec, timeout, pid, {timing: true}, prep, v4, joint);
     }
     if (block === 'T' || block === 'P' && cell.p1394) {
-      for (let n = 0; n < 3; n++) warmOff.push(await take(query, fixture, exec, timeout, pid, {timing: false}, '', v4, joint));
+      const count = block === 'T' ? samples.T.warmOff : samples.P.quartetWarmOff;
+      for (let n = 0; n < count; n++) warmOff.push(await take(query, fixture, exec, timeout, pid, {timing: false}, '', v4, joint));
       if (block === 'T' || !joint) warmOn = await take(query, fixture, exec, timeout, pid, {timing: true}, '', v4, joint);
     }
     const prepared = await preparedFacts(query);

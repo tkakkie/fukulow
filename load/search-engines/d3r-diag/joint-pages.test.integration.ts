@@ -27,6 +27,7 @@ test('joint pages preserve V1 keys under FORCE RLS and use the generic gate and 
   assert.ok(target, 'Set SEARCH_ORACLE_POSTGRES to an isolated PostgreSQL 18 test container');
   const container = target;
   const database = 'd3r_joint_' + randomUUID().replaceAll('-', '');
+  const appRole = database + '_app';
   const psql = (input: string, db = database) => {
     const result = spawnSync('docker', ['exec', '-i', container, 'psql', '-XqAt', '-F', '\t',
       '-U', 'postgres', '-d', db, '-v', 'ON_ERROR_STOP=1'], {input, encoding: 'utf8', timeout: 30_000});
@@ -40,11 +41,9 @@ test('joint pages preserve V1 keys under FORCE RLS and use the generic gate and 
     const schema = readdirSync(migrations).filter(file => file.endsWith('.sql')).sort().map(file =>
       `BEGIN;\n${readFileSync(new URL(file, migrations), 'utf8')}\nCOMMIT;`);
     psql(schema.join('\n'));
-    psql(`DO $$ BEGIN
-      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'fukulow_app') THEN CREATE ROLE fukulow_app; END IF;
-    END $$;
+    psql(`CREATE ROLE ${appRole};
     ALTER TABLE messages FORCE ROW LEVEL SECURITY;
-    GRANT SELECT ON messages, message_search_terms TO fukulow_app;
+    GRANT SELECT ON messages, message_search_terms TO ${appRole};
     INSERT INTO organizations (organization_id, name) VALUES ('${org(1)}', 'One'), ('${org(2)}', 'Two');
     INSERT INTO accounts (id, email, password_hash) VALUES
       ('${uuid(101)}','one@example.test','unused'), ('${uuid(102)}','two@example.test','unused'),
@@ -79,11 +78,11 @@ test('joint pages preserve V1 keys under FORCE RLS and use the generic gate and 
       ANALYZE;
       VACUUM messages;
       VACUUM message_search_terms;`);
-    assert.equal(psql(`SET ROLE fukulow_app;
+    assert.equal(psql(`SET ROLE ${appRole};
       SELECT current_user || ':' || row_security_active('message_search_terms') ||
         ':' || row_security_active('messages') || ':' ||
         (SELECT bool_and(relforcerowsecurity) FROM pg_class WHERE oid IN ('messages'::regclass,'message_search_terms'::regclass));`),
-    'fukulow_app:true:true:true');
+    `${appRole}:true:true:true`);
     const pages = jointPages();
     function run(arm: Arm, terms: string[], channels: string[], cursor: Position = firstPosition,
       explain = false, tenant = org(1), boundTenant = tenant) {
@@ -91,7 +90,7 @@ test('joint pages preserve V1 keys under FORCE RLS and use the generic gate and 
       const ranked = drivingCandidates(terms);
       assert.ok(ranked.length > 0);
       const args = execute(fixture, 'base0', terms, ranked, arm, ranked[0], cursor);
-      return psql(`SET ROLE fukulow_app;
+      return psql(`SET ROLE ${appRole};
       ${transaction({organization: tenant, container, database}, 'none')}
       ${prepare(pages[arm], arm)}
       ${explain ? 'EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) ' : ''}${args};
@@ -141,7 +140,7 @@ test('joint pages preserve V1 keys under FORCE RLS and use the generic gate and 
       const missFacts = jointShape(absent, arm, hasAbsence(arm), 2, 1);
       const eightFacts = jointShape(exactEight, arm, false, 0, 2);
       const hitFacts = jointShape(hit, arm, false, 2, 2);
-      const singleFacts = jointShape(explain(arm, ['api'], [publicA]), arm, false, 0, 1);
+      const singleFacts = jointShape(explain(arm, ['api'], [publicA]), arm, false, 0, 1, candidates.some(candidate => candidate === arm));
       for (const fact of [missFacts, eightFacts, hitFacts, singleFacts]) assert.deepEqual(fact.errors, [], arm);
       if (hasAbsence(arm)) {
         assert.deepEqual(missFacts.counters, {driving: 0, selection: 0, probes: 0, visits: 0, absenceSeeks: 1});
@@ -158,5 +157,6 @@ test('joint pages preserve V1 keys under FORCE RLS and use the generic gate and 
     }
   } finally {
     psql(`DROP DATABASE ${database};`, 'postgres');
+    psql(`DROP ROLE IF EXISTS ${appRole};`, 'postgres');
   }
 });

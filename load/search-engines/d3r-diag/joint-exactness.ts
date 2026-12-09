@@ -6,6 +6,7 @@ import { describe } from './census-rules.ts';
 import { censusSql } from './census-sql.ts';
 import { parseRows, sameRows } from './exactness.ts';
 import type { Fixture, FixtureScope } from './fixture.ts';
+import { criteria } from './joint-criteria.ts';
 import { candidates, type Arm } from './joint-pages.ts';
 import { appQuery, withPsql } from './psql.ts';
 
@@ -30,7 +31,7 @@ export async function jointExactness(fixture: Fixture, pages: Record<Arm, string
       for (const variant of (suite === 'A4' ? ['V1', 'V0', ...candidates] : ['V1', ...candidates]) as Arm[]) {
         const result: JointExactness = {id, scope, suite, variant, ok: true, rows: []};
         let cursor: Position = firstPosition;
-        for (let page = 0; page < 5; page++) {
+        for (let page = 0; page < criteria.a4.pages; page++) {
           const statement = execute(fixture, scope, tokens, ranked, variant, ranked[0], cursor);
           const actual = parseRows(await appQuery(query, fixture,
             `${prepare(pages[variant], variant)}\n${statement};\nDEALLOCATE diag_page;`));

@@ -22,6 +22,9 @@ export const pinned = (path: string, revision = sourcePin) => pinnedBytes(path, 
 const reviewedRevisions = [
   // PR 1459 changes only test-gated Edit term maintenance, leaving the Search read path unchanged.
   '1dc80b73f5cc328c9fbc0b6e5a027f28e6dca264',
+  // The intervening Edit/Delete, hit serialization and API error changes leave the
+  // diagnostic page, Search normalization, ranking and session settings unchanged.
+  '8020c4dfb03d29a5cd1f7644a41c1b38651103d5',
 ];
 
 export function assertSourceDriftFree(readCheckout = (path: string) => readFileSync(new URL(path, root))) {
