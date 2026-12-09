@@ -2,7 +2,7 @@ import { scenarios, settings, type Arm, type Scenario } from './pool-before-afte
 import type { Operation, WholeRequest } from './pool-before-after-whole-request.ts';
 
 export const fixedScope = '#519 fixed limits (Ubuntu A-only)';
-export const fixedVersion = 1;
+export const fixedVersion = 2;
 export const fixedPass = 'PASS (fixed limits); comparison NOT EVALUATED';
 export function fixedSequence() {
   return [1,2,3].flatMap(pair=>scenarios.map(scenario=>({scenario,pair,arm:'A' as const})));

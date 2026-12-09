@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { legacyCondition } from './pool-before-after-analyze.ts';
 import { poolArtifacts } from './pool-before-after-artifacts.ts';
 import { batch, update, write, writeBatch } from './pool-before-after-fixed-fixture.ts';
 import { cellName } from './pool-before-after-fixed-limits.ts';
@@ -43,7 +44,7 @@ for (const mode of modes) test(`${mode} reads back the marked files and reports 
   assert.equal(Object.hasOwn(onDisk,'checks'),mode==='rehearsal');
   assert.equal(Object.hasOwn(onDisk,'forecast'),mode==='rehearsal');
   for (const file of ['metadata.json','summary.json',...spec.cells.flatMap(cell=>
-    ['metadata.json','results.json','fixed-metrics.json'].map(file=>`${cellName(cell)}/${file}`))]) {
+    ['metadata.json','results.json','fixed-metrics.json','seed-counts-before-load.json'].map(file=>`${cellName(cell)}/${file}`))]) {
     const artifact=read(dir,file);
     assert.equal(artifact.rehearsal,true,file);
     assert.equal(artifact.evidence,false,file);
@@ -66,6 +67,13 @@ for (const mode of modes) test(`${mode} reports a valid load-generation shortfal
   assert.equal(report.clean,true);
   assert.deepEqual(report.cells[0].steps[0],{rate:row.rate,problems:[],loadNotGenerated:['send']});
   assert.deepEqual(report.cells[0].steps[1].loadNotGenerated,['reader']);
+});
+
+for (const mode of modes) test(`${mode} refuses a legacy fixture rehearsal`,t=>{
+  const f=fixture(t,mode);
+  f.edit('metadata.json',m=>{m.fixedLimits.version=1;m.harnessCondition=legacyCondition;});
+  assert.equal(f.check().clean,false);
+  assert.match(f.check().problems.join(),/Expected a complete, unpatched/);
 });
 
 test('the rehearsal checks see the written summary after cleanup',t=>{

@@ -6,7 +6,7 @@ import { bCommit } from './pool-before-after-args.ts';
 import { poolArtifacts } from './pool-before-after-artifacts.ts';
 import { generatorConfig, generatorMetadata } from './pool-before-after-config.ts';
 import type { Batch, EvidenceRun } from './pool-before-after-evidence.ts';
-import { cellName, operationRates } from './pool-before-after-fixed-limits.ts';
+import { cellName, fixedVersion, operationRates } from './pool-before-after-fixed-limits.ts';
 import { batchSpecs, type BatchSpec } from './pool-before-after-mode.ts';
 import { plan, settings, type Lane, type Row } from './pool-before-after-summary.ts';
 import type { Operation, OperationMetrics } from './pool-before-after-whole-request.ts';
@@ -23,7 +23,7 @@ export function batch(mode:Mode):Batch {
   const {mark}=poolArtifacts(spec,batchId);
   return {
     aCommit:'a'.repeat(40),harnessCommit:'c'.repeat(40),harnessHashes:{'load/pool-before-after.ts':'d'.repeat(64)},
-    batchId,
+    batchId,version:fixedVersion,
     runs:spec.cells.map(cell=>{
       const steps=plan().map(({rate,seconds})=>{
         const operations=operationRates(cell.scenario,rate);
@@ -94,7 +94,10 @@ export function writeBatch(dir:string,mode:Mode,data:Batch) {
     const cell=cellName(run);
     const cellDir=join(dir,cell);
     mkdirSync(cellDir,{recursive:true});
-    save(join(cellDir,'metadata.json'),{...flags,scenario:run.scenario,pair:run.pair,arm:run.arm,commit:commits[run.arm]});
+    save(join(cellDir,'metadata.json'),{...flags,scenario:run.scenario,pair:run.pair,arm:run.arm,commit:commits[run.arm],harnessCondition:condition});
+    save(join(cellDir,'seed-counts-before-load.json'),{condition,fixedLimits:tag,cell,expected:run.arm==='A',
+      state:{captured_at:'2026-12-09T01:02:03Z',...(run.arm==='A'?{relpages:0,reltuples:-1,row_count:0,
+        last_vacuum:null,last_autovacuum:null,last_analyze:null,last_autoanalyze:null}:{absent:true})}});
     save(join(cellDir,'results.json'),{...run,additionalLegacyDiagnostics:[]});
     saveMetrics(join(cellDir,'fixed-metrics.json'),cell,commits[run.arm],metrics);
     if (placement) {

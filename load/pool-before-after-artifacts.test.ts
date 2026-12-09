@@ -19,7 +19,7 @@ for (const mode of ['formal','fixed-limits'] as const) test(`${mode} writer pres
   const fixed=mode==='fixed-limits';
   const expectedScope=fixed?fixedScope:scope;
   const flags={scope:expectedScope,smoke:false,rehearsal:false};
-  const tag={version:1,mode,batchId:data.batchId};
+  const tag={version:2,mode,batchId:data.batchId};
   const commits={A:data.aCommit,...(fixed?{}:{B:bCommit})};
   const placement=diagnosticPlacement();
   const runs=data.runs.map(row=>row.run);
@@ -36,7 +36,7 @@ for (const mode of ['formal','fixed-limits'] as const) test(`${mode} writer pres
     assert.equal(Object.hasOwn(run,'rehearsal'),false);
     assert.equal(Object.hasOwn(run,'evidence'),false);
     assert.equal(Object.hasOwn(run,'fixedLimits'),false);
-    result(`${cell}/metadata.json`,{...flags,scenario:run.scenario,pair:run.pair,arm:run.arm,commit:commits[run.arm]});
+    result(`${cell}/metadata.json`,{...flags,scenario:run.scenario,pair:run.pair,arm:run.arm,commit:commits[run.arm],harnessCondition:condition});
     result(`${cell}/results.json`,{...run,additionalLegacyDiagnostics:[]});
     result(`${cell}/fixed-metrics.json`,{...tag,cell,commit:commits[run.arm],metrics});
     if (fixed) {

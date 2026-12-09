@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { minimumRows, planQuery, planReasons, statsQuery, statsReasons, tables, type TableStats } from './pool-before-after-analyze.ts';
+import { appendCountsProblem, appendCountsQuery, minimumRows, planQuery, planReasons, seedMaintenance, statsQuery, statsReasons, tables, type TableStats } from './pool-before-after-analyze.ts';
 
 const scan = (type: string, relation?: string, index?: string, plans?: object[], cond?: string) =>
   ({ 'Node Type': type, ...(relation ? { 'Relation Name': relation } : {}), ...(index ? { 'Index Name': index } : {}),
@@ -79,6 +79,52 @@ test('freshness is compared in SQL against a validated timestamptz', () => {
   assert.match(sql, /s\.last_analyze >= '2026-11-22 02:23:55\.343933\+00'::timestamptz/);
   assert.throws(() => statsQuery("now()'; DROP"), /Invalid VACUUM start time/);
   assert.throws(() => statsQuery('not a time'), /Invalid VACUUM start time/);
+});
+
+const pristineCounts = { captured_at:'2026-12-09T01:02:03Z',relpages:0,reltuples:-1,row_count:0,
+  last_vacuum:null,last_autovacuum:null,last_analyze:null,last_autoanalyze:null };
+
+test('seed maintenance vacuums and analyzes qualified relations except the append counter table', () => {
+  assert.match(seedMaintenance, /^SELECT 'VACUUM \(ANALYZE\) ' \|\| string_agg\(format\('%I\.%I', n\.nspname, c\.relname\)/);
+  assert.match(seedMaintenance, /FROM pg_class c JOIN pg_namespace n ON n\.oid = c\.relnamespace/);
+  assert.match(seedMaintenance, /WHERE c\.relkind IN \('r', 'm', 'p'\) AND c\.relpersistence <> 't'/);
+  assert.match(seedMaintenance, /AND \(n\.nspname, c\.relname\) <> \('public', 'message_append_counts'\)\n\\gexec$/);
+});
+
+test('append counter capture only queries the table when it exists', () => {
+  assert.match(appendCountsQuery, /^SELECT to_regclass\('public\.message_append_counts'\) IS NOT NULL AS has_append_counts \\gset\n\\if :has_append_counts\n/);
+  const [present, absent] = appendCountsQuery.split('\n\\else\n');
+  assert.match(present, /'row_count', \(SELECT count\(\*\) FROM public\.message_append_counts\)/);
+  assert.match(present, /FROM pg_class c JOIN pg_stat_user_tables s ON s\.relid = c\.oid\nWHERE c\.oid = 'public\.message_append_counts'::regclass;$/);
+  for (const field of ['relpages', 'reltuples', 'last_vacuum', 'last_autovacuum', 'last_analyze', 'last_autoanalyze']) {
+    assert.match(present, new RegExp(`'${field}', [cs]\\.${field}\\b`));
+  }
+  assert.match(absent, /^SELECT json_build_object\('captured_at', clock_timestamp\(\), 'absent', true\);\n\\endif$/);
+});
+
+test('the pre-load check accepts a pristine counter table or an expected older schema', () => {
+  const {captured_at}=pristineCounts;
+  assert.equal(appendCountsProblem(pristineCounts,true),undefined);
+  assert.equal(appendCountsProblem({captured_at,absent:true},false),undefined);
+  assert.match(appendCountsProblem({captured_at,absent:true},true)!,/Missing .* table/);
+  assert.match(appendCountsProblem(undefined,true)!,/Missing .* statistics/);
+  assert.match(appendCountsProblem({...pristineCounts,last_autoanalyze:undefined},true)!,/Missing or invalid .* statistics/);
+});
+
+test('the pre-load check rejects an empty analyzed or plain-vacuumed table and rejects existing rows', () => {
+  const {captured_at}=pristineCounts;
+  const empty={...pristineCounts,reltuples:0};
+  assert.match(appendCountsProblem({...empty,last_analyze:captured_at},true)!,/reltuples=0/);
+  assert.match(appendCountsProblem({...empty,last_vacuum:captured_at},true)!,/reltuples=0/);
+  assert.match(appendCountsProblem({...empty,reltuples:-1,row_count:1},true)!,/must be empty/);
+  assert.match(appendCountsProblem({...empty,reltuples:1,row_count:1},true)!,/must be empty/);
+});
+
+test('the pre-load check rejects maintenance timestamps even with reltuples=-1', () => {
+  for (const field of ['last_vacuum', 'last_autovacuum', 'last_analyze', 'last_autoanalyze']) {
+    assert.match(appendCountsProblem({...pristineCounts,[field]:pristineCounts.captured_at},true)!,
+      new RegExp(`non-null ${field} timestamp`));
+  }
 });
 
 test('plan check runs both plan modes as a statement-local Organization context', () => {

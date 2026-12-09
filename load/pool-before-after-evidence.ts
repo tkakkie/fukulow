@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { bCommit } from './pool-before-after-args.ts';
-import { condition } from './pool-before-after-analyze.ts';
+import { appendCountsProblem, condition, legacyCondition } from './pool-before-after-analyze.ts';
 import { generatorConfig, generatorMetadata } from './pool-before-after-config.ts';
 import { cellName, fixedVersion, operationRates } from './pool-before-after-fixed-limits.ts';
 import type { BatchSpec } from './pool-before-after-mode.ts';
@@ -10,7 +10,7 @@ import { continuousReaderComplete, plan, settings, type Lane, type Run, type Sce
 import { countNames, type FixedMetrics, type Operation, type OperationMetrics, type WholeRequest } from './pool-before-after-whole-request.ts';
 
 export type EvidenceRun = { run:Run; metrics:FixedMetrics };
-export type Batch = { aCommit:string; harnessCommit:string; harnessHashes:Record<string,unknown>; batchId:string; runs:EvidenceRun[] };
+export type Batch = { aCommit:string; harnessCommit:string; harnessHashes:Record<string,unknown>; batchId:string; version:number; runs:EvidenceRun[] };
 type RecordValue = Record<string,unknown>;
 
 const sha = (v:unknown): v is string => typeof v==='string' && /^[0-9a-f]{40}$/.test(v);
@@ -42,8 +42,9 @@ export function readBatch(dir:string, spec:BatchSpec, onCellProblem?:(id:string,
   const metadata=json(dir,'metadata.json');
   const summary=json(dir,'summary.json');
   const tag=metadata.fixedLimits;
+  // Replay completed v1 runs with their original evidence rules. A rehearsal must exercise the current fixture.
   requireEvidence(eligible(metadata,spec) && eligible(summary,spec) &&
-    record(tag) && tag.version===fixedVersion && tag.mode===mode && uuid(tag.batchId) &&
+    record(tag) && (tag.version===fixedVersion || (!spec.marks && tag.version===1)) && tag.mode===mode && uuid(tag.batchId) &&
     summary.complete===true && equal(summary.cleanupErrors,[]) && summary.mode===(placement?mode:undefined),
   'Expected a complete, unpatched '+mode+' batch');
   const matchingTag=(value:RecordValue)=>!spec.marks && !Object.hasOwn(value,'fixedLimits') ||
@@ -57,13 +58,15 @@ export function readBatch(dir:string, spec:BatchSpec, onCellProblem?:(id:string,
     sha(harnessCommit) && metadata.dirty==='' && record(harnessHashes) && Object.keys(harnessHashes).length>0 &&
     Object.values(harnessHashes).every(hash=>typeof hash==='string' && /^[0-9a-f]{64}$/.test(hash)),
   'Missing or invalid commit provenance');
-  requireEvidence(metadata.harnessCondition===condition && equal(metadata.settings,settings) &&
+  const fixtureCondition=tag.version===1?legacyCondition:condition;
+  requireEvidence(metadata.harnessCondition===fixtureCondition && equal(metadata.settings,settings) &&
     equal(metadata.generator,generatorMetadata(false)), 'Workload or generator plan mismatch');
   const dirs=readdirSync(dir,{withFileTypes:true}).filter(entry=>entry.isDirectory()).map(entry=>entry.name);
   requireEvidence(equal(dirs.sort(),expected.map(cellName).sort()),'Missing or extra run directories');
   const summaryRuns=summary.runs;
   requireEvidence(Array.isArray(summaryRuns) && summaryRuns.length===expected.length,'Missing or extra runs in summary');
   const runIds=new Set<string>();
+  let armAExpectsCounts:boolean|undefined;
   const readCell=(cell:typeof expected[number],i:number):EvidenceRun=>{
     const id=cellName(cell);
     const run=summaryRuns[i];
@@ -75,11 +78,20 @@ export function readBatch(dir:string, spec:BatchSpec, onCellProblem?:(id:string,
     `${id}: missing or conflicting run identity or results`);
     const file=json(dir,`${id}/fixed-metrics.json`);
     const metrics=file.metrics;
-    requireEvidence(marked(file,spec) && file.version===fixedVersion && file.mode===mode && file.cell===id &&
+    requireEvidence(marked(file,spec) && file.version===tag.version && file.mode===mode && file.cell===id &&
       file.batchId===tag.batchId && file.commit===commits[cell.arm] &&
       record(metrics) && uuid(metrics.runId) && !runIds.has(metrics.runId),
     `${id}: missing, mismatched or duplicate metrics identity`);
     runIds.add(metrics.runId);
+    if (tag.version===fixedVersion) {
+      const counts=json(dir,`${id}/seed-counts-before-load.json`);
+      requireEvidence(marked(counts,spec) && equal(counts.fixedLimits,tag) && counts.cell===id && counts.condition===fixtureCondition &&
+        cellMetadata.harnessCondition===fixtureCondition && typeof counts.expected==='boolean' &&
+        (cell.arm==='B' ? counts.expected===false : armAExpectsCounts===undefined || counts.expected===armAExpectsCounts) &&
+        counts.problem===undefined && !appendCountsProblem(counts.state,counts.expected),
+      `${id}: missing or conflicting message_append_counts fixture evidence`);
+      if (cell.arm==='A') armAExpectsCounts=counts.expected;
+    }
     if (placement) {
       const start=json(dir,`${id}/placement-start.json`);
       const end=json(dir,`${id}/placement.json`);
@@ -100,7 +112,7 @@ export function readBatch(dir:string, spec:BatchSpec, onCellProblem?:(id:string,
       onCellProblem(cellName(cell),error);
     }
   }
-  return {aCommit:commits.A,harnessCommit,harnessHashes,batchId:tag.batchId,runs};
+  return {aCommit:commits.A,harnessCommit,harnessHashes,batchId:tag.batchId,version:tag.version,runs};
 }
 
 const integer=(v:unknown):v is number=>typeof v==='number' && Number.isSafeInteger(v) && v>=0;

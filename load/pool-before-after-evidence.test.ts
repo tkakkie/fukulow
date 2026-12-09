@@ -3,8 +3,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { legacyCondition } from './pool-before-after-analyze.ts';
 import { readBatch } from './pool-before-after-evidence.ts';
 import { batch, write, writeBatch } from './pool-before-after-fixed-fixture.ts';
+import { cellName, fixedVersion } from './pool-before-after-fixed-limits.ts';
 import { batchSpecs } from './pool-before-after-mode.ts';
 import { verdictFromDirectories } from './pool-before-after-verdict.ts';
 
@@ -30,6 +32,61 @@ test('reads exactly the registered comparison pairs and three A-only two-scenari
   assert.equal(result.status,'PASS',result.errors.join(', '));
   assert.equal(result.steps.length,8);
 });
+
+function useLegacyFixture(dir:string,mode:'formal'|'fixed-limits') {
+  edit(dir,'metadata.json',m=>{m.fixedLimits.version=1;m.harnessCondition=legacyCondition;});
+  for (const cell of batchSpecs[mode].cells.map(cellName)) {
+    edit(dir,`${cell}/fixed-metrics.json`,m=>{m.version=1;});
+    edit(dir,`${cell}/metadata.json`,m=>{m.harnessCondition=legacyCondition;});
+    rmSync(join(dir,cell,'seed-counts-before-load.json'));
+  }
+}
+
+test('preserves the verdict for two legacy batches and rejects mixing fixture versions',t=>{
+  const d=directories(t);
+  const expected=d.judge();
+  useLegacyFixture(d.mac,'formal');
+  assert.deepEqual(d.judge().errors,['Fixture version mismatch']);
+  useLegacyFixture(d.ubuntu,'fixed-limits');
+  assert.deepEqual(d.judge(),expected);
+});
+
+test('current batches require the pre-load capture for the same cell batch',t=>{
+  const d=directories(t);
+  const file='send-1-A/seed-counts-before-load.json';
+  edit(d.mac,file,m=>{m.state.reltuples=0;});
+  assert.match(d.judge().errors.join(),/conflicting message_append_counts fixture evidence/);
+  writeBatch(d.mac,'formal',d.part1);
+  edit(d.mac,file,m=>{m.fixedLimits.batchId=d.part2.batchId;});
+  assert.match(d.judge().errors.join(),/conflicting message_append_counts fixture evidence/);
+  writeBatch(d.mac,'formal',d.part1);
+  edit(d.mac,file,m=>{m.cell='mixed-1-A';});
+  assert.match(d.judge().errors.join(),/conflicting message_append_counts fixture evidence/);
+  rmSync(join(d.mac,file));
+  assert.match(d.judge().errors.join(),/Missing or unreadable .*seed-counts-before-load.json/);
+});
+
+test('current formal batches require a false append counter expectation for arm B',t=>{
+  const {mac}=directories(t);
+  const state=JSON.parse(readFileSync(join(mac,'send-1-A/seed-counts-before-load.json'),'utf8')).state;
+  edit(mac,'send-1-B/seed-counts-before-load.json',m=>{m.expected=true;m.state=state;});
+  assert.throws(()=>readBatch(mac,batchSpecs.formal),/send-1-B: .*conflicting message_append_counts fixture evidence/);
+});
+
+for (const [mode,position] of [['formal','mac'],['fixed-limits','ubuntu']] as const) {
+  test(`current ${mode} batches require a consistent arm A append counter expectation`,t=>{
+    const dir=directories(t)[position];
+    const spec=batchSpecs[mode];
+    const markAbsent=(cell:string)=>edit(dir,`${cell}/seed-counts-before-load.json`,m=>{
+      m.expected=false;
+      m.state={captured_at:m.state.captured_at,absent:true};
+    });
+    markAbsent('mixed-1-A');
+    assert.throws(()=>readBatch(dir,spec),/mixed-1-A: .*conflicting message_append_counts fixture evidence/);
+    for (const cell of spec.cells.filter(cell=>cell.arm==='A')) markAbsent(cellName(cell));
+    assert.equal(readBatch(dir,spec).runs.length,spec.cells.length);
+  });
+}
 
 for (const mode of ['diagnostic','rehearsal','smoke'] as const) test(`rejects ${mode} provenance even with a full set of results`,t=>{
   const d=directories(t);
@@ -154,9 +211,13 @@ for (const [position,mode,rehearsal] of [
     ] as const) {
       writeBatch(d[position],mode,data);
       edit(d[position],file,m=>{
-        if (marker==='tag') m.fixedLimits={version:1,mode:rehearsal,batchId:data.batchId};
+        if (marker==='tag') m.fixedLimits={version:fixedVersion,mode:rehearsal,batchId:data.batchId};
         else m[marker]=marker==='rehearsal';
       });
+      if (marker==='tag') {
+        const reason=file==='metadata.json' ? /Expected a complete, unpatched/ : /Missing or conflicting summary tag/;
+        assert.throws(()=>readBatch(d[position],batchSpecs[mode]),reason);
+      }
       assert.equal(d.judge().status,'NOT EVALUATED',`${file} ${marker}`);
     }
   });
@@ -167,7 +228,8 @@ for (const [position,mode,rehearsal] of [
     const dir=join(d.mac,'..',rehearsal);
     writeBatch(dir,rehearsal,batch(rehearsal));
     const cell='send-1-A';
-    for (const file of ['metadata.json','results.json','fixed-metrics.json',...(position==='ubuntu'?['placement-start.json','placement.json']:[])]) {
+    for (const file of ['metadata.json','results.json','fixed-metrics.json','seed-counts-before-load.json',
+      ...(position==='ubuntu'?['placement-start.json','placement.json']:[])]) {
       const path=`${cell}/${file}`;
       const rehearsalCell=JSON.parse(readFileSync(join(dir,path),'utf8'));
       const markers=['rehearsal','evidence','tag'];
@@ -179,6 +241,8 @@ for (const [position,mode,rehearsal] of [
         if (file==='fixed-metrics.json') {
           mixed.batchId=data.batchId;
           if (!keep.includes('tag')) mixed.mode=mode;
+        } else if (file==='seed-counts-before-load.json') {
+          mixed.fixedLimits={...mixed.fixedLimits,batchId:data.batchId,mode:keep.includes('tag')?rehearsal:mode};
         } else if (keep.includes('tag')) mixed.fixedLimits={...mixed.fixedLimits,batchId:data.batchId};
         else delete mixed.fixedLimits;
         write(d[position],path,mixed);
