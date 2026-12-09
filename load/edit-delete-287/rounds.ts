@@ -1,5 +1,5 @@
 import { snapshot } from '../slice5/stack.ts';
-import { verifyWrites } from './correctness.ts';
+import { verifyWrites, writeCheck } from './correctness.ts';
 import { databaseWindow, exactFullPageImages, elapsedWall, logs, transactionTimes, watchedRelations } from './diagnostics.ts';
 import { databaseQuery, searchOutcome, searchVerification } from './database-io.ts';
 import type { Fixture } from './fixture.ts';
@@ -11,7 +11,7 @@ import { replayArm } from './replay-arm.ts';
 import type { Restore, RunStack } from './stack.ts';
 import { blockSlots, type Scale } from './workload.ts';
 import { fixed, sender, type Context } from './write-load.ts';
-import { invalidEditedAt, type Accepted, type RequestSample } from './traffic.ts';
+import type { Accepted, RequestSample } from './traffic.ts';
 
 type Block = keyof NonNullable<Round['checks']>;
 type Options = {
@@ -48,8 +48,7 @@ export async function runRounds(options: Options) {
       responses: readonly Pick<RequestSample, 'error'>[], editedAtMismatch = false) => {
       signal.throwIfAborted();
       const started = performance.now();
-      const result = await correctness(context, accepted, record);
-      result.stateMatches = result.stateMatches && !editedAtMismatch && !responses.some(row => row.error === invalidEditedAt);
+      const result = writeCheck(await correctness(context, accepted, record), responses, editedAtMismatch);
       row.checks![block] = result;
       record({round: row.round, block, accepted: accepted.length, correctness: result, correctnessMs: performance.now() - started});
     };

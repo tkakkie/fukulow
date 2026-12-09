@@ -41,8 +41,8 @@ export async function replayArm(context: Context, profile: Scale, mixed: boolean
     try {
       const client = await watchChannel(stack.base, fixture.organization, channel, generation, head, token, signal);
       try {
-        if (client.acknowledged !== head + positions) throw new Error('Incomplete reconnect');
         checkReplay({events: client.frames.map(row => row.event), history_generation: generation, has_more: false}, head, accepted);
+        if (client.acknowledged !== head + positions) throw new Error('Incomplete reconnect');
         raw.latencyMs.push(client.replayMs);
       } finally { client.close(); }
     } catch (error) {

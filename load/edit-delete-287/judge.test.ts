@@ -191,13 +191,14 @@ test('G6 requires exact counts and judges the replay ratio', () => {
 
 test('G7 requires a passing check after every arm', () => {
   assert.equal(judgeCorrectness(undefined), 'NOT EVALUATED');
-  const passed = {loggedOnce: true, stateMatches: true, searchConsistent: true};
+  const passed = {loggedOnce: true, stateMatches: true, searchConsistent: true, dbStateMatches: true,
+    responseEditedAtMismatch: false, editedAtMismatch: false};
   const checks = Object.fromEntries(correctnessBlocks.map(block => [block, passed]));
   assert.equal(judgeCorrectness(checks), 'PASS');
   for (const block of correctnessBlocks) {
     assert.equal(judgeCorrectness({...checks, [block]: undefined}), 'NOT EVALUATED');
-    for (const key of ['loggedOnce', 'stateMatches', 'searchConsistent'] as const) {
-      assert.equal(judgeCorrectness({...checks, [block]: {...passed, [key]: false}}), 'FAIL');
+    for (const key of Object.keys(passed) as (keyof typeof passed)[]) {
+      assert.equal(judgeCorrectness({...checks, [block]: {...passed, [key]: !passed[key]}}), 'FAIL');
     }
   }
 });

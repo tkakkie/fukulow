@@ -1,22 +1,33 @@
 import assert from 'node:assert/strict';
 import type { ChannelEventPage } from '../../web/src/api-schema.d.ts';
-import { invalidEditedAt, type Accepted } from './traffic.ts';
+import { hasInvalidEditedAt, invalidEditedAt, type Accepted, type RequestSample } from './traffic.ts';
 
 export function checkReplay(page: ChannelEventPage, after: number, accepted: readonly Accepted[]) {
+  const byVersion = new Map(accepted.map(entry => [entry.message.version, entry]));
+  for (const event of page.events) {
+    if (event.type !== 'message' || !('message' in event) || !event.message) continue;
+    const entry = byVersion.get(event.seq);
+    if (entry && event.message.edited_at !== entry.message.edited_at) throw new Error(invalidEditedAt);
+  }
   assert.equal(page.has_more, false);
   assert.equal(page.events.length, accepted.length);
-  const byVersion = new Map(accepted.map(entry => [entry.message.version, entry]));
   for (const [i, event] of page.events.entries()) {
     assert.ok(event.type === 'message' && event.kind !== 'move' && event.kind !== 'reaction');
     assert.equal(event.seq, after + i + 1);
     const entry = byVersion.get(event.seq);
     assert.ok(entry);
     assert.equal(event.kind, entry.operation === 'send' ? 'create' : entry.operation);
-    if (event.message.edited_at !== entry.message.edited_at) throw new Error(invalidEditedAt);
     for (const field of ['id', 'history_generation', 'version', 'created_seq', 'body', 'deleted', 'sender'] as const) {
       assert.equal(event.message[field], entry.message[field]);
     }
   }
+}
+
+export function writeCheck(database: {loggedOnce: boolean; stateMatches: boolean; searchConsistent?: boolean},
+  responses: readonly Pick<RequestSample, 'error'>[], editedAtMismatch: boolean) {
+  const responseEditedAtMismatch = hasInvalidEditedAt(responses);
+  return {...database, dbStateMatches: database.stateMatches, responseEditedAtMismatch, editedAtMismatch,
+    stateMatches: database.stateMatches && !responseEditedAtMismatch && !editedAtMismatch};
 }
 
 export async function verifyWrites(sql: (query: string) => Promise<string>, org: string, channels: readonly string[],

@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { sha256 } from '../harness-core/sealed-jsonl.ts';
-import { rehearsalLabel, requireFormalApproval } from './gate.ts';
+import { readEvidence, rehearsalLabel, requireFormalApproval } from './gate.ts';
+import { correctnessBlocks, judge, type Round } from './judge.ts';
 import { checkPatch } from './pins.ts';
+import { invalidEditedAt } from './traffic.ts';
 
 const pins = {harness: 'a'.repeat(40), app: 'sha256:' + 'b'.repeat(64), db: 'sha256:' + 'c'.repeat(64)};
 const provenance = JSON.stringify({mode: 'rehearsal', label: rehearsalLabel, pins}) + '\n';
@@ -39,4 +41,36 @@ test('formal rejects smoke, incomplete rehearsal, image or SHA drift, and tamper
   assert.throws(() => requireFormalApproval(pins, approval(seal), {raw: raw + '\n', seal, provenance}), /tampered/);
   assert.throws(() => requireFormalApproval(pins, approval(seal), {raw, seal, provenance: '{}'}), /tampered/);
   assert.throws(() => requireFormalApproval(pins, approval(seal), {raw, seal, provenance}), /every rehearsal gate to pass/);
+});
+
+test('G7 fails on InvalidEditedAt in sealed response samples even when the saved checks pass', () => {
+  const passed = {loggedOnce: true, stateMatches: true, searchConsistent: true, dbStateMatches: true,
+    responseEditedAtMismatch: false, editedAtMismatch: false};
+  const checks = Object.fromEntries(correctnessBlocks.map(block => [block, passed]));
+  const g7 = (change: Partial<Round>) => {
+    const raw = JSON.stringify({round: 1, checks, ...change}) + '\n';
+    const seal = {mode: 'rehearsal', label: rehearsalLabel, pins, rawSha256: sha256(raw), provenanceSha256: sha256(provenance)};
+    return judge('rehearsal', readEvidence(seal, raw, provenance)).rounds[0].gates.G7;
+  };
+  assert.equal(g7({}), 'PASS');
+  const response = {status: 200, error: invalidEditedAt};
+  const requests = [{...response, operation: 'edit' as const, scheduledMs: 0, startedMs: 0, completedMs: 1}];
+  const outcomes = [{...response, index: 0, elapsedMs: 1}];
+  const replay = {counts: {send: 0, edit: 0, delete: 0}, latencyMs: [], errors: 1, positioned: 0,
+    preparation: [{...response, operation: 'edit' as const}]};
+  const changes: Record<string, Partial<Round>> = {
+    typical: {typical: {edit: {requests}}},
+    maximum: {maximum: {edit: {requests}}},
+    baseline: {impact: {baseline: {requests}}},
+    mixed: {impact: {mixed: {requests}}},
+    peakMaximum: {peak: {maximum: {edit: {outcomes}}}},
+    peakExpansion: {peak: {expansion: {edit: {outcomes}}}},
+    steady: {steady: {requests}},
+    replaySendOnly: {replay: {'send-only': replay}},
+    replayMixed: {replay: {mixed: replay}},
+  };
+  for (const [arm, change] of Object.entries(changes)) assert.equal(g7(change), 'FAIL', arm);
+  for (const key of ['dbStateMatches', 'responseEditedAtMismatch', 'editedAtMismatch'] as const) {
+    assert.equal(g7({checks: {...checks, 'G6-mixed': {...passed, [key]: undefined}}}), 'NOT EVALUATED', key);
+  }
 });

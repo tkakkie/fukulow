@@ -18,6 +18,10 @@ export const expectedStatus = (operation: Operation) => operation === 'send' ? 2
 export const channelPath = (organization: string, channel: string) => `/api/v1/orgs/${organization}/channels/${channel}`;
 export const invalidEditedAt = 'InvalidEditedAt';
 
+export function hasInvalidEditedAt(samples: readonly Pick<RequestSample, 'error'>[] | undefined) {
+  return Array.isArray(samples) && samples.some(sample => sample?.error === invalidEditedAt);
+}
+
 function validEditedAt(operation: Operation, value: unknown) {
   if (operation !== 'edit') return value === undefined;
   if (typeof value !== 'string' || value.length !== 27 ||

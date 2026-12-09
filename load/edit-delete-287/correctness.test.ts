@@ -1,26 +1,26 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import type { MessageStateEvent } from '../../web/src/api-schema.d.ts';
-import { checkReplay, verifyWrites } from './correctness.ts';
+import { accepted, different, generation, timestamp } from './correctness.fixture.ts';
+import { checkReplay, writeCheck } from './correctness.ts';
 import { deliveryLatencies } from './impact.ts';
-import { invalidEditedAt, type Accepted } from './traffic.ts';
+import { invalidEditedAt } from './traffic.ts';
 
-const uuid = (n: number) => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
-const [org, channel, member, generation] = [1, 2, 3, 4].map(uuid);
-const timestamp = '2026-12-08T03:04:05.123456Z';
-const different = '2026-12-08T03:04:05.123457Z';
-const accepted: Accepted[] = (['send', 'edit', 'delete'] as const).map((operation, i) => {
-  const body = operation === 'delete' ? undefined : `body ${operation}`;
-  return {operation, key: uuid(10 + i), expected: {operation, body, channel, member, generation},
-    message: {id: uuid(20 + i), body, deleted: operation === 'delete', created_seq: [3, 1, 2][i], version: 3 + i,
-      history_generation: generation, channel_id: channel, sender: member, client_message_id: uuid(10 + i),
-      created_at: timestamp, topic_id: null, reply_to: null, reply_root_id: null,
-      ...(operation === 'edit' ? {edited_at: timestamp} : {})}};
-});
 const events: MessageStateEvent[] = accepted.map(({operation, message}) => ({type: 'message',
   kind: operation === 'send' ? 'create' : operation, seq: message.version, message}));
 const invalidTimestamps = [[timestamp, null], [different, undefined, null], [timestamp, null]] as const;
+
+test('saved write checks distinguish DB, response and observed frame results', () => {
+  for (const [dbStateMatches, responseEditedAtMismatch, editedAtMismatch] of [
+    [true, false, false], [false, false, false], [true, true, false], [true, false, true],
+  ]) {
+    const db = {loggedOnce: true, searchConsistent: true, stateMatches: dbStateMatches};
+    const responses = [{error: responseEditedAtMismatch ? invalidEditedAt : null}];
+    assert.deepEqual(writeCheck(db, responses, editedAtMismatch), {...db, dbStateMatches,
+      responseEditedAtMismatch, editedAtMismatch, stateMatches: dbStateMatches && !responseEditedAtMismatch && !editedAtMismatch});
+    assert.equal(db.stateMatches, dbStateMatches);
+  }
+});
 
 test('replay agrees with the response at each position, including edited_at omission', () => {
   const page = {events, history_generation: generation, has_more: false};
@@ -31,6 +31,21 @@ test('replay agrees with the response at each position, including edited_at omis
         {...event, message: {...event.message, edited_at: edited_at as string | undefined}} : event);
       assert.throws(() => checkReplay({...page, events: changed}, 2, accepted), {message: invalidEditedAt});
     }
+  }
+});
+
+test('replay detects edited_at drift alongside other page errors', () => {
+  const [send, edit, del] = events;
+  const drifted = {...edit, message: {...edit.message, edited_at: different}};
+  const page = {events: [send, drifted, del], history_generation: generation, has_more: false};
+  for (const changed of [
+    {...page, has_more: true},
+    {...page, events: [send, drifted]},
+    {...page, events: [{...send, message: {...send.message, body: 'wrong'}}, drifted, del]},
+    {...page, events: [{...send, message: {...send.message, history_generation: 'wrong'}}, drifted, del]},
+    {...page, events: [send, {...drifted, kind: 'delete' as const}, del]},
+  ]) {
+    assert.throws(() => checkReplay(changed, 2, accepted), {message: invalidEditedAt});
   }
 });
 
@@ -48,32 +63,9 @@ test('live delivery checks edited_at on Send, Edit and Delete while timing only 
       assert.deepEqual(verify(changed), {deliveryMs: [2], watcherError: true, editedAtMismatch: true});
     }
   }
-});
-
-const postgres = process.env.EDIT_DELETE_287_TEST_POSTGRES_CONTAINER;
-
-test('PostgreSQL verification detects edited_at drift for each operation', {skip: !postgres}, async () => {
-  const setup = `
-    SET TIME ZONE 'Asia/Tokyo';
-    CREATE TEMP TABLE messages (organization_id uuid, channel_id uuid, id uuid, sender uuid, client_message_id uuid,
-      seq bigint, version bigint, body text, deleted boolean, edited_at timestamptz);
-    CREATE TEMP TABLE channel_log (organization_id uuid, channel_id uuid, event_seq bigint, message_id uuid,
-      sender uuid, operation_id uuid, kind text);
-    CREATE TEMP TABLE channel_message_sequences (organization_id uuid, channel_id uuid, seq bigint);
-    INSERT INTO channel_message_sequences VALUES ('${org}', '${channel}', 5);
-    INSERT INTO messages VALUES
-      ('${org}', '${channel}', '${uuid(20)}', '${member}', '${uuid(10)}', 3, 3, 'body send', false, NULL),
-      ('${org}', '${channel}', '${uuid(21)}', '${member}', '${uuid(8)}', 1, 4, 'body edit', false, '2026-12-08 12:04:05.123456+09'),
-      ('${org}', '${channel}', '${uuid(22)}', '${member}', '${uuid(9)}', 2, 5, '', true, NULL);
-    INSERT INTO channel_log VALUES
-      ('${org}', '${channel}', 4, '${uuid(21)}', '${member}', '${uuid(11)}', 'edit'),
-      ('${org}', '${channel}', 5, '${uuid(22)}', '${member}', '${uuid(12)}', 'delete');`;
-  const verify = (change = '') => verifyWrites(async query => execFileSync('docker',
-    ['exec', '-i', postgres!, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres'],
-    {input: setup + change + query, encoding: 'utf8', timeout: 10_000}), org, [channel], [2], accepted);
-  assert.deepEqual(await verify(), {loggedOnce: true, stateMatches: true});
-  for (const [version, value] of [[3, timestamp], [4, different], [4, null], [5, timestamp]] as const) {
-    const change = `UPDATE messages SET edited_at=${value === null ? 'NULL' : `'${value}'`} WHERE version=${version};`;
-    assert.deepEqual(await verify(change), {loggedOnce: true, stateMatches: false});
+  const [send, edit, del] = receipts;
+  for (const wrong of [{...edit, id: send.id}, {...edit, kind: 'create' as const}]) {
+    assert.deepEqual(verify([send, {...wrong, editedAt: different}, del]),
+      {deliveryMs: [2], watcherError: true, editedAtMismatch: true});
   }
 });

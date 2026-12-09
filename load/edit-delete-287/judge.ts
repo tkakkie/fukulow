@@ -3,7 +3,7 @@ import { enclosingCuts, poolResources, type PoolCut } from './pool.ts';
 import { replayP95, type ReplayEvidence } from './replay-evidence.ts';
 import { nearestRank } from '../harness-core/nearest-rank.ts';
 import { fixedSlots, g12, g3, g4a, g4b, operations, schedule, watcherChannel, writeArms, type Mode, type Operation, type Slot } from './plan.ts';
-import { expectedStatus, type RequestSample } from './traffic.ts';
+import { expectedStatus, hasInvalidEditedAt, type RequestSample } from './traffic.ts';
 
 export type Verdict = 'PASS' | 'FAIL' | 'NOT EVALUATED';
 const pass: Verdict = 'PASS';
@@ -73,9 +73,10 @@ export type ImpactArm = {requests?: RequestSample[]; deliveryMs?: number[]; appC
   active?: number[]; activePeak?: number; poolTimeouts?: number; watcherError?: boolean; oom?: boolean; restarted?: boolean;
   poolCuts?: PoolCut[]; wallFrom?: number; wallTo?: number};
 export type PeakArm = {ticks?: import('./process-series.ts').Tick[]; latencyMs?: number[]; errorCount?: number; idleAnon?: number; anonBytes?: number[]; totalMs?: number;
-  oom?: boolean; restarted?: boolean};
+  oom?: boolean; restarted?: boolean; outcomes?: (Pick<RequestSample, 'status' | 'error'> & {index: number; elapsedMs: number})[]};
 export type SteadyArm = {requests?: RequestSample[]; rss?: number[]; oom?: boolean; restarted?: boolean};
-type Check = {loggedOnce?: boolean; stateMatches?: boolean; searchConsistent?: boolean};
+type Check = {loggedOnce: boolean; stateMatches: boolean; searchConsistent?: boolean; dbStateMatches: boolean;
+  responseEditedAtMismatch: boolean; editedAtMismatch: boolean};
 export type Round = {round: number; typical?: WriteArms; maximum?: WriteArms; impact?: {baseline?: ImpactArm; mixed?: ImpactArm};
   peak?: {maximum?: Partial<Record<Operation, PeakArm>>; expansion?: Partial<Record<Operation, PeakArm>>}; steady?: SteadyArm;
   replay?: Partial<Record<'send-only' | 'mixed', ReplayEvidence>>;
@@ -171,8 +172,22 @@ export const correctnessBlocks = [...writeArms(operations).map(arm => arm.block)
   'G6-send-only', 'G6-mixed'] as const;
 
 export function judgeCorrectness(checks: Round['checks']) {
-  return combine(correctnessBlocks.flatMap(block => [checks?.[block]?.loggedOnce, checks?.[block]?.stateMatches,
-    checks?.[block]?.searchConsistent].map(value => value === true ? pass : value === false ? fail : missing)));
+  return combine(correctnessBlocks.flatMap(block => {
+    const check = checks?.[block];
+    const timestampsMatch = [check?.responseEditedAtMismatch, check?.editedAtMismatch]
+      .map(value => typeof value === 'boolean' ? !value : undefined);
+    return [check?.loggedOnce, check?.stateMatches, check?.searchConsistent, check?.dbStateMatches, ...timestampsMatch]
+      .map(value => value === true ? pass : value === false ? fail : missing);
+  }));
+}
+
+function responseEditedAtMismatch(row: Round | undefined) {
+  return [
+    ...writeArms(operations).map(({size, operation}) => row?.[size]?.[operation]?.requests),
+    row?.impact?.baseline?.requests, row?.impact?.mixed?.requests,
+    ...operations.flatMap(operation => [row?.peak?.maximum?.[operation]?.outcomes, row?.peak?.expansion?.[operation]?.outcomes]),
+    row?.steady?.requests, row?.replay?.['send-only']?.preparation, row?.replay?.mixed?.preparation,
+  ].some(hasInvalidEditedAt);
 }
 
 export const replayRatio = (baseline: number | undefined, mixed: number | undefined) =>
@@ -189,7 +204,8 @@ function judgeRound(row: Round | undefined) {
   const typical = judgeWrite(row?.typical, 'typical'), maximum = judgeWrite(row?.maximum, 'maximum');
   return {G1: typical.latency, G2: maximum.latency, G3: judgeImpact(row?.impact),
     G4a: combine([judgePeak(row?.peak?.maximum), judgePeak(row?.peak?.expansion)]), G4b: judgeSteady(row?.steady),
-    G5: combine([typical.wal, maximum.wal]), G6: judgeReplay(row?.replay), G7: judgeCorrectness(row?.checks)};
+    G5: combine([typical.wal, maximum.wal]), G6: judgeReplay(row?.replay),
+    G7: responseEditedAtMismatch(row) ? fail : judgeCorrectness(row?.checks)};
 }
 
 export function judge(mode: Mode | 'smoke', rows: readonly Round[]) {

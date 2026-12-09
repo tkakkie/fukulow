@@ -1,8 +1,10 @@
 import { nearestRank } from '../harness-core/nearest-rank.ts';
 import { replayMix } from './decisions.ts';
 import type { Operation } from './plan.ts';
+import type { RequestSample } from './traffic.ts';
 
-export type ReplayEvidence = {latencyMs: number[]; errors: number; positioned: number; counts: Record<Operation, number>};
+export type ReplayEvidence = {latencyMs: number[]; errors: number; positioned: number; counts: Record<Operation, number>;
+  preparation?: Pick<RequestSample, 'operation' | 'status' | 'error'>[]};
 
 export function replayP95(row: ReplayEvidence | undefined, positions: number, reads: number, mixed: boolean) {
   if (row && Number.isSafeInteger(row.errors) && row.errors > 0) return {status: 'FAIL'} as const;

@@ -20,12 +20,12 @@ export function deliveryLatencies(watchers: Watcher[], result: Awaited<ReturnTyp
   for (const watcher of watchers) {
     for (const receipt of watcher.receipts) {
       const write = index.get(`${watcher.channel}/${receipt.seq}`);
+      if (write && receipt.editedAt !== write.entry.message.edited_at) editedAtMismatch = true;
       if (!write || receipt.id !== write.entry.message.id ||
           receipt.kind !== (write.slot.operation === 'send' ? 'create' : write.slot.operation)) {
         watcherError = true;
         continue;
       }
-      if (receipt.editedAt !== write.entry.message.edited_at) editedAtMismatch = true;
       if (write.slot.operation !== 'send' || !write.slot.measured || watcher.member === write.slot.member) continue;
       const start = starts.get(`send/${write.slot.atMs}`);
       if (start === undefined || start === null || receipt.atMs < result.zero + start) watcherError = true;
