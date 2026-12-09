@@ -161,6 +161,11 @@ jobs:
             load/search-engines/d3r-diag/variants.test.ts load/search-engines/d3r-diag/variants.test.integration.ts \
             load/search-engines/d3r-diag/joint-plan.test.ts load/search-engines/d3r-diag/joint-leak.test.ts \
             load/search-engines/d3r-diag/joint-pages.test.integration.ts
+      - name: Verify Edit/Delete harness timestamps in PostgreSQL
+        if: matrix.shard == 1
+        env:
+          EDIT_DELETE_287_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: node --test load/edit-delete-287/correctness.test.integration.ts
       - run: rustup toolchain install --profile minimal  # version and components come from rust-toolchain.toml
       # Prebuilt, checksum-verified binary: `cargo install` compiled it for 60-90 s in every job.
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12

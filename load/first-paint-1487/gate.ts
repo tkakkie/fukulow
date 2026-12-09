@@ -5,21 +5,19 @@ import { linuxViolations, type HostRecord } from '../harness-core/host-record.ts
 import type { Session } from '../launcher/launcher.ts'
 import { selectPairs } from './attempts.ts'
 import { judge, type Pair } from './judge.ts'
-import { harnessSha, sha256, verifyImagePins, type Pins } from './pins.ts'
+import { harnessSha, verifyImagePins, type Pins } from './pins.ts'
 import { arms, rehearsalLabel, schedule, type Mode } from './plan.ts'
 import type { Attempt } from './rounds.ts'
 import { validWorkload } from './stack.ts'
+import { readSealed } from '../harness-core/sealed-jsonl.ts'
+
+export { readSealed } from '../harness-core/sealed-jsonl.ts'
 
 export type Seal = {
   mode: Mode; label: string; pins: Pins; attemptDigest: string; provenanceDigest: string
   session: string; job: string; workloadLabel: string; interruptedCleanup?: string
 }
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
-export function readSealed(text: string, digest: string) {
-  if (sha256(text) !== digest) throw new Error('Incomplete or tampered run evidence')
-  return text.trimEnd().split('\n').map(line => JSON.parse(line))
-}
-
 export function verifyProvenance(seal: Seal, rows: Record<string, unknown>[]) {
   verifyImagePins(seal.pins.images)
   const { mode, label, pins, session, job, interruptedCleanup } = seal

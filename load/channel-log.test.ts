@@ -23,11 +23,12 @@ test('direct Message fixtures append Create rows only when supporting the legacy
     .map(path => relative(root, path)).filter(path => /INSERT INTO messages\s*\(/i.test(readFileSync(join(root, path), 'utf8')));
   const replayable = seeding.filter(path => !noReplay.some(prefix => path.startsWith(prefix)));
   assert.deepEqual(replayable.sort(), ['dms-formal-seed.ts', 'dms-history.ts', 'dms-seed.ts',
-    'move/fixture.ts', 'reactions-629/overlay-fixture.ts', 'slice5/fixture.ts', 'topic-send/fixture.ts']);
+    'edit-delete-287/fixture.ts', 'move/fixture.ts', 'reactions-629/overlay-fixture.ts', 'slice5/fixture.ts', 'topic-send/fixture.ts']);
   for (const path of replayable) {
     const source = readFileSync(join(root, path), 'utf8');
-    if (path === 'dms-formal-seed.ts') assert.doesNotMatch(source, /createLog\(|INSERT INTO channel_log/i, path);
-    else if (path === 'reactions-629/overlay-fixture.ts') {
+    if (path === 'dms-formal-seed.ts' || path === 'edit-delete-287/fixture.ts') {
+      assert.doesNotMatch(source, /createLog\(|INSERT INTO channel_log/i, path);
+    } else if (path === 'reactions-629/overlay-fixture.ts') {
       const org = '00000000-0000-0000-0000-000000000001';
       const channel = { name: config.replay.cursorSchedule.expanded.channels[0],
         id: '00000000-0000-0000-0000-000000000002', tail: 1000 };
