@@ -98,3 +98,17 @@ BEGIN
             public.unread_snapshot_gc(uuid, uuid, bigint, uuid) TO fukulow_app;
     END IF;
 END $$;
+
+-- Older schemas reconcile Member and grant changes with invoker-side triggers.
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM pg_catalog.pg_proc
+        WHERE oid = to_regprocedure('public.unread_member_access()') AND prosecdef) THEN
+        REVOKE ALL ON FUNCTION public.unread_member_access(), public.unread_channel_grant(),
+            public.initialize_unread(uuid, uuid, uuid, bigint) FROM PUBLIC, fukulow_app;
+        REVOKE INSERT, UPDATE, DELETE ON public.channel_read_positions, public.topic_read_positions FROM fukulow_app;
+        GRANT UPDATE (read_seq) ON public.channel_read_positions, public.topic_read_positions TO fukulow_app;
+        GRANT INSERT (organization_id, channel_id, member_id, topic_id, read_seq)
+            ON public.topic_read_positions TO fukulow_app;
+    END IF;
+END $$;
