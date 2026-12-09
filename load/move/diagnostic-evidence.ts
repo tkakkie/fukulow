@@ -134,19 +134,26 @@ const routes = {
   'GET /api/v1/orgs/{org}/channels': 'channels',
 } as const;
 
-export function appEvidence(log: string, organizations?: Organizations, window?: Window) {
+export function appEvidence(log: string, organizations?: Organizations, window?: Window, stock = false) {
   const timing: Timing[] = [];
   const unavailable: { at: number; lane: ServerLane; reason: typeof allReasons[number] }[] = [];
   const requests: ServerOutcome[] = [];
   const poolStats: PoolSample[] = [];
   const channelListAdmission: ChannelListAdmissionSample[] = [];
+  const channelQueue: { at: number; count: number }[] = [];
   let invalidLines = 0, outsideWindow = 0;
   for (const line of log.split('\n')) {
-    if (!appDiagnosticEvents.test(line)) continue;
+    if (!appDiagnosticEvents.test(line) && !(stock && line.includes('admission_rejected'))) continue;
     let entry: Record<string, unknown>;
     try { entry = parseLine(line); } catch { invalidLines++; continue; }
     const at = time(entry.timestamp);
     const { event, version, lane: tagged, organization, phase, us, interrupted, reason, request_id, diagnostic_id, send_children } = object(entry.fields);
+    if (stock && event === 'admission_rejected') {
+      const { kind, count } = object(entry.fields);
+      if (kind === 'send_channel_queue' && Number.isFinite(at) && inside(at, window) && integer(count)) channelQueue.push({ at, count });
+      continue;
+    }
+    if (stock && event === 'http_completed') continue;
     if (event === 'pool_stats' || event === 'channel_list_admission') {
       // Legacy single-pool records (v1/v2) carry no per-pool data; any other non-v3 version is invalid evidence.
       if (event === 'pool_stats' && (version === 1 || version === 2)) continue;
@@ -209,7 +216,7 @@ export function appEvidence(log: string, organizations?: Organizations, window?:
   const send = sendBreakdown(timing);
   if (send) byLane.send.phasesUs.send_unattributed = send;
   return {
-    timing, unavailable, byLane, requests, poolStats, channelListAdmission, invalidLines, outsideWindow,
+    timing, unavailable, byLane, requests, poolStats, channelListAdmission, invalidLines, outsideWindow, ...(stock && { channelQueue }),
     writeUnavailable: unavailable.filter(sample => member(lanes, sample.lane)).length,
   };
 }
@@ -366,7 +373,7 @@ export async function k6Evidence(lines: AsyncIterable<string>, fusedRank = false
 
 const queryId = (id: unknown): id is string => typeof id === 'string' && /^-?\d{1,20}$/.test(id);
 export const dbSampleIntervalMs = 100;
-export type DbSample = { at: number; waits: { queryId: string | null; type: string; event: string; count: number }[] };
+export type DbSample = { at: number; waits: { queryId: string | null; type: string; event: string; count: number; commit?: boolean }[] };
 export type Statement = { queryId: string; group: string; calls: number; execMs: number };
 const waitTypes = ['Lock', 'LWLock', 'IO', 'BufferPin', 'Client', 'IPC', 'Timeout', 'Extension', 'Activity', 'running'] as const;
 // First match wins. Read-lane groups follow the write groups so those keep their membership;
@@ -409,10 +416,11 @@ export function parseDbSample(line: string): DbSample {
   const { at, waits } = parseLine(line);
   if (!nonnegative(at) || !Array.isArray(waits)) throw new Error('Invalid PostgreSQL activity sample');
   const rows: DbSample['waits'] = waits.map(raw => {
-    const { id, type, event, count } = object(raw);
+    const { id, type, event, count, commit } = object(raw);
     if (!(id === null || queryId(id)) || !integer(count)) throw new Error('Invalid PostgreSQL activity row');
     return { queryId: id, type: member(waitTypes, type) ? type : 'other',
-      event: typeof event === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(event) ? event : 'other', count };
+      event: typeof event === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(event) ? event : 'other', count,
+      ...(commit === true && { commit }) };
   });
   return { at, waits: rows };
 }

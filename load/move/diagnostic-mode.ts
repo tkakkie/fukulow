@@ -102,7 +102,7 @@ export function diagnosticSelection(values: { diagnostic?: boolean; smoke?: bool
   const p = { ...base, ...(sendRate !== undefined && { sendRate }), mode: diagnosticMode };
   const selected: readonly number[] = p.smoke ? p.sizes : sizes.split(',').map(Number).slice(0, values.rehearsal ? 1 : undefined);
   const target = diagnosticTargets[commit];
-  return { plan: p, commit, ...(armRef !== undefined && { armRef }), patch: target.patch, readLanes: readLanes as ReadLanes, sendRate: p.sendRate,
+  return { plan: p, commit, ...(armRef !== undefined && { armRef }), breakdown: undefined, patch: target.patch, readLanes: readLanes as ReadLanes, sendRate: p.sendRate,
     readTimingSampleEvery: target.readTimingSampleEvery && (p.smoke ? 1 : target.readTimingSampleEvery),
     sendBreakdown: target.sendBreakdown,
     ...(target.splitPools !== undefined && { splitPools: target.splitPools }),

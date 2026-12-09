@@ -57,10 +57,15 @@ export function verifyDiagnosticMoves(committedOperations: readonly CommittedMov
     clients, capture?.app?.requests.filter(request => requestScenario(request.id) === 'move') ?? [],
     requestClockTolerance(capture?.clock), summary.requestTimeoutMs);
   const unmatched = new Set(requests.exceptions.map(request => request.id));
+  return verifyMoveOutcomes(committedOperations, chain, summary, clients.filter(client => !unmatched.has(client.id)));
+}
+
+export function verifyMoveOutcomes(committedOperations: readonly CommittedMove[], chain: Pick<Chain, 'channel' | 'root'>,
+  summary: DiagnosticSummary, clients: readonly ClientOutcome[]) {
   const accepted = new Map<string, string>();
   const timedOut = new Map<string, string>();
   for (const client of clients) {
-    if (!client.move || unmatched.has(client.id)) continue;
+    if (!client.move) continue;
     const { operationId, destinationTopicId } = client.move;
     if (client.move.accepted) accepted.set(operationId, destinationTopicId);
     if (client.terminal === 'timeout') timedOut.set(operationId, destinationTopicId);

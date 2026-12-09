@@ -9,13 +9,13 @@ import { admissionEvidence } from './diagnostic-admission.ts';
 import { diagnosticScope, k6CeilingWarnings, steadyChannelListTimings, steadyRequestRates } from './diagnostic-evidence.ts';
 import { captureUbuntuHost } from './diagnostic-host.ts';
 import type { DiagnosticSummary } from './diagnostic-integrity.ts';
-import { diagnosticLaneLabels, diagnosticRunComplete, reconcileDiagnostic, verifyDiagnosticMoves, type DiagnosticCheck } from './diagnostic-reconcile.ts';
+import { diagnosticLaneLabels, diagnosticRunComplete, reconcileDiagnostic, verifyDiagnosticMoves, verifyMoveOutcomes, type DiagnosticCheck } from './diagnostic-reconcile.ts';
 import { buildDiagnosticK6, captureDiagnostic, diagnosticImage, diagnosticK6Sources, diagnosticOutput } from './diagnostic.ts';
 import { attributionLabel, diagnosticLabel, diagnosticMode, isCalibratedSendRate, readSampleEnvironment, rejectDiagnosticImage,
   remainingArmsSkipped, sendRateEnvironment, type ReadLanes } from './diagnostic-mode.ts';
 import { capturePostgresArm } from './diagnostic-postgres.ts';
 import { buildFixture, committedMessagesSql, committedMoveOperations, committedMoves, head, type Seeded } from './fixture.ts';
-import { armInvalid, infrastructureFailure, judge, type Attempt, type Measurement, type Result } from './judge.ts';
+import { firstArmInvalid, infrastructureFailure, rehearsalChecks, statusFlags, type Attempt, type Measurement, type Result } from './judge.ts';
 import { latency, storage } from './measure.ts';
 import { movePlacement, runMoveClient } from './placement.ts';
 import { moveLimits, stepId, thresholds, type Plan, type Step } from './plan.ts';
@@ -27,6 +27,12 @@ import { bootSnapshot } from '../slice5/ubuntu-host.ts';
 import { PlacementError, type VerifyPlacement } from '../slice5/ubuntu-placement.ts';
 import { assertDockerHeadroom } from '../harness-core/host.ts';
 import { stages, type RunCheck } from '../harness-core/stages.ts';
+import { breakdownPgImage, verifyBreakdownLaunch } from './breakdown-plan.ts';
+import { captureBreakdownPg } from './breakdown-pg.ts';
+import { breakdownDbOptions } from './breakdown-sql.ts';
+import { samplerWindows } from './breakdown-control.ts';
+import { renderBreakdown } from './breakdown-report.ts';
+import { breakdownArm } from './breakdown-summary.ts';
 
 const exec = promisify(execFile);
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -75,7 +81,8 @@ export function k6Started(stdout: string, generatorSamples: number) {
 }
 
 export async function generator(stack: Stack, seeded: Seeded, p: Plan, step: Step, dir: string, labels: Record<string, string>, k6: string, signal: AbortSignal,
-  startSampling: () => void, diagnosticRun = false, readLanes: ReadLanes = 'all', fusedRank = false, dbLog?: string, verify?: VerifyPlacement) {
+  startSampling: () => void, diagnosticRun = false, readLanes: ReadLanes = 'all', fusedRank = false, dbLog?: string, verify?: VerifyPlacement,
+  breakdown = false) {
   save(join(dir, 'data.json'), seeded.data);
   save(join(dir, 'tokens.json'), seeded.tokens);
   const name = `${stack.env.LOAD_PROJECT}-k6`;
@@ -91,11 +98,13 @@ export async function generator(stack: Stack, seeded: Seeded, p: Plan, step: Ste
   const prior = head(stack, seeded.data);
   const resources = diagnosticRun ? undefined : sampler(stack, () => name);
   const capture = output ? await captureDiagnostic(stack, name, output.file,
-    { partD: seeded.data.organization, reader: seeded.data.otherOrganization }, fusedRank) : undefined;
+    { partD: seeded.data.organization, reader: seeded.data.otherOrganization }, fusedRank,
+    breakdown ? () => samplerWindows(Date.now(), step.arm === 'move') : undefined) : undefined;
+  const breakdownPg = breakdown ? await captureBreakdownPg(stack) : undefined;
   const host = capture && dbLog ? captureUbuntuHost(dirname(dbLog)) : undefined;
   let postgres: Awaited<ReturnType<typeof capturePostgresArm>> | undefined;
   try {
-    if (capture && dbLog) postgres = await capturePostgresArm(stack, committedMessagesSql(seeded.data, prior), dbLog);
+    if (capture && dbLog && !breakdown) postgres = await capturePostgresArm(stack, committedMessagesSql(seeded.data, prior), dbLog);
   } catch { /* An unavailable supplemental capture is reported separately. */ }
   const finishPrevention = async () => capture && dbLog ? {
     postgres: await postgres?.finish().catch(() => undefined), host: host?.finish(), hotChannel: seeded.data.chain.channel,
@@ -108,6 +117,7 @@ export async function generator(stack: Stack, seeded: Seeded, p: Plan, step: Ste
     k6CeilingWarnings: ReturnType<typeof k6CeilingWarnings>;
   }) | undefined;
   let raw: DiagnosticSummary | undefined;
+  let breakdownDb: Awaited<ReturnType<Awaited<ReturnType<typeof captureBreakdownPg>>['finish']>> | undefined;
   let placed = !verify;
   const startedWall = Date.now(), startedMono = performance.now();
   try {
@@ -150,15 +160,19 @@ export async function generator(stack: Stack, seeded: Seeded, p: Plan, step: Ste
     } finally {
       if (placed && k6Started(stdout, (resources?.samples.length ?? 0) + (extra?.containers.summary.k6?.samples ?? 0))) startSampling();
     }
+    breakdownDb = await breakdownPg?.finish(startedWall, endedWall, committedMessagesSql(seeded.data, prior));
   }
   if (!raw?.lanes) return { problem: problem ?? 'Missing k6 summary', diagnostic, samples: resources?.samples, extra,
-    prevention: await finishPrevention() };
+    breakdownDb, prevention: await finishPrevention() };
   const evidence = raw.started ? resources?.window(raw.started, raw.started + seconds * 1000) : undefined;
   const measurement: Measurement = { lanes: raw.lanes, topicReaders: raw.topicReaders, evidence: evidence?.evidence };
   if (step.arm === 'move' && step.part !== 'E') {
     try {
       if (diagnosticRun) {
-        const verification = verifyDiagnosticMoves(committedMoveOperations(stack, seeded.data, prior), seeded.data.chain, raw, extra);
+        const committed = committedMoveOperations(stack, seeded.data, prior);
+        const verification = breakdown
+          ? verifyMoveOutcomes(committed, seeded.data.chain, raw, extra?.k6?.requestOutcomes.filter(row => row.scenario === 'move') ?? [])
+          : verifyDiagnosticMoves(committed, seeded.data.chain, raw, extra);
         Object.assign(raw, verification);
         measurement.moveVerified = verification.moveVerified;
       } else {
@@ -171,30 +185,13 @@ export async function generator(stack: Stack, seeded: Seeded, p: Plan, step: Ste
     }
   }
   return { measurement, problem, diagnostic, samples: resources?.samples, cpu: evidence?.cpu, started: raw.started, extra,
-    summary: diagnosticRun ? { ...raw, moveVerified: measurement.moveVerified } : undefined, prevention: await finishPrevention() };
+    summary: diagnosticRun ? { ...raw, moveVerified: measurement.moveVerified } : undefined, breakdownDb, prevention: await finishPrevention() };
 }
 
-const usage = 'Usage: node load/move/run.ts --out NEW_DIRECTORY [--commit FULL_SHA --image IMAGE | --diagnostic [--commit PINNED_SHA] [--arm-ref BRANCH] [--sizes 100,1000] [--round 1] [--read-lanes all|channels|topics] [--send-rate 50..250]] [--smoke | --rehearsal]';
+const usage = 'Usage: node load/move/run.ts --out NEW_DIRECTORY [--commit FULL_SHA --image IMAGE | --diagnostic [--commit PINNED_SHA] [--arm-ref BRANCH] [--sizes 100,1000] [--round 1] [--read-lanes all|channels|topics] [--send-rate 50..250]] [--smoke | --rehearsal]\n' +
+  '       node load/move/run.ts --breakdown-1321 --harness-sha FULL_SHA --out NEW_DIRECTORY (via load/launch.ts)';
 // #758 D0 waiter value: Docker VM free space before the image builds, stacks and k6 output.
 export const headroomBytes = 20 * 1024 ** 3;
-
-// #769 fail fast: stop after the first measured arm if judge() would already call it INVALID.
-// DIAGNOSTIC arms keep their own missing-evidence stop (remainingArmsSkipped) after every arm.
-export function firstArmInvalid(p: Plan, diagnostic: boolean, row: Result) {
-  return diagnostic ? [] : armInvalid(p, row, row.attempts.at(-1));
-}
-
-// A rehearsal applies every per-arm validity check to its arms and judge()'s functional checks to each
-// rehearsed round; it is clean only when none fails. Performance gates stay NOT EVALUATED in judge().
-export function rehearsalChecks(p: Plan, results: Result[]) {
-  const arms = results.map(row => ({ step: stepId(row), problems: armInvalid(p, row, row.attempts.at(-1)) }));
-  const rehearsed = (part: string, size: number, round: number) => results.some(row => row.part === part && row.size === size && row.round === round);
-  const functional = judge(p, results, true).rows.flatMap(row => row.rounds
-    .filter(round => rehearsed(row.part, row.size, round.round) && round.functional.status !== 'PASS')
-    .map(round => ({ step: `${row.part}-${row.size}-r${round.round}-functional`,
-      problems: round.functional.reasons.length ? round.functional.reasons : [round.functional.status] })));
-  return [...arms, ...functional];
-}
 
 export function diagnosticStatusChecks(captured: boolean, arms: { step: Step; checks: DiagnosticCheck[] }[]): RunCheck[] {
   return [
@@ -205,23 +202,6 @@ export function diagnosticStatusChecks(captured: boolean, arms: { step: Step; ch
       detail: check.reasons.join('; '),
     }))),
   ];
-}
-
-// Any INVALID or unjudged verdict is never evidence. A valid FAIL stays evidence-eligible but fails the run.
-// FAIL outranks INVALID in a round, so INVALID arms are checked directly; one clears evidence for the whole run.
-export function verdictInvalid(p: Plan, results: Result[], verdict: ReturnType<typeof judge>) {
-  return !(['PASS', 'FAIL'] as string[]).includes(verdict.overall)
-    || verdict.rows.some(row => row.rounds.some(round => round.status === 'INVALID' || round.functional.status === 'INVALID'))
-    || results.some(row => armInvalid(p, row, row.attempts.at(-1)).length > 0);
-}
-
-// status.json flags from the final verdict and exit decision (harness-core/stages.ts semantics). A DIAGNOSTIC run
-// (--diagnostic, with or without --rehearsal) is never evidence; diagnosticIncomplete still decides its capture result.
-export function statusFlags(o: { passed: boolean; finished: boolean; cleanupIssues: number; stoppedEarly: boolean; armProblem: boolean;
-  diagnostic?: boolean; diagnosticIncomplete: boolean; judged?: { p: Plan; results: Result[]; verdict: ReturnType<typeof judge> } }) {
-  const incomplete = !o.finished || o.cleanupIssues > 0 || o.stoppedEarly || o.diagnosticIncomplete;
-  return { failed: !o.passed || incomplete || o.armProblem,
-    invalidEvidence: incomplete || o.diagnostic === true || (o.judged !== undefined && verdictInvalid(o.judged.p, o.judged.results, o.judged.verdict)) };
 }
 
 // results.json: complete is false and skipped lists the arms when scheduled work did not all run (for
@@ -245,6 +225,8 @@ export async function main(args?: string[]) {
   const attribution = selection && attributionLabel(selection.readLanes, p);
   const diagnosticExclusions = `NOT EVALUATED — ${diagnosticScope.notEvaluated.map(row => row.metric).join(' and ')}`;
   const output = resolve(values.out);
+  const breakdownLaunch = selection?.breakdown ? verifyBreakdownLaunch(platform(), process.env, values['harness-sha']!,
+    command('git', ['-C', repo, 'rev-parse', 'HEAD']), command('git', ['-C', repo, 'status', '--porcelain']), output) : undefined;
   mkdirSync(output, { mode: 0o700 });
   const project = `fukulow-move-${randomUUID()}`;
   const ubuntu = movePlacement(platform(), join(output, 'placement.json'));
@@ -259,6 +241,7 @@ export async function main(args?: string[]) {
   process.once('SIGTERM', stop);
   const results: Result[] = [];
   const diagnosticArms: (Parameters<typeof renderDiagnostic>[0][number] & Record<string, unknown>)[] = [];
+  const breakdownArms: ReturnType<typeof breakdownArm>[] = [];
   let rerun = false, complete = false;
   let stoppedEarly: string | undefined;
   const cleanupIssues: string[] = [];
@@ -286,7 +269,9 @@ export async function main(args?: string[]) {
     let headroom: ReturnType<typeof assertDockerHeadroom> | undefined;
     if (!p.smoke) {
       run.enter('headroom');
-      headroom = assertDockerHeadroom(postgresImage(), headroomBytes);
+      const pg = postgresImage();
+      if (selection?.breakdown && pg !== breakdownPgImage) throw new Error('PostgreSQL image differs from the #1321 pin');
+      headroom = assertDockerHeadroom(pg, headroomBytes);
     }
     run.enter('build');
     const k6Base = command('make', ['-s', '-C', repo, 'load-image']);
@@ -297,7 +282,8 @@ export async function main(args?: string[]) {
       console.log('DIAGNOSTIC: building k6 with the finite arrival schedule');
       await buildDiagnosticK6(repo, k6Base, k6Tag, abort.signal);
       diagnosticK6Built = true;
-      console.log('DIAGNOSTIC: building the instrumented Part D image' + (attribution ? ` (${attribution})` : ''));
+      console.log(selection.breakdown ? 'DIAGNOSTIC / NOT EVIDENCE: building stock main for #1321'
+        : 'DIAGNOSTIC: building the instrumented Part D image' + (attribution ? ` (${attribution})` : ''));
       image = await diagnosticImage(repo, scratch, tag, abort.signal, selection);
     }
     const [k6Id, k6Arch] = docker('image', 'inspect', '--format', '{{.Id}} {{.Architecture}}', k6).split(' ');
@@ -320,6 +306,8 @@ export async function main(args?: string[]) {
         : { ...(p.rehearsal && { mode, evidence: false }), commit, image, k6, k6Id, project, plan: p,
           thresholds: { ...thresholds, moveP95Ms: moveLimits } }),
       orderedSteps,
+      ...(selection?.breakdown && { label: 'DIAGNOSTIC / NOT EVIDENCE', sendTimingSampleEvery: null,
+        postgresImage: breakdownPgImage, breakdownLaunch }),
       harnessCommit: command('git', ['-C', repo, 'rev-parse', 'HEAD']),
       harnessHashes: Object.fromEntries(tracked.map(file => [file, createHash('sha256').update(readFileSync(join(repo, file))).digest('hex')])),
       machine: { platform: platform(), arch: arch(), os: release(), cpu: cpus().length, memory: totalmem(), load: loadavg(), node: process.version },
@@ -340,14 +328,16 @@ export async function main(args?: string[]) {
         row.attempts.push(attempt);
         let stage = 'stack launch';
         let artifacts: object = {};
-        let captured: Pick<Awaited<ReturnType<typeof generator>>, 'extra' | 'started' | 'summary' | 'prevention'> | undefined;
+        let captured: Pick<Awaited<ReturnType<typeof generator>>, 'extra' | 'started' | 'summary' | 'prevention' | 'breakdownDb'> | undefined;
         let reconciliation: ReturnType<typeof reconcileDiagnostic> | undefined;
         let stepCleaned = false;
         const startSampling = () => { stage = 'measurement'; run.startSampling(); };
         run.enter(selection ? `DIAGNOSTIC ${id}` : id);
         try {
-          const stack = await startStack({ id, project, source: repo, image: image.id, privateDir: dir,
-            burst: p.burst, refill: p.refill, labels, port: '0', diagnostic: Boolean(selection),
+          const source = selection?.breakdown ? join(scratch, 'source') : repo;
+          const stack = await startStack({ id, project, source, image: image.id, privateDir: dir,
+            burst: p.burst, refill: p.refill, labels, port: '0', diagnostic: Boolean(selection && !selection.breakdown),
+            ...(selection?.breakdown && { dbOptions: breakdownDbOptions }),
             appEnvironment: selection && readSampleEnvironment(selection.readTimingSampleEvery), ...(ubuntu && { ubuntu }) });
           stage = 'app image check';
           if (docker('inspect', '--format', '{{.Image}}', stack.app) !== image.id) throw new Error('App image changed');
@@ -357,14 +347,17 @@ export async function main(args?: string[]) {
           const measured = step.part === 'A' ? await latency(stack, seeded, p, abort.signal, startSampling)
             : step.part === 'F' ? await storage(stack, seeded, p, step, abort.signal, startSampling)
             : await generator(stack, seeded, p, step, dir, labels, k6, abort.signal, startSampling, Boolean(selection),
-              selection?.readLanes, k6Arch === 'arm64', selection && join(output, `DIAGNOSTIC-${id}-postgres.log`), ubuntu?.verify);
+              selection?.readLanes, k6Arch === 'arm64', selection && join(output, `DIAGNOSTIC-${id}-postgres.log`), ubuntu?.verify,
+              selection?.breakdown);
           attempt.measurement = measured.measurement;
           if ('problem' in measured) attempt.problem = measured.problem;
           artifacts = measured;
           if (selection) {
             if ('extra' in measured) captured = measured;
-            reconciliation = reconcileDiagnostic(p, step, selection, captured?.summary, captured?.extra, attempt.problem);
-            if (reconciliation.problems.length) attempt.problem ??= 'DIAGNOSTIC arm integrity failed';
+            if (!selection.breakdown) {
+              reconciliation = reconcileDiagnostic(p, step, selection, captured?.summary, captured?.extra, attempt.problem);
+              if (reconciliation.problems.length) attempt.problem ??= 'DIAGNOSTIC arm integrity failed';
+            }
           }
         } catch (error) {
           // SQL/Compose failures can embed disposable credentials in child-process errors.
@@ -378,7 +371,15 @@ export async function main(args?: string[]) {
             cleanupIssues.push(`${id}: step cleanup failed`);
             if (selection) attempt.problem ??= 'DIAGNOSTIC arm cleanup failed';
           }
-          if (selection) {
+          if (selection?.breakdown) {
+            const arm = breakdownArm(p, step, captured?.summary, captured?.extra, captured?.breakdownDb, attempt.problem);
+            if (arm.captureProblems.length) attempt.problem ??= 'DIAGNOSTIC stock arm capture incomplete';
+            breakdownArms.push(arm);
+            save(join(output, `DIAGNOSTIC-${id}.json`), {
+              label: 'DIAGNOSTIC / NOT EVIDENCE', mode: diagnosticMode, evidence: false, arm, capture: captured?.extra,
+              postgres: captured?.breakdownDb, prevention: captured?.prevention,
+            });
+          } else if (selection) {
             const capture = captured?.extra;
             const { checks, windows, clock, problems, sendTimeout, utilisation, requestOutcomes } =
               reconciliation ?? reconcileDiagnostic(p, step, selection, captured?.summary, capture, attempt.problem);
@@ -461,7 +462,9 @@ export async function main(args?: string[]) {
     process.removeListener('SIGTERM', stop);
     const finished = complete && cleaned && !abort.signal.aborted;
     const allArms = finished && cleanupIssues.length === 0 && results.length === orderedSteps.length;
-    const captured = diagnosticRunComplete(allArms, orderedSteps.length, diagnosticArms);
+    const captured = selection?.breakdown
+      ? allArms && breakdownArms.length === orderedSteps.length && breakdownArms.every(arm => arm.captureProblems.length === 0)
+      : diagnosticRunComplete(allArms, orderedSteps.length, diagnosticArms);
     const armProblem = results.some(row => row.attempts.at(-1)?.problem !== undefined);
     // Judge before status.json so its flags follow the verdict; a judge() error still reaches run.finish as a summary failure.
     let summary: { report: ReturnType<typeof render>; checks: ReturnType<typeof rehearsalChecks>; clean: boolean } | undefined;
@@ -482,7 +485,13 @@ export async function main(args?: string[]) {
     ];
     let line = '';
     const status = run.finish(() => {
-      if (selection) {
+      if (selection?.breakdown) {
+        const skipped = orderedSteps.slice(breakdownArms.length).map(stepId);
+        const report = renderBreakdown(commit, breakdownArms, skipped, captured, cleanupIssues);
+        save(join(output, 'DIAGNOSTIC-results.json'), report.json);
+        writeFileSync(join(output, 'DIAGNOSTIC-report.md'), report.markdown, { mode: 0o600 });
+        line = `DIAGNOSTIC / NOT EVIDENCE: #1321 capture ${captured ? 'complete' : 'incomplete'}`;
+      } else if (selection) {
         const skipped = orderedSteps.slice(diagnosticArms.length).map(stepId);
         save(join(output, 'DIAGNOSTIC-results.json'), { mode: diagnosticMode, evidence: false, scope: diagnosticScope,
           ...(p.rehearsal && { rehearsal: true }), readLanes: selection.readLanes, attribution, complete: captured,
