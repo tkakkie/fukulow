@@ -39,6 +39,7 @@ describe('Message link UI components', () => {
     dom.doc.body.appendChild(host)
     const oncopylink = vi.fn()
     const onopenreplies = vi.fn()
+    const onrowfocus = vi.fn()
     const state = $state({
       highlighted: true,
       deletedPlaceholder: false,
@@ -58,6 +59,7 @@ describe('Message link UI components', () => {
         get pendingStatus() { return state.pendingStatus },
         onopenreplies,
         oncopylink,
+        onrowfocus,
       },
     })
     try {
@@ -70,9 +72,16 @@ describe('Message link UI components', () => {
       // Active row puts リンクをコピー in Tab order via linkTabindex; inactive row uses -1.
       expect(buttons[1].getAttribute('tabindex')).toBe('0')
 
+      // Focusing a descendant inside the active roving row notifies onrowfocus so virtual scroll cannot move rovingTabindex away.
+      buttons[1].dispatchEvent(new MiniDomEvent('focusin', { bubbles: true }))
+      expect(onrowfocus).toHaveBeenCalledTimes(1)
+
       state.rovingTabindex = -1
       flushSync()
       expect(queryAll(host, 'footer button')[1].getAttribute('tabindex')).toBe('-1')
+      // Focusing a descendant inside an inactive row (e.g. pointer reply button) does not hijack rovingTabindex.
+      buttons[0].dispatchEvent(new MiniDomEvent('focusin', { bubbles: true }))
+      expect(onrowfocus).toHaveBeenCalledTimes(1)
       state.rovingTabindex = 0
       flushSync()
 

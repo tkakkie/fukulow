@@ -172,6 +172,13 @@
     onrowfocus?.()
   }
 
+  // Focusing a tabbable control inside the active roving row (e.g. Shift+Tab from the Composer
+  // into リンクをコピー) must pin activeRowId before focus-scroll mounts more virtual rows.
+  function handleFocusIn(e: FocusEvent) {
+    if (!isRowFocusable || e.target === e.currentTarget || rovingTabindex !== 0) return
+    onrowfocus?.()
+  }
+
   function handleBlur(e: FocusEvent) {
     if (!isRowFocusable || e.target !== e.currentTarget) return
     rowFocused = false
@@ -224,6 +231,7 @@
   tabindex={isRowFocusable ? rovingTabindex : -1}
   data-focusable={isRowFocusable ? 'true' : undefined}
   onfocus={isRowFocusable ? handleFocus : undefined}
+  onfocusin={isRowFocusable ? handleFocusIn : undefined}
   onblur={isRowFocusable ? handleBlur : undefined}
   onkeydown={isRowFocusable ? handleKeydown : undefined}
 >
