@@ -40,6 +40,8 @@ export function appendCountsProblem(value: unknown, expected: boolean): string |
     return 'Missing or invalid message_append_counts statistics';
   if (state.row_count !== 0) return 'message_append_counts must be empty before load';
   if (state.reltuples !== -1) return `Empty message_append_counts has reltuples=${state.reltuples}`;
+  const maintained = maintenanceTimestamps.find(key => state[key] !== null);
+  if (maintained) return `Empty message_append_counts has a non-null ${maintained} timestamp`;
 }
 
 // The Session lookup from server/src/auth.rs, identical at B 956f91e, A 7e3762a and main.

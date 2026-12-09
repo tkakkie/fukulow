@@ -66,6 +66,7 @@ export function readBatch(dir:string, spec:BatchSpec, onCellProblem?:(id:string,
   const summaryRuns=summary.runs;
   requireEvidence(Array.isArray(summaryRuns) && summaryRuns.length===expected.length,'Missing or extra runs in summary');
   const runIds=new Set<string>();
+  let armAExpectsCounts:boolean|undefined;
   const readCell=(cell:typeof expected[number],i:number):EvidenceRun=>{
     const id=cellName(cell);
     const run=summaryRuns[i];
@@ -86,8 +87,10 @@ export function readBatch(dir:string, spec:BatchSpec, onCellProblem?:(id:string,
       const counts=json(dir,`${id}/seed-counts-before-load.json`);
       requireEvidence(marked(counts,spec) && equal(counts.fixedLimits,tag) && counts.cell===id && counts.condition===fixtureCondition &&
         cellMetadata.harnessCondition===fixtureCondition && typeof counts.expected==='boolean' &&
+        (cell.arm==='B' ? counts.expected===false : armAExpectsCounts===undefined || counts.expected===armAExpectsCounts) &&
         counts.problem===undefined && !appendCountsProblem(counts.state,counts.expected),
       `${id}: missing or conflicting message_append_counts fixture evidence`);
+      if (cell.arm==='A') armAExpectsCounts=counts.expected;
     }
     if (placement) {
       const start=json(dir,`${id}/placement-start.json`);

@@ -44,7 +44,7 @@ for (const mode of modes) test(`${mode} reads back the marked files and reports 
   assert.equal(Object.hasOwn(onDisk,'checks'),mode==='rehearsal');
   assert.equal(Object.hasOwn(onDisk,'forecast'),mode==='rehearsal');
   for (const file of ['metadata.json','summary.json',...spec.cells.flatMap(cell=>
-    ['metadata.json','results.json','fixed-metrics.json'].map(file=>`${cellName(cell)}/${file}`))]) {
+    ['metadata.json','results.json','fixed-metrics.json','seed-counts-before-load.json'].map(file=>`${cellName(cell)}/${file}`))]) {
     const artifact=read(dir,file);
     assert.equal(artifact.rehearsal,true,file);
     assert.equal(artifact.evidence,false,file);
