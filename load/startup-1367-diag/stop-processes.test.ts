@@ -25,12 +25,13 @@ function fixture(t: TestContext) {
 }
 
 test('Linux gives the matrix a run-specific client-only scope and leaves Mac argv intact', () => {
-  const argv = ['systemd-run', '--scope', '--slice=fukulow796.slice', '--unit=original.scope', '--', 'taskset', '-c', '1,3,5,9,11,13', 'node']
+  const argv = ['node', 'web/scripts/first-paint-startup-matrix.ts', 'config.json', '--rehearsal']
   assert.equal(startupCommand(argv, owner, 'darwin'), argv)
   assert.deepEqual(startupCommand(argv, owner, 'linux'), [
-    ...argv.slice(0, 3), '--unit=fukulow668-fp1367-test.scope', '--property=AllowedCPUs=1,3,5,9,11,13', ...argv.slice(4),
+    'systemd-run', '--scope', '--quiet', '--collect', '--no-ask-password', '--slice=fukulow796.slice',
+    '--unit=fukulow668-fp1367-test.scope', '--property=AllowedCPUs=1,3,5,9,11,13',
+    '--', 'taskset', '-c', '1,3,5,9,11,13', ...argv,
   ])
-  assert.throws(() => startupCommand(['node'], owner, 'linux'), /requires|needs/)
 })
 
 test('Linux teardown signals only the launcher group and verified scope PIDs', t => {

@@ -3,10 +3,10 @@ import { ownerFilter } from './ownership.ts'
 
 type Docker = (args: string[]) => string
 export const startupDockerTimeoutMs = 15_000
-export function startupDocker(args: string[], env: NodeJS.ProcessEnv,
+export function startupDocker(args: string[], env: NodeJS.ProcessEnv, timeout = startupDockerTimeoutMs,
   exec: (file: string, args: string[], options: ExecFileSyncOptionsWithStringEncoding) => string = execFileSync) {
   try {
-    return exec('docker', args, { env, encoding: 'utf8', timeout: startupDockerTimeoutMs, killSignal: 'SIGKILL',
+    return exec('docker', args, { env, encoding: 'utf8', timeout, killSignal: 'SIGKILL',
       stdio: ['ignore', 'pipe', 'pipe'] })
   } catch { throw new Error(`docker ${args[0]} ${args[1] ?? ''} failed`.trim()) }
 }

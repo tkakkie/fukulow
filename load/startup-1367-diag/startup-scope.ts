@@ -6,12 +6,9 @@ export const startupCgroup = (owner: string) => `/${measurementSlice}/${startupS
 
 export function startupCommand(argv: string[], owner: string, platform = process.platform) {
   if (platform !== 'linux') return argv
-  const unit = argv.findIndex(arg => arg.startsWith('--unit='))
-  if (argv[0] !== 'systemd-run' || !argv.includes('--scope') || unit < 0) {
-    throw new Error('Linux startup matrix needs its own systemd scope')
-  }
+  const cpus = cpuList(sets796.client)
   // The scope constrains even helpers that exit before an affinity check can see them.
-  return argv.flatMap((arg, index) => index === unit
-    ? [`--unit=${startupScope(owner)}`, `--property=AllowedCPUs=${cpuList(sets796.client)}`]
-    : [arg])
+  return ['systemd-run', '--scope', '--quiet', '--collect', '--no-ask-password',
+    `--slice=${measurementSlice}`, `--unit=${startupScope(owner)}`, `--property=AllowedCPUs=${cpus}`,
+    '--', 'taskset', '-c', cpus, ...argv]
 }

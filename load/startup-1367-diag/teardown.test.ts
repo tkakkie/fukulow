@@ -6,6 +6,10 @@ import { ownerFilter } from './ownership.ts'
 import { finishStartupTeardown, startupInterruption, startupStopSignals, teardownStartup } from './teardown.ts'
 
 const owner = 'our-run'
+function clock() {
+  let now = 0
+  return { mono: () => now, pause: async (ms: number) => { now += ms } }
+}
 
 for (const [event, detail, reason] of [
   ...startupStopSignals.map(signal => [signal, undefined, signal] as const),
@@ -27,7 +31,7 @@ for (const [event, detail, reason] of [
         return alive ? ['matrix'] : []
       },
       docker: () => '',
-      pause: async () => {},
+      ...clock(),
     })
     assert.deepEqual(problems, [])
     assert.equal(sent[0], 'SIGTERM')
@@ -68,7 +72,7 @@ test('Docker teardown removes only resources carrying the exact owner label', ()
 test('supervisor Docker cleanup gives a multi-container removal time to finish', () => {
   const args = ['rm', '-f', '-v', ...Array.from({ length: 12 }, (_, i) => `container-${i}`)]
   const env = { DOCKER_HOST: 'unix:///test.sock' }
-  assert.equal(startupDocker(args, env, (file, passed, options) => {
+  assert.equal(startupDocker(args, env, undefined, (file, passed, options) => {
     assert.equal(file, 'docker')
     assert.deepEqual(passed, args)
     assert.equal(options.env, env)
@@ -82,7 +86,7 @@ test('unconfirmed teardown keeps HOST-BUSY and a mismatched claim is never relea
   const problems = await teardownStartup(owner, {
     processes: () => ['matrix group still running'],
     docker: args => { if (args[0] === 'network') throw new Error('daemon unavailable'); return '' },
-    pause: async () => {},
+    ...clock(),
   })
   assert.match(problems.join('\n'), /matrix group still running[\s\S]*owned network listing failed/)
   let released = 0

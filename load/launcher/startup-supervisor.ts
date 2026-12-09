@@ -21,7 +21,7 @@ const { signal: stop, interrupt } = startupInterruption((event, listener) => pro
 const stopped = new Promise<void>(resolve => stop.addEventListener('abort', () => resolve(), { once: true }))
 
 const dockerEnv = { ...process.env }
-const docker = (args: string[]) => startupDocker(args, dockerEnv)
+const docker = (args: string[], timeout?: number) => startupDocker(args, dockerEnv, timeout)
 
 let group: number | undefined
 let matrixExited = false

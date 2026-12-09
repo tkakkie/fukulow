@@ -93,17 +93,22 @@ interleave A′/A″. Each group completes a replacement before advancing to the
 next arm, and reverses arm order on even rounds.
 
 Each run requires its own maintainer approval. Use a single-job queue in
-`load/launch.ts`. On Ubuntu the matrix runs in a client-only scope and
-starts Chromium through `taskset` using the #796 client CPU set. The scope
-also constrains short-lived helpers. Affinity checks cover threads in the
-scope at page creation, between scored navigations, and before cell teardown.
-A failed check marks the matrix `INVALID`. macOS uses process group teardown.
+`load/launch.ts` with the matrix command as plain Node argv, for example
+`["node", "web/scripts/first-paint-startup-matrix.ts", "config.json", "--rehearsal"]`.
+On Ubuntu the supervisor creates a run-specific systemd scope in
+`fukulow796.slice` with the #796 client CPUs. The kernel constrains every
+process in the scope, including short-lived helpers. The browser worker
+verifies thread affinity after Chromium launch, at page setup, after each
+capture, and before closing Chromium. During scored windows the five-second
+monitor checks host conditions only. A failed affinity check marks the
+matrix `INVALID`. macOS uses process group teardown.
 
 The launcher supervisor records the process group and the run's exclusive
 Docker label in the job's `*-teardown` directory. It stops the workload on
 SIGINT, SIGTERM, SIGHUP, failure, or loss of the launcher. It removes only
-containers, networks, and volumes with that run's label and checks for
-resources from Docker requests that were in flight during interruption.
+containers, networks, and volumes with that run's label. It polls for
+resources from in-flight Docker requests for 35 seconds, then makes a final
+removal and verification pass.
 The launcher releases `HOST-BUSY` after confirmed teardown. If the launcher
 dies, its supervisor can release the claim after the same checks.
 
