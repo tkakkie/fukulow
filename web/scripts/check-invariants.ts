@@ -126,6 +126,10 @@ function record(known: Known, ref: string, status: TestStatus) {
     known.set(ref, { runs: true, expect: [...(prev.expect ?? []), ...(status.expect ?? [])], refuse: prev.refuse ?? status.refuse })
 }
 
+function readTsSource(file: string): ts.SourceFile {
+  return ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true)
+}
+
 /** Collects every test definition in the repository, keyed by `path::name`, with whether CI runs it. */
 export function collectKnownTests(root: string): Known {
   const known: Known = new Map()
@@ -146,43 +150,47 @@ export function collectKnownTests(root: string): Known {
   const webFiles = walk(join(root, 'web'), skip)
   let unsafeSmoke: string | undefined
   const smokeDir = join(root, 'web/e2e')
+  const smokeSpecs = new Map<string, ts.SourceFile>()
   for (const f of existsSync(smokeDir) ? walk(smokeDir, new Set()) : []) {
+    const path = rel(f)
     // Never inspect environment files, even if one is accidentally placed in the smoke directory.
-    if (/(?:^|\/)\.env(?:\.|$)/.test(rel(f))) {
+    if (/(?:^|\/)\.env(?:\.|$)/.test(path)) {
       unsafeSmoke ??= 'environment file in web/e2e makes the entire smoke suite unverifiable'
       continue
     }
-    const safety = playwrightSafety(ts.createSourceFile(f, readFileSync(f, 'utf8'), ts.ScriptTarget.Latest, true), smokeDir)
-    if (safety && (safety.suiteWide || !/\.(test|spec)\.ts$/.test(f)))
-      unsafeSmoke ??= `${safety.reason} in ${rel(f)} makes the entire smoke suite unverifiable`
+    const source = readTsSource(f)
+    const isSpec = /\.(test|spec)\.ts$/.test(f)
+    if (isSpec) smokeSpecs.set(f, source)
+    const safety = playwrightSafety(source, smokeDir)
+    if (safety && (safety.suiteWide || !isSpec))
+      unsafeSmoke ??= `${safety.reason} in ${path} makes the entire smoke suite unverifiable`
   }
   const playwrightRefusal = playwrightCI(root) ?? playwrightConfig(root)
     ?? unsafeSmoke
   for (const f of webFiles) {
     if (!/\.(test|spec)\.ts$/.test(f)) continue
-    const src = readFileSync(f, 'utf8')
+    const source = smokeSpecs.get(f) ?? readTsSource(f)
     const path = rel(f)
-    const e2e = /^web\/e2e(?:[/-])/.test(path)
-      || ts.createSourceFile(f, src, ts.ScriptTarget.Latest, true).statements.some(isPlaywrightImport)
+    const e2e = /^web\/e2e(?:[/-])/.test(path) || source.statements.some(isPlaywrightImport)
     // e2e-compose.yml -> package script e2e:compose -> playwright.compose.config.ts -> e2e-compose.
     const refusal = path.startsWith('web/e2e-compose/') ? 'Compose-only Playwright acceptance is not PR CI'
       : !path.startsWith('web/e2e/') ? 'Playwright file is outside smoke testDir web/e2e'
       : playwrightRefusal
-    for (const t of tsTests(src, f, false, e2e)) {
+    for (const t of tsTests(source, { playwright: e2e })) {
       const status: TestStatus = e2e
         ? refusal ? { runs: false, reason: refusal }
           : t.skipped ? { runs: false, reason: t.reason ?? 'inside a skipped Playwright describe (skip/fixme/fail)' } : { runs: true }
         : t.skipped
           ? { runs: false, reason: 'skipped (skip/fixme/todo, or inside a skipped describe)' }
           : { runs: true }
-      record(known, `${rel(f)}::${t.title}`, status)
+      record(known, `${path}::${t.title}`, status)
     }
   }
   // Only top-level script tests covered by the explicit CI command count.
   const scripts = join(root, 'scripts'), ci = join(root, '.github/workflows/ci.yml')
   const scriptCI = existsSync(ci) && /^\s*run: node --test scripts\/\*\.test\.ts\s*$/m.test(readFileSync(ci, 'utf8'))
   if (existsSync(scripts)) for (const file of readdirSync(scripts).filter(f => f.endsWith('.test.ts'))) {
-    for (const t of tsTests(readFileSync(join(scripts, file), 'utf8'), file, true)) {
+    for (const t of tsTests(readTsSource(join(scripts, file)), { nodeTests: true })) {
       record(known, `scripts/${file}::${t.title}`, !scriptCI
         ? { runs: false, reason: 'script tests are not run by the CI glob' }
         : t.skipped ? { runs: false, reason: 'skipped script test' } : { runs: true })
