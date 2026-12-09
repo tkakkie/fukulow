@@ -76,20 +76,31 @@ async fn edit_and_delete_replay_keep_original_positions_with_current_message_sta
     .await
     .unwrap();
     advance_watermark(&pool, org, channel, 4).await;
+    let operation_id = Uuid::new_v4();
+    let moved = request(
+        &app,
+        "POST",
+        &format!("/api/v1/channels/{channel}/messages/{id}/move"),
+        &token,
+        json!({"operation_id": operation_id, "expected_version": 4, "topic_name": "Moved"}),
+    )
+    .await;
+    assert_eq!(moved.status(), StatusCode::OK);
+    let moved = body(moved).await;
     let scoped = crate::test_app_pool(pool.clone()).await;
     let path = format!("/api/v1/channels/{channel}/events?after_seq=0");
-    for through in [4, 5] {
-        if through == 5 {
-            append_position(&pool, org, channel, 5, "delete", id, sender).await;
+    for through in [5, 6] {
+        if through == 6 {
+            append_position(&pool, org, channel, 6, "delete", id, sender).await;
             sqlx::query(
-                "UPDATE messages SET deleted=true,version=5 WHERE organization_id=$1 AND id=$2",
+                "UPDATE messages SET deleted=true,version=6 WHERE organization_id=$1 AND id=$2",
             )
             .bind(org)
             .bind(id)
             .execute(&pool)
             .await
             .unwrap();
-            advance_watermark(&pool, org, channel, 5).await;
+            advance_watermark(&pool, org, channel, 6).await;
         }
         let http = read_events(&app, &token, &path, StatusCode::OK).await;
         let replay = authorized_replay_page(&scoped, org, (sender, 0), channel, 0, through)
@@ -116,7 +127,8 @@ async fn edit_and_delete_replay_keep_original_positions_with_current_message_sta
             (2, "reaction"),
             (3, "edit"),
             (4, "edit"),
-            (5, "delete"),
+            (5, "move"),
+            (6, "delete"),
         ];
         let events = http["events"].as_array().unwrap();
         assert_eq!(events.len(), through as usize);
@@ -126,11 +138,18 @@ async fn edit_and_delete_replay_keep_original_positions_with_current_message_sta
             if kind == "reaction" {
                 continue;
             }
+            if kind == "move" {
+                assert_eq!(event["root_id"], json!(id));
+                assert_eq!(event["operation_id"], json!(operation_id));
+                assert_eq!(event["destination_topic_id"], moved["destination_topic_id"]);
+                assert!(event.get("message").is_none());
+                continue;
+            }
             let message = &event["message"];
             assert_eq!(message["id"], json!(id));
             assert_eq!(message["created_seq"], 1);
             assert_eq!(message["version"], through);
-            if through == 5 {
+            if through == 6 {
                 assert_tombstone(message);
             } else {
                 assert_eq!(message["edited_at"], EDITED_AT);

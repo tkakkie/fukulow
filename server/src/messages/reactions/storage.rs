@@ -2,7 +2,7 @@ use fukulow_api::ReactionCount;
 use sqlx::{PgConnection, types::Json};
 use uuid::Uuid;
 
-use super::read::replay_counts_sql;
+use super::read::receipt_counts_sql;
 use super::write::Reaction;
 use crate::{
     auth::organizations::GENERATION_SQL, channels, database::InternalError, messages::MessageError,
@@ -46,7 +46,7 @@ impl Snapshot {
              FROM (SELECT 1) cfg LEFT JOIN ({access}) a ON true \
              LEFT JOIN channel_message_sequences s ON a.archived IS NOT NULL AND s.organization_id=$1 AND s.channel_id=$4 \
              LEFT JOIN messages m ON a.archived IS NOT NULL AND m.organization_id=$1 AND m.channel_id=$4 AND m.id=$5",
-            counts = replay_counts_sql("m.id"),
+            counts = receipt_counts_sql("m.id"),
         );
         let snapshot: Self = sqlx::query_as(&sql)
             .bind(request.organization)
