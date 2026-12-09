@@ -502,7 +502,7 @@ describe('createMessageLink resolution', () => {
         messageId: 'm1',
         createdSeq: 5,
         onCopied,
-        clipboard: { writeText: async () => { throw new Error('Permissions-Policy blocked') } },
+        clipboard: { writeText: async () => { throw new Error('clipboard write denied') } },
       })
       expect(outcome).toBe('fallback')
       expect(onCopied).not.toHaveBeenCalled()

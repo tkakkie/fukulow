@@ -2,6 +2,39 @@ import { expect, test } from '@playwright/test'
 import type { components } from '../src/api-schema.d.ts'
 import { createChannel, secretSafe, signInOwner } from './helpers.ts'
 
+test('one-click Message link copy succeeds under clipboard-write=(self) without opening the fallback dialog', async ({ context, page }) => {
+  await context.grantPermissions(['clipboard-write', 'clipboard-read'])
+  const org = await signInOwner(page.request)
+  const channel = await createChannel(page.request, org, `リンク1552-${crypto.randomUUID()}`)
+  const topicName = `コピー-${crypto.randomUUID().slice(0, 8)}`
+
+  const sendRes = await secretSafe(() => page.request.post(`/api/v1/orgs/${org}/channels/${channel.id}/messages`, {
+    data: {
+      client_message_id: crypto.randomUUID(),
+      body: 'ワンクリックコピーのメッセージ',
+      topic_name: topicName,
+    },
+  }))
+  expect(sendRes.status()).toBe(201)
+  const msg = await secretSafe(() => sendRes.json()) as components['schemas']['Message']
+
+  await page.goto(`/o/${org}/c/${channel.id}/t/${msg.topic_id}`)
+  const row = page.locator('article.ui-message-row', { hasText: 'ワンクリックコピーのメッセージ' })
+  await expect(row).toBeVisible()
+
+  // Permissions-Policy allows clipboard-write=(self) but keeps clipboard-read=(),
+  // so verify the real writeText path via the status announcement and absence of the fallback dialog.
+  await row.getByRole('button', { name: 'リンクをコピー', exact: true }).click()
+  await expect(page.getByRole('status')).toHaveText('リンクをコピーしました')
+  await expect(page.getByRole('dialog', { name: 'メッセージへのリンク' })).toHaveCount(0)
+
+  // Opening the canonical Message link lands on the Message with highlight.
+  await page.goto(`/o/${org}/c/${channel.id}?m=${msg.id}&s=${msg.created_seq}`)
+  const targetRow = page.locator('article.ui-message-row', { hasText: 'ワンクリックコピーのメッセージ' })
+  await expect(targetRow).toBeVisible()
+  await expect(targetRow).toHaveAttribute('aria-current', 'true')
+})
+
 test('copying a Topic Message link, moving the chain, and opening the link lands in the new Topic with highlight', async ({ page }) => {
   const org = await signInOwner(page.request)
   const channel = await createChannel(page.request, org, `リンク1552-${crypto.randomUUID()}`)
@@ -19,7 +52,17 @@ test('copying a Topic Message link, moving the chain, and opening the link lands
   expect(sendRes.status()).toBe(201)
   const msg = await secretSafe(() => sendRes.json()) as components['schemas']['Message']
 
-  // Open the Topic view and copy the Message link via the fallback dialog (Permissions-Policy blocks clipboard-write).
+  // Force the fallback dialog by stubbing navigator.clipboard.writeText to reject (Permissions-Policy now allows clipboard-write=(self)).
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: () => Promise.reject(new DOMException('Clipboard write rejected', 'NotAllowedError')),
+      },
+    })
+  })
+
+  // Open the Topic view and copy the Message link via the fallback dialog.
   await page.goto(`/o/${org}/c/${channel.id}/t/${msg.topic_id}`)
   const row = page.locator('article.ui-message-row', { hasText: '移動前トピックのメッセージ' })
   await expect(row).toBeVisible()
