@@ -23,7 +23,7 @@ export async function collectRefillEvidence(refill: Pick<Refill, 'probe'>, run: 
     return { requests: { status: 'INVALID' as const, reason: `pgbench exited unsuccessfully (${result.exitCode})` }, samples: [] };
   }
   try {
-    const samples = pgbenchTimings(result.log, count).map(ms => ({ ms }));
+    const samples = pgbenchTimings(result.log, count + 1).slice(1).map(ms => ({ ms }));
     return { requests, samples };
   } catch (error) {
     if (!(error instanceof Error)) throw error;

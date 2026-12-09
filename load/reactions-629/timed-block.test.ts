@@ -128,9 +128,11 @@ test('Ubuntu splits both WebSocket arms identically and keeps the old block resu
     assert.equal((split.records.get('bracket') as { timedMs: number }).timedMs, 18_000);
     assert.equal((split.records.get('cpu') as { maxForeignProcessCpu: number }).maxForeignProcessCpu, 15);
   }
-  const rest = fixture('A', { surface: 'rest-50' });
-  await rest.run();
-  assert.deepEqual(rest.trafficCalls, unsplit.trafficCalls);
+  for (const arm of ['A', 'B'] as const) {
+    const rest = fixture(arm, { surface: 'rest-50' });
+    await rest.run();
+    assert.deepEqual(rest.trafficCalls, unsplit.trafficCalls);
+  }
   assert.equal(replayPoints.reduce((total, { cell }) => total + replayUnitCount(cell), 0) * blockOrder.flat().length, 576);
   assert.equal(576 * count, 921_600);
 });
