@@ -50,10 +50,15 @@ function fixture(t: TestContext) {
   let restart = 0;
   let swap = '0';
   let stopWhileReadingSwap = false;
+  let stopWhileReadingCgroup = false;
   ps = '';
   const read = fs.readFileSync;
   t.mock.method(fs, 'readFileSync', (path: unknown, ...args: unknown[]) => {
-    if (path === '/proc/101/cgroup') return `0::${group}\n`;
+    if (path === '/proc/101/cgroup') {
+      if (!stopWhileReadingCgroup) return `0::${group}\n`;
+      Object.assign(state, { Status: 'exited', Running: false, Pid: 0 });
+      throw Object.assign(new Error('process exited'), { code: 'ESRCH' });
+    }
     if (path === '/proc/102/cgroup') return `0::${group}-foreign\n`;
     if (path === '/proc/101/status') return `Cpus_allowed_list:\t${cpus}\n`;
     if (path === `/sys/fs/cgroup${group}/cpuset.cpus.effective`) return cpus;
@@ -71,14 +76,11 @@ function fixture(t: TestContext) {
     assert.ok(args[3] === 'k6' || args[3] === id);
     switch (args[2]) {
       case placementInspectFormat: return JSON.stringify([state.Pid, cpus, measurementSlice, id]);
-      case '{{.State.Pid}}': return String(state.Pid);
-      case '[{{.State.Running}},{{.State.OOMKilled}},{{.RestartCount}}]':
-        return JSON.stringify([state.Running, state.OOMKilled, restart]);
       case '[{{json .State}},{{.RestartCount}}]': return JSON.stringify([state, restart]);
       default: return assert.fail(`unexpected inspect format ${args[2]}`);
     }
   };
-  const runtime = { docker, pid: () => String(state.Pid) };
+  const runtime = { docker };
   const host = cellHost({ out: '.', runtime, containers: [['k6', 'client']] });
   t.after(() => {
     host.finish();
@@ -87,7 +89,8 @@ function fixture(t: TestContext) {
   });
   return { host, state, workers: (value: string) => { ps = value; }, remove: () => { present = false; },
     restart: () => { restart++; }, useSwap: () => { swap = '4096'; },
-    stopWhileReadingSwap: () => { stopWhileReadingSwap = true; } };
+    stopWhileReadingSwap: () => { stopWhileReadingSwap = true; },
+    stopWhileReadingCgroup: () => { stopWhileReadingCgroup = true; } };
 }
 
 test('own k6 worker is allowed before CPU placement registration', t => {
@@ -146,6 +149,16 @@ test('planned k6 exit between state and cgroup reads is accepted', t => {
   stopWhileReadingSwap();
   host.sample();
   assert.deepEqual(host.finish().reasons, []);
+});
+
+test('ESRCH during a planned k6 exit is accepted after re-reading state', t => {
+  const { host, stopWhileReadingCgroup } = fixture(t);
+  host.expectStop('k6');
+  stopWhileReadingCgroup();
+  host.sample();
+  const { checks, reasons } = host.finish();
+  assert.deepEqual(reasons, []);
+  assert.partialDeepStrictEqual(checks, [{ states: [{ name: 'k6', running: false }] }]);
 });
 
 test('a planned k6 exit still reports OOM', t => {

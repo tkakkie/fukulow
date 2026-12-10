@@ -60,7 +60,8 @@ export function cellHost(o: { out: string; runtime: Pick<Runtime, 'docker'>; con
         if (swap !== 0) reasons.add(containerFailure);
       } catch (error) {
         // A planned exit can remove the cgroup after the Docker snapshot.
-        if (!stopping.has(name) || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        const { code } = error as NodeJS.ErrnoException;
+        if (!stopping.has(name) || (code !== 'ENOENT' && code !== 'ESRCH')) throw error;
         [state, restart] = readState();
         if (state.Running && !state.Restarting) throw error;
       }
