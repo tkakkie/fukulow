@@ -7,7 +7,7 @@ Related: [Setup token](accounts.md#setup).
 - Per 60 s, web/native sign-in share 20 failures per IPv4 or IPv6 /64 and 5 per normalized Account email. Password change and revoke-others each allow 3 per Session and 5 per Account (#760). Attempts reserve capacity; success releases it. Each map caps at 10,000 keys.
 - Standalone and the `none` overlay trust no forwarders by default. Opt in with both `FUKULOW_TRUSTED_PROXIES` (comma-separated IPs/CIDRs) and `FUKULOW_CLIENT_IP_HEADER`. Invalid/partial settings stop startup. CIDR prefixes are unsigned decimal without leading zeros; host bits are ignored. Mapped IPv6 peers use IPv4 budgets and match IPv4 or mapped ranges inside `::ffff:0:0/96` only.
 - Only the trusted socket peer may append or overwrite the rightmost IP in one configured header field. Missing, repeated, non-text or invalid rightmost values fall back to the peer; untrusted peers' headers are ignored.
-- `COMPOSE_PROFILES` in `.env` selects `caddy` (example default), `nginx` or `none`. Bundled profiles leave app ports unpublished; proxy/app share `edge`, app/migrate/DB share `backend`. `FUKULOW_EDGE_PREFIX` (default `172.30.94`) sets `.0/29`, gateway `.1`, proxy `.2`, app `.3`, dynamic `.4/30`. For overlap pick a free private prefix and recreate. Bundled forwarding fixes trust at `.2` with `X-Forwarded-For`.
+- `COMPOSE_PROFILES` in `.env` selects `caddy` (example default), `nginx`, `none` or `trial`. Bundled proxies leave app ports unpublished; proxy/app share `edge`, app/migrate/DB share `backend`. `FUKULOW_EDGE_PREFIX` (default `172.30.94`) sets `.0/29`, gateway `.1`, proxy `.2`, app `.3`, dynamic `.4/30`. For overlap pick a free private prefix and recreate. Bundled forwarding fixes trust at `.2` with `X-Forwarded-For`.
 - Move legacy host probes to the proxy.
 - Set a random `FUKULOW_SETUP_TOKEN` before upgrading. Missing/empty fails Compose interpolation before recreation. It gates setup only and remains required.
 - [Compose security checks](../../scripts/check-compose-security.ts) use disposable resources and ignore deployment `.env`. `CHECK_EDGE_PREFIX` sets the subnet prefix and `CHECK_COMPOSE_IMAGE` reuses an image.
@@ -22,7 +22,7 @@ Host-side examples: [nginx](../../deploy/external-nginx.conf), [Traefik](../../d
 
 ### Local HTTP trial (#809)
 
-Local evaluation only. Use [init](#releases-808) for a fresh bundled DB. Run `docker compose -p fukulow-trial -f compose.yml -f compose.trial.yml --profile trial up -d` without proxy overlays. Open `http://127.0.0.1:8080`. Compose publishes the wildcard bind on loopback.
+Local evaluation only. Run [init](#releases-808) with `--proxy trial`, then `docker compose -p fukulow-trial -f compose.yml -f compose.trial.yml up -d` without proxy overlays. Open `http://127.0.0.1:8080`.
 
 Standalone: set `FUKULOW_ADDR=127.0.0.1:8080`, `FUKULOW_HTTP_TRIAL=true` and `FUKULOW_COOKIE_SECURE=false`. Unset proxy trust and `FUKULOW_WS_ALLOWED_ORIGINS`. Host must be `localhost`, `127.0.0.1` or `[::1]` with an optional port. Cookie WebSockets require same Origin.
 
@@ -93,11 +93,12 @@ To leave bundled: stop writers, back up, restore externally, stop the bundled DB
 - The binary is PID 1, with Docker’s default SIGTERM and a 75 s stop grace (#195). It starts no children and needs no init wrapper.
 
 ### Releases (#808)
-- The maintainer limits `v*` creation/moves/deletion by ruleset and tags `vX.Y.Z` or `vX.Y.Z-pre` on `main` after successful `ci`, `e2e-compose`, `gitleaks` and `security` push runs. `release.yml` rejects other tags, off-main commits and unfinished/failed CI. Retry after CI; never move a tag.
-- Native runners build `linux/amd64` and `linux/arm64` from source without cache. Before push by digest each exact archive passes platform, non-root user, OCI label, license and Compose security checks. Only publish gets `packages: write` plus `id-token`/`attestations` for per-platform and index SBOM/provenance. A fresh runner pulls the index via `compose.yml`, verifies attestations and repeats the smoke before creating the GitHub Release with digests, migration/config changes since the prior release and generated notes.
+- A ruleset limits `v*` writes. The maintainer tags `vX.Y.Z` or `vX.Y.Z-pre` on `main` after green `ci`, `e2e-compose`, `gitleaks` and `security` push runs. `release.yml` enforces these gates. Retry after CI. Never move tags.
+- Native `linux/amd64` and `linux/arm64` builds skip cache. Push by digest follows platform, non-root, OCI label, license and Compose security checks on each archive. Only publish gets package write and attestation permissions for platform/index SBOM and provenance. A fresh runner verifies attestations and repeats the Compose smoke on the index before releasing digests, migration/config changes and notes.
 - Tags: `X.Y.Z`, plus `X.Y` and `latest` only when no newer release exists in that line or at all (`0.x` until 1.0). Pre-releases publish only `X.Y.Z-pre`. A published version tag is never overwritten.
 - Upgrade: check out the tag, set `FUKULOW_VERSION=X.Y.Z@sha256:<index>`, then follow the database upgrade above. Rollback limits: [workflow §15](../workflow.md#15-releases).
-- New bundled DB: in the Compose directory run `docker run --rm --read-only --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work <image> init --version <release-pin> [--domain HOST] [--proxy caddy|nginx|none]` with the matching image. You own `.env`; its three secrets are 32 OS-random bytes as 64 lowercase hex.
+- For a new bundled DB, run `docker run --rm --read-only --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work <image> init --version <release-pin>` in the Compose directory. `caddy` (default), `nginx` and `none` require `--domain HOST` and refuse `localhost` and its subdomains regardless of case. `--proxy trial` defaults to `localhost`. The setup token and both DB passwords each use 32 OS-random bytes in lowercase hex.
+- Init publishes a new 0600 `.env` via unnamed Linux staging or a 0600 `.env.init`. After interruption, confirm init has stopped, remove any `.env.init`, and retry only if `.env` is absent.
 
 ### Restricted access through SSH (#392; preparation for #285)
 

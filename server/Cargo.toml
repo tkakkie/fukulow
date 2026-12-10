@@ -33,6 +33,9 @@ utoipa = { version = "=6.0.0", features = ["uuid"] }
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "json"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "=1.1.6", default-features = false, features = ["fs", "std"] }
+
 [dev-dependencies]
 dhat = "0.3.3"
 fukulow-test = { path = "test-macros" }
