@@ -35,6 +35,14 @@ pub(super) fn execute(args: &[String]) -> Result<(), &'static str> {
     if !valid_domain(domain) {
         return Err("Pass --domain to a DNS hostname such as chat.example.com");
     }
+    if proxy != "trial"
+        && domain
+            .rsplit('.')
+            .next()
+            .is_some_and(|label| label.eq_ignore_ascii_case("localhost"))
+    {
+        return Err("Use --proxy trial for localhost or its subdomains");
+    }
 
     let setup_token = random_hex()?;
     let owner_password = random_hex()?;

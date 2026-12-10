@@ -16,6 +16,7 @@ const STAGED: &str = ".env.init exists; after confirming no init is running, rem
 const VERSION: &str = "Pass --version to the release's FUKULOW_VERSION (TAG@sha256: followed by 64 lowercase hex digits)";
 const DOMAIN: &str =
     "Pass --domain to your deployment hostname, or use --proxy trial for localhost";
+const LOCALHOST: &str = "Use --proxy trial for localhost or its subdomains";
 
 struct WorkDir(PathBuf);
 
@@ -147,7 +148,12 @@ fn init_writes_private_distinct_secrets() {
             "chat.example.com",
         ),
         ("022", vec!["--proxy", "trial"], "trial", "localhost"),
-        ("022", vec!["--domain", "localhost"], "caddy", "localhost"),
+        (
+            "022",
+            vec!["--proxy", "trial", "--domain", "localhost"],
+            "trial",
+            "localhost",
+        ),
     ] {
         let dir = WorkDir::new();
         let output = dir
@@ -284,6 +290,47 @@ fn init_cleans_up_after_failed_write() {
         &["Cannot write .env; check file permissions and disk space"],
     );
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[test]
+fn init_refuses_localhost_for_production_profiles() {
+    let dir = WorkDir::new();
+    for proxy in ["caddy", "nginx", "none"] {
+        for domain in ["localhost", "LOCALHOST", "app.localhost", "app.LOCALHOST"] {
+            assert_refused(
+                dir.command()
+                    .args(["--version", PIN, "--proxy", proxy, "--domain", domain])
+                    .output()
+                    .unwrap(),
+                &[LOCALHOST],
+            );
+        }
+    }
+    assert_refused(
+        dir.command()
+            .args(["--version", PIN, "--domain", "localhost"])
+            .output()
+            .unwrap(),
+        &[LOCALHOST],
+    );
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[test]
+fn init_refuses_lone_staging_file() {
+    let dir = WorkDir::new();
+    let stage = dir.0.join(".env.init");
+    let staged = b"interrupted-test-only-content";
+    fs::write(&stage, staged).unwrap();
+    assert_refused(
+        dir.command()
+            .args(["--version", PIN, "--proxy", "trial"])
+            .output()
+            .unwrap(),
+        &[STAGED],
+    );
+    assert_eq!(fs::read(&stage).unwrap(), staged);
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
 }
 
 #[test]
