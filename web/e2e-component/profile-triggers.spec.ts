@@ -101,3 +101,55 @@ for (const surface of [
     }
   })
 }
+
+test('different Mentions on consecutive lines and rows each open their own profile at 320px (#1554)', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 800 })
+  await page.goto('/e2e-component/profile-triggers.html')
+  const triggers = page.locator('#adjacent-rows button.ui-message-body__mention--interactive')
+  await expect(triggers).toHaveCount(3)
+
+  // Every point of each trigger's visible text must hit that trigger, not a neighbour's extended target.
+  const misses = await page.evaluate(() => {
+    const out: string[] = []
+    const buttons = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '#adjacent-rows button.ui-message-body__mention--interactive, #adjacent-rows button.ui-message-row__sender--interactive',
+      ),
+    )
+    for (const button of buttons) {
+      const range = document.createRange()
+      range.selectNodeContents(button)
+      for (const rect of Array.from(range.getClientRects())) {
+        for (let y = Math.ceil(rect.top) + 1; y <= Math.floor(rect.bottom) - 1; y += 2) {
+          for (const x of [rect.left + 1, (rect.left + rect.right) / 2, rect.right - 1]) {
+            const hit = document.elementFromPoint(x, y)?.closest('button')
+            if (hit !== button) out.push(`${button.textContent}@${Math.round(x)},${y} -> ${hit?.textContent ?? 'none'}`)
+          }
+        }
+      }
+    }
+    return out
+  })
+  expect(misses).toEqual([])
+
+  // Real taps on the lower edge of each visible Mention open that Mention's profile.
+  const expected = [
+    '00000000-0000-4000-8000-000000000011',
+    '00000000-0000-4000-8000-000000000012',
+    '00000000-0000-4000-8000-000000000014',
+  ]
+  for (let i = 0; i < expected.length; i++) {
+    const rect = await triggers.nth(i).evaluate((button) => {
+      const range = document.createRange()
+      range.selectNodeContents(button)
+      const r = range.getBoundingClientRect()
+      return { x: (r.left + r.right) / 2, top: r.top, bottom: r.bottom }
+    })
+    await page.mouse.click(rect.x, rect.bottom - 2)
+    await page.mouse.click(rect.x, rect.top + 2)
+  }
+  const opened = await page.evaluate(() => (window as unknown as { __openedProfiles: string[] }).__openedProfiles)
+  expect(opened).toEqual(expected.flatMap((id) => [id, id]))
+})

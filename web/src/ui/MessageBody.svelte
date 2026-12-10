@@ -80,7 +80,7 @@
   tabindex={linkTabindex}
   aria-haspopup="dialog"
   onclick={(e) => handleMentionClick(e, id)}
->{formatMention(id)}</button>{:else}<span class="ui-message-body__mention">{formatMention(id)}</span>{/if}{/snippet}
+><span class="ui-message-body__mention-label">{formatMention(id)}</span></button>{:else}<span class="ui-message-body__mention">{formatMention(id)}</span>{/if}{/snippet}
 
 {#snippet renderInline(tokens: InlineToken[])}{#each tokens as token}{#if token.type === 'text'}{token.text}{:else if token.type === 'mention'}{@render renderMention(token.id)}{:else if token.type === 'code'}<code class="ui-message-body__inline-code">{#each token.children as child}{#if child.type === 'text'}{child.text}{:else}{@render renderMention(child.id)}{/if}{/each}</code>{:else if token.type === 'link'}{@const inAppTarget = resolveInAppTarget(token.href)}{#if inAppTarget}<a
   class="ui-message-body__link"
@@ -169,6 +169,11 @@
     word-break: break-word;
     cursor: pointer;
     border-radius: var(--radius-8);
+  }
+
+  /* Positioned so the visible label paints, and is hit-tested, above a neighbouring trigger's extended target. */
+  .ui-message-body__mention-label {
+    position: relative;
   }
 
   .ui-message-body__inline-code .ui-message-body__mention--interactive,

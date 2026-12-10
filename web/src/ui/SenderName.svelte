@@ -346,6 +346,12 @@
     border-radius: var(--radius-8);
   }
 
+  /* Positioned so the visible name paints, and is hit-tested, above a neighbouring trigger's extended target. */
+  .ui-message-row__sender--interactive .ui-message-row__sender-name,
+  .ui-message-row__sender--interactive .ui-message-row__sender-status {
+    position: relative;
+  }
+
   .ui-message-row__sender--interactive:hover {
     text-decoration: underline;
   }
