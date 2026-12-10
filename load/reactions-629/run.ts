@@ -18,6 +18,7 @@ import { calibrateReplay, type ReplayArm } from './replay-calibration.ts';
 import { materializeReplay } from './replay-fixture.ts';
 import { replayPoints } from './replay-schedule.ts';
 import { archiveRuntime, armStack } from './runner-stack.ts';
+import { validateStatementFixtureCommits } from './statement-fixture-provenance.ts';
 import { ubuntuClaim } from './ubuntu-claim.ts';
 import { readArmPlacement } from './ubuntu-placement.ts';
 import { startRefillClient } from './ubuntu-refill.ts';
@@ -47,6 +48,7 @@ async function main() {
         : (mode === '--calibrate' || checkHost) && goOption === undefined))
     throw new Error(usage);
   if (candidate === config.replay.arms.B) throw new Error('Candidate must differ from the pinned baseline');
+  validateStatementFixtureCommits(candidate);
   const errors = validateConfig();
   if (errors.length) throw new Error(errors.join('\n'));
   const profile = hostProfile(process.platform);

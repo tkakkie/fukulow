@@ -1,15 +1,45 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { command } from '../slice5/stack.ts';
+import { config, type Arm, type Surface } from './config.ts';
 import { observation } from './fixtures/statement-observation.ts';
 import { bindStatements } from './statement-bindings.ts';
-import { readStatementObservation, readStatementSnapshot } from './statement-observer.ts';
+import { readStatementObservation, readStatementSnapshot, type StatementObservation } from './statement-observer.ts';
 import { matchesStatement } from './statement-sources.ts';
 
 const watermark = observation('A').entries[4].query!;
 const expireProbe = observation('A').entries[10].query!;
 const roleProbe = "SELECT $1::text IN ('owner','admin','member'), $1::text, true, NULL::uuid";
+
+// PostgreSQL 18.6 representatives from a throwaway schema using A (915aff96)
+// and B (6e76829c) SQL. The API page used extended binds and force_generic_plan.
+// Each refill page executed once with each forced mode under one prepared name.
+const captured = JSON.parse(readFileSync(new URL('fixtures/replay-page-observation.json', import.meta.url), 'utf8')) as
+  Record<Arm, StatementObservation>;
+
+for (const arm of ['A', 'B'] as const) {
+  test(`binds every replay surface against PostgreSQL's pinned arm ${arm} SQL`, () => {
+    const model = captured[arm];
+    const { surfaces } = bindStatements(arm, model);
+    const statements = config.replay.observer.statements;
+    for (const surface of Object.keys(statements) as Surface[]) {
+      const { target, support } = statements[surface];
+      assert.deepEqual(Object.keys(surfaces[surface].bindings), [
+        ...target.map(entry => entry.sql), ...support.map(entry => entry.sql),
+        ...config.replay.observer.purgerStatements[arm],
+      ]);
+    }
+    const page = model.entries.find(entry => entry.userid === model.roles.api && entry.query?.includes('WITH mention_page'))!;
+    const refill = model.entries.find(entry => entry.query?.startsWith('PREPARE refill '))!;
+    for (const surface of ['rest-50', 'rest-200', 'websocket'] as const) {
+      assert.equal(surfaces[surface].bindings[statements[surface].target[0].sql].queryid, page.queryid);
+    }
+    assert.equal(refill.calls, 2);
+    assert.equal(surfaces['shared-refill'].bindings[statements['shared-refill'].target[0].sql].queryid, refill.queryid);
+  });
+}
 
 test('binds each preregistered statement for both arms with the unrounded PostgreSQL key', () => {
   for (const arm of ['A', 'B'] as const) {
@@ -38,6 +68,14 @@ test('matches PostgreSQL 18 collapsed IN lists without overlooking other SQL cha
   const observed = 'SELECT $1::text IN ($2 /*, ... */), $3::text, $4, $5::uuid';
   assert.ok(matchesStatement(roleProbe, observed));
   assert.equal(matchesStatement(roleProbe, observed + ' WHERE $6'), false);
+});
+
+test('accepts a refill representative with SQL line comments removed', () => {
+  const model = captured.A;
+  const entries = model.entries.map(entry => entry.query?.startsWith('PREPARE refill ')
+    ? { ...entry, query: entry.query.replace(/^\s*--[^\n]*/gm, '') }
+    : entry);
+  assert.doesNotThrow(() => bindStatements('A', { ...model, entries }));
 });
 
 test('rejects page SQL drift on either arm, even when the old fragments still match', () => {
@@ -92,9 +130,12 @@ test('reads live PostgreSQL keys and normalized query text under separate roles'
   const api = name + '_api';
   const refill = name + '_refill';
   const purger = name + '_purger';
+  const observer = name + '_observer';
   const sql = (query: string, db = name) =>
     command('docker', ['exec', '-i', postgres!, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', db], query);
-  sql(`CREATE ROLE ${api}; CREATE ROLE ${refill}; CREATE ROLE ${purger}; CREATE DATABASE ${name};`, 'postgres');
+  const observe = (query: string) => sql(`SET ROLE ${observer};\n${query}`);
+  sql(`CREATE ROLE ${api}; CREATE ROLE ${refill}; CREATE ROLE ${purger};
+    CREATE ROLE ${observer} SUPERUSER; CREATE DATABASE ${name};`, 'postgres');
   try {
     sql(`CREATE EXTENSION pg_stat_statements;
       CREATE TABLE operation_receipts (organization_id uuid, created_at timestamptz);
@@ -112,7 +153,7 @@ test('reads live PostgreSQL keys and normalized query text under separate roles'
       ${roleProbe}
       \\bind 'owner'
       \\g`);
-    const observed = readStatementObservation(sql, { api, refill, purger });
+    const observed = readStatementObservation(observe, { api, refill, purger });
     const probe = observed.entries.find(row => row.query?.includes('SELECT data.expired'));
     assert.ok(probe?.query);
     assert.match(probe.query, /LIMIT \$\d+/);
@@ -128,13 +169,13 @@ test('reads live PostgreSQL keys and normalized query text under separate roles'
       ...entry, dbid: observed.dbid, userid: userids.get(entry.userid)!,
     })).filter(entry => entry.query !== watermark && entry.query !== expireProbe);
     const bound = bindStatements('A', { ...observed, entries: [...entries, mark, probe] });
-    const before = readStatementSnapshot(sql, {});
+    const before = readStatementSnapshot(observe, {});
     assert.equal(before.instance, observed.instance);
     const key = bound.surfaces['rest-50'].bindings['SELECT seq FROM channel_message_sequences'];
     assert.deepEqual(key, { dbid: observed.dbid, userid: observed.roles.api, toplevel: true, queryid: mark.queryid });
     assert.ok(before.snapshot.entries.some(entry => entry.queryid === key.queryid && entry.calls === 1 && entry.statsSince));
   } finally {
-    sql(`DROP DATABASE ${name}; DROP ROLE ${api}, ${refill}, ${purger};`, 'postgres');
+    sql(`DROP DATABASE ${name}; DROP ROLE ${api}, ${refill}, ${purger}, ${observer};`, 'postgres');
   }
 });
 
