@@ -13,6 +13,7 @@ import { pgbenchPlacement, pgbenchPlacementCommand, refillSocket } from './ubunt
 
 const separator = '\x1f';
 const q = (value: string) => "'" + value.replaceAll("'", "''") + "'";
+const emojiCount = config.replay.fixture.emoji.count;
 
 export function refillProbe(stack: Stack & HostStack, arm: Arm, fixture: ReplayFixture, page: MixedPage) {
   const { organization, subscribers } = fixture;
@@ -25,8 +26,9 @@ export function refillProbe(stack: Stack & HostStack, arm: Arm, fixture: ReplayF
     `EXECUTE recipients(${q(organization)}, ${q(channel.id)}, ${q('{' + subscribers.map(([id]) => id).join(',') + '}')},
       ${q('{' + subscribers.map(([, revision]) => revision).join(',') + '}')});`,
   ].map(line => line.replace(/\s+/g, ' '));
+  // The pinned SQL can contain line comments.
   const prepare = [`PREPARE refill (uuid,uuid,bigint,bigint,bigint) AS ${replay};`,
-    `PREPARE recipients (uuid,uuid,uuid[],bigint[]) AS ${access};`].map(line => line.replace(/\s+/g, ' '));
+    `PREPARE recipients (uuid,uuid,uuid[],bigint[]) AS ${access};`];
   const connection = ['-h', refillSocket, '-d', 'fukulow', '-U', roles.refill];
   const readArgs = ['exec', '-i', stack.db, 'psql', '-XqAtw', '-F', separator, '-v', 'ON_ERROR_STOP=1', ...connection];
   const readScript = (explain = '') =>
@@ -37,9 +39,11 @@ export function refillProbe(stack: Stack & HostStack, arm: Arm, fixture: ReplayF
     const positions = rows.split('\n').filter(Boolean).map(row => {
       const fields = row.split(separator);
       const kind = fields[arm === 'A' ? 2 : 1];
+      // A projects edited_at before the Reaction state and returns parallel arrays.
       const hydrated = arm === 'B' ? kind === 'create' && Boolean(fields[7]) :
         kind === 'create' ? Boolean(fields[12]) :
-          kind === 'reaction' && Boolean(fields[24]) && (fields[25] === 't' || JSON.parse(fields[26] || 'null')?.length === 20);
+          kind === 'reaction' && Boolean(fields[25]) && (fields[26] === 't' ||
+            [fields[27], fields[28]].every(array => array?.slice(1, -1).split(',').length === emojiCount));
       return { seq: Number(fields[0]), kind: kind === 'reaction' ? 'reaction' : 'create', hydrated, bytes: 0 } satisfies Position;
     });
     const recipients = authorization?.split('\n').map(row => row.split(separator));

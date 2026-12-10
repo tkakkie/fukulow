@@ -1,0 +1,212 @@
+{
+  "A": {
+    "instance": "7717482181364285484/1796866344.174084",
+    "dbid": 16868,
+    "observer": 16916,
+    "roles": {
+      "api": 16913,
+      "refill": 16914,
+      "purger": 16915,
+      "owner": 10
+    },
+    "entries": [
+      {
+        "dbid": 16868,
+        "userid": 16913,
+        "toplevel": true,
+        "queryid": "-5034671120993961961",
+        "calls": 1,
+        "query": "WITH fukulow_context AS MATERIALIZED (SELECT set_config($3, $1::uuid::text, $4) AS id) SELECT data.* FROM fukulow_context CROSS JOIN LATERAL (SELECT * FROM (WITH timeout AS MATERIALIZED (SELECT set_config($5, $6, $7), set_config($8, $9, $10)) SELECT pg_advisory_xact_lock_shared(hashtextextended($1::uuid::text || $11 || $2::uuid::text, $12)) FROM timeout) scoped WHERE fukulow_context.id IS NOT NULL OFFSET $13) data"
+      },
+      {
+        "dbid": 16868,
+        "userid": 16914,
+        "toplevel": true,
+        "queryid": "6852573157923273967",
+        "calls": 1,
+        "query": "PREPARE recipients (uuid,uuid,uuid[],bigint[]) AS WITH fukulow_context AS MATERIALIZED (SELECT set_config($1, $2::uuid::text, $3) AS id) SELECT data.* FROM fukulow_context CROSS JOIN LATERAL (SELECT * FROM (SELECT v.id,v.membership_revision,v.visible FROM UNNEST($4::uuid[], $5::bigint[]) candidate(id,revision) CROSS JOIN LATERAL (SELECT u.id, u.membership_revision, EXISTS (SELECT $6 FROM channels c WHERE c.organization_id = $7 AND c.id = $8 AND ((c.kind=$9 AND c.visibility = $10 AND u.role IN ($11 /*, ... */)) OR (u.role IN ($12 /*, ... */) AND EXISTS (SELECT $13 FROM channel_members cm WHERE cm.organization_id = c.organization_id AND cm.channel_id = c.id AND cm.member_id = u.id AND cm.membership_revision = u.membership_revision AND (c.kind=$14 OR u.id IN(c.lower_member_id,c.higher_member_id)))))) AS visible FROM (SELECT id, membership_revision, role FROM users WHERE organization_id = $15 AND deactivated_at IS NULL AND id = candidate.id AND membership_revision = candidate.revision) u OFFSET $16) v) scoped WHERE fukulow_context.id IS NOT NULL OFFSET $17) data"
+      },
+      {
+        "dbid": 16868,
+        "userid": 16913,
+        "toplevel": true,
+        "queryid": "-463253930458960432",
+        "calls": 1,
+        "query": "SELECT seq FROM channel_message_sequences WHERE organization_id = $1 AND channel_id = $2"
+      },
+      {
+        "dbid": 16868,
+        "userid": 16913,
+        "toplevel": true,
+        "queryid": "-487019095427714024",
+        "calls": 1,
+        "query": "WITH fukulow_context AS MATERIALIZED (SELECT set_config($1, $2::uuid::text, $3) AS id) SELECT data.* FROM fukulow_context CROSS JOIN LATERAL (SELECT * FROM (SELECT (SELECT visible FROM (SELECT u.id, u.membership_revision, EXISTS (SELECT $4 FROM channels c WHERE c.organization_id = $5 AND c.id = $6 AND ((c.kind=$7 AND c.visibility = $8 AND u.role IN ($9 /*, ... */)) OR (u.role IN ($10 /*, ... */) AND EXISTS (SELECT $11 FROM channel_members cm WHERE cm.organization_id = c.organization_id AND cm.channel_id = c.id AND cm.member_id = u.id AND cm.membership_revision = u.membership_revision AND (c.kind=$12 OR u.id IN(c.lower_member_id,c.higher_member_id)))))) AS visible FROM (SELECT id, membership_revision, role FROM users WHERE organization_id = $13 AND deactivated_at IS NULL AND id = $14 AND membership_revision = $15) u) visibility) AS visible, (SELECT history_generation FROM organizations WHERE organization_id=$16) AS history_generation) scoped WHERE fukulow_context.id IS NOT NULL OFFSET $17) data"
+      },
+      {
+        "dbid": 16868,
+        "userid": 16915,
+        "toplevel": true,
+        "queryid": "7201642221780835590",
+        "calls": 1,
+        "query": "WITH expired AS MATERIALIZED (SELECT ctid FROM operation_receipts WHERE organization_id=$1 AND created_at <= now() - $2::interval ORDER BY created_at, actor, operation_id LIMIT $3 FOR UPDATE SKIP LOCKED) DELETE FROM operation_receipts r WHERE r.organization_id=$1 AND r.ctid = ANY(ARRAY(SELECT ctid FROM expired)) AND EXISTS (SELECT $4 FROM expired)"
+      },
+      {
+        "dbid": 16868,
+        "userid": 16913,
+        "toplevel": true,
+        "queryid": "8403859571464491714",
+        "calls": 1,
+        "query": "SELECT s.account_id, u.id, u.name, u.role, o.name, u.membership_revision FROM account_sessions s LEFT JOIN users u ON u.account_id = s.account_id AND u.organization_id = $2 AND u.deactivated_at IS NULL LEFT JOIN organizations o ON o.organization_id = u.organization_id WHERE s.token_hash = $1 AND s.expires_at > now()"
+      },
+      {
+        "dbid": 16868,
+        "userid": 16913,
+        "toplevel": true,
+        "queryid": "452816842970035034",
+        "calls": 1,
+        "query": "WITH fukulow_context AS MATERIALIZED (SELECT set_config($1, $2::uuid::text, $3) AS id) SELECT data.* FROM fukulow_context CROSS JOIN LATERAL (SELECT * FROM (SELECT COALESCE((c.kind=$4 AND c.visibility=$5 AND u.role IN ($6 /*, ... */)) OR (u.role IN ($7 /*, ... */) AND cm.grant_id IS NOT NULL AND (c.kind=$8 OR u.id IN(c.lower_member_id,c.higher_member_id))), $9),\n        CASE WHEN c.visibility=$10 AND u.role IN ($11 /*, ... */) THEN $12 ELSE cm.grant_id END, u.id IS NOT NULL, r.n\n        FROM unnest($13::uuid[], $14::bigint[], $15::uuid[]) WITH ORDINALITY r(member_id,revision,channel_id,n)\n        LEFT JOIN LATERAL (SELECT id, membership_revision, role FROM users WHERE organization_id = $16 AND deactivated_at IS NULL AND id = r.member_id AND membership_revision = r.revision OFFSET $17) u ON $18\n        LEFT JOIN channels c ON c.organization_id=$19 AND c.id=r.channel_id AND u.id IS NOT NULL\n        LEFT JOIN LATERAL (SELECT grant_id FROM channel_members WHERE organization_id=$20 AND channel_id=r.channel_id AND member_id=r.member_id AND membership_revision=r.revision AND u.id IS NOT NULL AND c.id IS NOT NULL OFFSET $21) cm ON $22\n        ORDER BY r.n) scoped WHERE fukulow_context.id IS NOT NULL OFFSET $23) data ORDER BY n"
+      },
+      {
+        "dbid": 16868,
+        "userid": 16915,
+        "toplevel": true,
+        "queryid": "-3483160052065382515",
+        "calls": 1,
+        "query": "WITH fukulow_context AS MATERIALIZED (\n    SELECT set_config($4, $1::uuid::text, $5) AS id,\n           set_config($6, $3, $7) AS timeout\n)\nSELECT data.expired FROM fukulow_context CROSS JOIN LATERAL (\n    SELECT COALESCE((\n        SELECT created_at FROM operation_receipts\n        WHERE organization_id=$1\n        ORDER BY created_at LIMIT $8\n    ) <= now() - $2::interval, $9) AS expired\n    WHERE fukulow_context.id IS NOT NULL OFFSET $10\n) data"
+      },
+      {
+        "dbid": 16868,
+        "userid": 16915,
+        "toplevel": true,
+        "queryid": "-589843459079107894",
+        "calls": 1,
+        "query": "SELECT public.fukulow_receipt_discovery_organizations($1)"
+      },
+      {
+        "dbid": 16868,
+        "userid": 16913,
+        "toplevel": true,
+        "queryid": "-2366185834399762776",
+        "calls": 1,
+        "query": "WITH fukulow_context AS MATERIALIZED (SELECT set_config($1, $2::uuid::text, $3) AS id) SELECT data.* FROM fukulow_context CROSS JOIN LATERAL (SELECT * FROM (WITH mention_page AS MATERIALIZED (WITH access AS MATERIALIZED (SELECT (SELECT visible FROM (SELECT u.id, u.membership_revision, EXISTS (SELECT $4 FROM channels c WHERE c.organization_id = $5 AND c.id = $6 AND ((c.kind=$7 AND c.visibility = $8 AND u.role IN ($9 /*, ... */)) OR (u.role IN ($10 /*, ... */) AND EXISTS (SELECT $11 FROM channel_members cm WHERE cm.organization_id = c.organization_id AND cm.channel_id = c.id AND cm.member_id = u.id AND cm.membership_revision = u.membership_revision AND (c.kind=$12 OR u.id IN(c.lower_member_id,c.higher_member_id)))))) AS visible FROM (SELECT id, membership_revision, role FROM users WHERE organization_id = $13 AND deactivated_at IS NULL AND id = $14 AND membership_revision = $15) u) visibility) AS visible) SELECT access.visible,m.* FROM access LEFT JOIN LATERAL (WITH candidates AS (\n            (SELECT organization_id, channel_id, seq AS event_seq, $16::text AS kind,\n                $17::uuid AS message_id, $18::uuid AS source_topic_id,\n                $19::uuid AS destination_topic_id, $20::uuid AS operation_id,\n                $21::uuid AS actor_member_id, $22::text AS emoji, $23::boolean AS present\n             FROM messages\n             WHERE organization_id=$24 AND channel_id=$25 AND seq>$26 AND seq<=$27 AND access.visible\n             ORDER BY seq LIMIT ($28+$29))\n            UNION ALL\n            (SELECT organization_id, channel_id, event_seq, kind, message_id,\n                source_topic_id, destination_topic_id, operation_id, sender, emoji, present\n             FROM channel_log\n             WHERE organization_id=$30 AND channel_id=$31 AND event_seq>$32 AND event_seq<=$33 AND access.visible\n             ORDER BY event_seq LIMIT ($34+$35))\n            ORDER BY event_seq LIMIT ($36+$37)\n        ), log_page AS MATERIALIZED (\n            SELECT *, lead(event_seq) OVER (ORDER BY event_seq) = event_seq AS duplicate\n            FROM candidates ORDER BY event_seq LIMIT $38\n        ), targets AS MATERIALIZED (\n            SELECT DISTINCT message_id AS id, channel_id FROM log_page WHERE kind=$39\n        ), reaction_counts AS MATERIALIZED (\n            SELECT message_id, array_agg(emoji ORDER BY emoji COLLATE \"C\") AS emojis,\n                             array_agg(count ORDER BY emoji COLLATE \"C\") AS counts\n         FROM message_reaction_counts batch_counts\n         WHERE organization_id=$40 AND message_id=ANY(ARRAY(SELECT id FROM targets))\n         GROUP BY message_id\n        ), reaction_states AS MATERIALIZED (\n            SELECT t.id, m.reactions_version, m.deleted,\n                CASE WHEN summary.message_id IS NULL THEN ARRAY[]::text[] ELSE summary.emojis END AS emojis,\n                CASE WHEN summary.message_id IS NULL THEN ARRAY[]::bigint[] ELSE summary.counts END AS counts\n            FROM targets t\n            -- Targets are unique by id in this single Channel. Counts group only\n            -- those ids, so FULL JOIN keeps exactly one row per target and rules out nested loops.\n            FULL JOIN reaction_counts summary ON summary.message_id=t.id\n            CROSS JOIN LATERAL (\n                SELECT reactions_version, deleted FROM messages\n                WHERE organization_id=$41 AND id=t.id AND channel_id=t.channel_id OFFSET $42\n            ) m\n        )\n        SELECT l.event_seq,l.duplicate,l.kind,l.message_id,l.source_topic_id,l.destination_topic_id,l.operation_id,\n            l.actor_member_id,l.emoji,l.present,l.channel_id AS log_channel_id,\n            m.reactions_version AS state_reactions_version,m.id,m.channel_id,m.seq,m.version,m.deleted,m.client_message_id,m.sender,m.body,m.topic_id,\n            m.reply_to_id AS reply_to,m.reply_root_id,\n            to_char(m.created_at AT TIME ZONE $43,$44) AS created_at,\n            to_char(m.edited_at AT TIME ZONE $45,$46) AS edited_at,\n            s.reactions_version AS current_reactions_version, s.deleted AS reaction_deleted,\n            CASE WHEN l.kind=$47 OR s.id IS NOT NULL THEN s.emojis\n                 WHEN m.reactions_version > $48 AND NOT m.deleted\n                 THEN COALESCE(fallback.emojis, ARRAY[]::text[]) END AS reaction_emojis,\n            CASE WHEN l.kind=$49 OR s.id IS NOT NULL THEN s.counts\n                 WHEN m.reactions_version > $50 AND NOT m.deleted\n                 THEN COALESCE(fallback.counts, ARRAY[]::bigint[]) END AS reaction_counts\n        FROM log_page l LEFT JOIN LATERAL (\n            SELECT * FROM messages\n            WHERE organization_id=l.organization_id AND channel_id=l.channel_id AND seq=l.event_seq AND l.kind=$51\n            UNION ALL\n            SELECT * FROM messages mutation_message\n            WHERE organization_id=l.organization_id AND channel_id=l.channel_id AND id=l.message_id\n                AND l.kind IN ($52 /*, ... */)\n            OFFSET $53\n        ) m ON $54\n        FULL JOIN reaction_states s ON s.id=CASE WHEN l.kind=$55 THEN l.message_id ELSE m.id END\n        CROSS JOIN LATERAL (SELECT array_agg(emoji ORDER BY emoji COLLATE \"C\") AS emojis,\n                             array_agg(count ORDER BY emoji COLLATE \"C\") AS counts\n        FROM (SELECT emoji, count FROM message_reaction_counts\n              WHERE s.id IS NULL AND m.reactions_version > $56 AND NOT m.deleted\n                AND organization_id=$57 AND message_id=m.id OFFSET $58) counts) fallback\n        ORDER BY l.event_seq) m ON $59 ORDER BY m.event_seq) SELECT p.*, (SELECT history_generation FROM organizations WHERE organization_id=$60) AS history_generation, COALESCE(ms.mentions,$61::jsonb)::text AS mentions FROM mention_page p LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object($62,mm.member_id,$63,u.name) ORDER BY mm.member_id) AS mentions FROM (SELECT organization_id,member_id FROM message_mentions WHERE organization_id=$64 AND channel_id=p.channel_id AND message_id=p.id AND NOT p.deleted OFFSET $65) mm CROSS JOIN LATERAL (SELECT name FROM (SELECT organization_id,id,name FROM users WHERE organization_id=$66) identity WHERE identity.organization_id=mm.organization_id AND identity.id=mm.member_id OFFSET $67) u) ms ON $68 ORDER BY p.event_seq) scoped WHERE fukulow_context.id IS NOT NULL OFFSET $69) data ORDER BY event_seq"
+      },
+      {
+        "dbid": 16868,
+        "userid": 16913,
+        "toplevel": true,
+        "queryid": "3709416994795653345",
+        "calls": 1,
+        "query": "WITH fukulow_context AS MATERIALIZED (SELECT set_config($1, $2::uuid::text, $3) AS id) SELECT data.* FROM fukulow_context CROSS JOIN LATERAL (SELECT * FROM (SELECT visible FROM (SELECT u.id, u.membership_revision, EXISTS (SELECT $4 FROM channels c WHERE c.organization_id = $5 AND c.id = $6 AND ((c.kind=$7 AND c.visibility = $8 AND u.role IN ($9 /*, ... */)) OR (u.role IN ($10 /*, ... */) AND EXISTS (SELECT $11 FROM channel_members cm WHERE cm.organization_id = c.organization_id AND cm.channel_id = c.id AND cm.member_id = u.id AND cm.membership_revision = u.membership_revision AND (c.kind=$12 OR u.id IN(c.lower_member_id,c.higher_member_id)))))) AS visible FROM (SELECT id, membership_revision, role FROM users WHERE organization_id = $13 AND deactivated_at IS NULL AND id = $14 AND membership_revision = $15) u) visibility) scoped WHERE fukulow_context.id IS NOT NULL OFFSET $16) data"
+      },
+      {
+        "dbid": 16868,
+        "userid": 16914,
+        "toplevel": true,
+        "queryid": "495172503310279079",
+        "calls": 2,
+        "query": "PREPARE refill (uuid,uuid,bigint,bigint,bigint) AS WITH fukulow_context AS MATERIALIZED (SELECT set_config($1, $2::uuid::text, $3) AS id) SELECT data.* FROM fukulow_context CROSS JOIN LATERAL (SELECT * FROM (WITH mention_page AS MATERIALIZED (WITH candidates AS (\n            (SELECT organization_id, channel_id, seq AS event_seq, $4::text AS kind,\n                $5::uuid AS message_id, $6::uuid AS source_topic_id,\n                $7::uuid AS destination_topic_id, $8::uuid AS operation_id,\n                $9::uuid AS actor_member_id, $10::text AS emoji, $11::boolean AS present\n             FROM messages\n             WHERE organization_id=$12 AND channel_id=$13 AND seq>$14 AND seq<=$15 \n             ORDER BY seq LIMIT ($16+$17))\n            UNION ALL\n            (SELECT organization_id, channel_id, event_seq, kind, message_id,\n                source_topic_id, destination_topic_id, operation_id, sender, emoji, present\n             FROM channel_log\n             WHERE organization_id=$18 AND channel_id=$19 AND event_seq>$20 AND event_seq<=$21 \n             ORDER BY event_seq LIMIT ($22+$23))\n            ORDER BY event_seq LIMIT ($24+$25)\n        ), log_page AS MATERIALIZED (\n            SELECT *, lead(event_seq) OVER (ORDER BY event_seq) = event_seq AS duplicate\n            FROM candidates ORDER BY event_seq LIMIT $26\n        ), targets AS MATERIALIZED (\n            SELECT DISTINCT message_id AS id, channel_id FROM log_page WHERE kind=$27\n        ), reaction_counts AS MATERIALIZED (\n            SELECT message_id, array_agg(emoji ORDER BY emoji COLLATE \"C\") AS emojis,\n                             array_agg(count ORDER BY emoji COLLATE \"C\") AS counts\n         FROM message_reaction_counts batch_counts\n         WHERE organization_id=$28 AND message_id=ANY(ARRAY(SELECT id FROM targets))\n         GROUP BY message_id\n        ), reaction_states AS MATERIALIZED (\n            SELECT t.id, m.reactions_version, m.deleted,\n                CASE WHEN summary.message_id IS NULL THEN ARRAY[]::text[] ELSE summary.emojis END AS emojis,\n                CASE WHEN summary.message_id IS NULL THEN ARRAY[]::bigint[] ELSE summary.counts END AS counts\n            FROM targets t\n            -- Targets are unique by id in this single Channel. Counts group only\n            -- those ids, so FULL JOIN keeps exactly one row per target and rules out nested loops.\n            FULL JOIN reaction_counts summary ON summary.message_id=t.id\n            CROSS JOIN LATERAL (\n                SELECT reactions_version, deleted FROM messages\n                WHERE organization_id=$29 AND id=t.id AND channel_id=t.channel_id OFFSET $30\n            ) m\n        )\n        SELECT l.event_seq,l.duplicate,l.kind,l.message_id,l.source_topic_id,l.destination_topic_id,l.operation_id,\n            l.actor_member_id,l.emoji,l.present,l.channel_id AS log_channel_id,\n            m.reactions_version AS state_reactions_version,m.id,m.channel_id,m.seq,m.version,m.deleted,m.client_message_id,m.sender,m.body,m.topic_id,\n            m.reply_to_id AS reply_to,m.reply_root_id,\n            to_char(m.created_at AT TIME ZONE $31,$32) AS created_at,\n            to_char(m.edited_at AT TIME ZONE $33,$34) AS edited_at,\n            s.reactions_version AS current_reactions_version, s.deleted AS reaction_deleted,\n            CASE WHEN l.kind=$35 OR s.id IS NOT NULL THEN s.emojis\n                 WHEN m.reactions_version > $36 AND NOT m.deleted\n                 THEN COALESCE(fallback.emojis, ARRAY[]::text[]) END AS reaction_emojis,\n            CASE WHEN l.kind=$37 OR s.id IS NOT NULL THEN s.counts\n                 WHEN m.reactions_version > $38 AND NOT m.deleted\n                 THEN COALESCE(fallback.counts, ARRAY[]::bigint[]) END AS reaction_counts\n        FROM log_page l LEFT JOIN LATERAL (\n            SELECT * FROM messages\n            WHERE organization_id=l.organization_id AND channel_id=l.channel_id AND seq=l.event_seq AND l.kind=$39\n            UNION ALL\n            SELECT * FROM messages mutation_message\n            WHERE organization_id=l.organization_id AND channel_id=l.channel_id AND id=l.message_id\n                AND l.kind IN ($40 /*, ... */)\n            OFFSET $41\n        ) m ON $42\n        FULL JOIN reaction_states s ON s.id=CASE WHEN l.kind=$43 THEN l.message_id ELSE m.id END\n        CROSS JOIN LATERAL (SELECT array_agg(emoji ORDER BY emoji COLLATE \"C\") AS emojis,\n                             array_agg(count ORDER BY emoji COLLATE \"C\") AS counts\n        FROM (SELECT emoji, count FROM message_reaction_counts\n              WHERE s.id IS NULL AND m.reactions_version > $44 AND NOT m.deleted\n                AND organization_id=$45 AND message_id=m.id OFFSET $46) counts) fallback\n        ORDER BY l.event_seq) SELECT p.*, (SELECT history_generation FROM organizations WHERE organization_id=$47) AS history_generation, COALESCE(ms.mentions,$48::jsonb)::text AS mentions FROM mention_page p LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object($49,mm.member_id,$50,u.name) ORDER BY mm.member_id) AS mentions FROM (SELECT organization_id,member_id FROM message_mentions WHERE organization_id=$51 AND channel_id=p.channel_id AND message_id=p.id AND NOT p.deleted OFFSET $52) mm CROSS JOIN LATERAL (SELECT name FROM (SELECT organization_id,id,name FROM users WHERE organization_id=$53) identity WHERE identity.organization_id=mm.organization_id AND identity.id=mm.member_id OFFSET $54) u) ms ON $55 ORDER BY p.event_seq) scoped WHERE fukulow_context.id IS NOT NULL OFFSET $56) data ORDER BY event_seq"
+      }
+    ]
+  },
+  "B": {
+    "instance": "7717482181364285484/1796866344.174084",
+    "dbid": 16966,
+    "observer": 16916,
+    "roles": {
+      "api": 16913,
+      "refill": 16914,
+      "purger": 16915,
+      "owner": 10
+    },
+    "entries": [
+      {
+        "dbid": 16966,
+        "userid": 16914,
+        "toplevel": true,
+        "queryid": "8922905391856946894",
+        "calls": 2,
+        "query": "PREPARE refill (uuid,uuid,bigint,bigint,bigint) AS WITH fukulow_context AS MATERIALIZED (SELECT set_config($6, $1::uuid::text, $7) AS id) SELECT data.* FROM fukulow_context CROSS JOIN LATERAL (SELECT * FROM (WITH mention_page AS MATERIALIZED (WITH log_page AS MATERIALIZED (\n            SELECT organization_id, channel_id, event_seq, kind, message_id, source_topic_id, destination_topic_id, operation_id FROM channel_log\n            WHERE organization_id=$1 AND channel_id=$2 AND event_seq>$3 AND event_seq<=$4\n            ORDER BY event_seq LIMIT $5\n        )\n        SELECT l.event_seq,l.kind,l.message_id,l.source_topic_id,l.destination_topic_id,l.operation_id,\n            l.channel_id AS log_channel_id,m.id,m.channel_id,m.seq,m.version,m.deleted,m.client_message_id,m.sender,m.body,m.topic_id,\n            m.reply_to_id AS reply_to,m.reply_root_id,\n            to_char(m.created_at AT TIME ZONE $8,$9) AS created_at\n        FROM log_page l LEFT JOIN LATERAL (\n            SELECT * FROM messages\n            WHERE organization_id=l.organization_id AND channel_id=l.channel_id AND id=l.message_id AND l.kind=$10\n            OFFSET $11\n        ) m ON $12\n        ORDER BY l.event_seq), mention_sets AS (SELECT mm.message_id, jsonb_agg(jsonb_build_object($13,mm.member_id,$14,u.name) ORDER BY mm.member_id) AS mentions FROM mention_page p JOIN message_mentions mm ON mm.organization_id=$1 AND mm.channel_id=p.channel_id AND mm.message_id=p.id AND NOT p.deleted JOIN (SELECT organization_id,id,name FROM users WHERE organization_id=$1) u ON u.organization_id=mm.organization_id AND u.id=mm.member_id GROUP BY mm.message_id) SELECT p.*, (SELECT history_generation FROM organizations WHERE organization_id=$1) AS history_generation, COALESCE(ms.mentions,$15::jsonb)::text AS mentions FROM mention_page p LEFT JOIN mention_sets ms ON ms.message_id=p.id ORDER BY p.event_seq) scoped WHERE fukulow_context.id IS NOT NULL OFFSET $16) data ORDER BY event_seq"
+      },
+      {
+        "dbid": 16966,
+        "userid": 16913,
+        "toplevel": true,
+        "queryid": "452816842970035034",
+        "calls": 1,
+        "query": "WITH fukulow_context AS MATERIALIZED (SELECT set_config($1, $2::uuid::text, $3) AS id) SELECT data.* FROM fukulow_context CROSS JOIN LATERAL (SELECT * FROM (SELECT COALESCE((c.kind=$4 AND c.visibility=$5 AND u.role IN ($6 /*, ... */)) OR (u.role IN ($7 /*, ... */) AND cm.grant_id IS NOT NULL AND (c.kind=$8 OR u.id IN(c.lower_member_id,c.higher_member_id))), $9),\n        CASE WHEN c.visibility=$10 AND u.role IN ($11 /*, ... */) THEN $12 ELSE cm.grant_id END, u.id IS NOT NULL, r.n\n        FROM unnest($13::uuid[], $14::bigint[], $15::uuid[]) WITH ORDINALITY r(member_id,revision,channel_id,n)\n        LEFT JOIN LATERAL (SELECT id, membership_revision, role FROM users WHERE organization_id = $16 AND deactivated_at IS NULL AND id = r.member_id AND membership_revision = r.revision OFFSET $17) u ON $18\n        LEFT JOIN channels c ON c.organization_id=$19 AND c.id=r.channel_id AND u.id IS NOT NULL\n        LEFT JOIN LATERAL (SELECT grant_id FROM channel_members WHERE organization_id=$20 AND channel_id=r.channel_id AND member_id=r.member_id AND membership_revision=r.revision AND u.id IS NOT NULL AND c.id IS NOT NULL OFFSET $21) cm ON $22\n        ORDER BY r.n) scoped WHERE fukulow_context.id IS NOT NULL OFFSET $23) data ORDER BY n"
+      },
+      {
+        "dbid": 16966,
+        "userid": 16913,
+        "toplevel": true,
+        "queryid": "-5034671120993961961",
+        "calls": 1,
+        "query": "WITH fukulow_context AS MATERIALIZED (SELECT set_config($3, $1::uuid::text, $4) AS id) SELECT data.* FROM fukulow_context CROSS JOIN LATERAL (SELECT * FROM (WITH timeout AS MATERIALIZED (SELECT set_config($5, $6, $7), set_config($8, $9, $10)) SELECT pg_advisory_xact_lock_shared(hashtextextended($1::uuid::text || $11 || $2::uuid::text, $12)) FROM timeout) scoped WHERE fukulow_context.id IS NOT NULL OFFSET $13) data"
+      },
+      {
+        "dbid": 16966,
+        "userid": 16913,
+        "toplevel": true,
+        "queryid": "3709416994795653345",
+        "calls": 1,
+        "query": "WITH fukulow_context AS MATERIALIZED (SELECT set_config($1, $2::uuid::text, $3) AS id) SELECT data.* FROM fukulow_context CROSS JOIN LATERAL (SELECT * FROM (SELECT visible FROM (SELECT u.id, u.membership_revision, EXISTS (SELECT $4 FROM channels c WHERE c.organization_id = $5 AND c.id = $6 AND ((c.kind=$7 AND c.visibility = $8 AND u.role IN ($9 /*, ... */)) OR (u.role IN ($10 /*, ... */) AND EXISTS (SELECT $11 FROM channel_members cm WHERE cm.organization_id = c.organization_id AND cm.channel_id = c.id AND cm.member_id = u.id AND cm.membership_revision = u.membership_revision AND (c.kind=$12 OR u.id IN(c.lower_member_id,c.higher_member_id)))))) AS visible FROM (SELECT id, membership_revision, role FROM users WHERE organization_id = $13 AND deactivated_at IS NULL AND id = $14 AND membership_revision = $15) u) visibility) scoped WHERE fukulow_context.id IS NOT NULL OFFSET $16) data"
+      },
+      {
+        "dbid": 16966,
+        "userid": 16915,
+        "toplevel": true,
+        "queryid": "-2177710308251943677",
+        "calls": 1,
+        "query": "WITH expired AS MATERIALIZED (SELECT actor, operation_id FROM operation_receipts WHERE organization_id=$1 AND created_at <= now() - $2::interval ORDER BY created_at, actor, operation_id LIMIT $3 FOR UPDATE SKIP LOCKED) DELETE FROM operation_receipts r USING expired e WHERE r.organization_id=$1 AND r.actor=e.actor AND r.operation_id=e.operation_id"
+      },
+      {
+        "dbid": 16966,
+        "userid": 16915,
+        "toplevel": true,
+        "queryid": "-1637095381826418168",
+        "calls": 1,
+        "query": "SELECT public.fukulow_next_maintenance_organization($1)"
+      },
+      {
+        "dbid": 16966,
+        "userid": 16913,
+        "toplevel": true,
+        "queryid": "-463253930458960432",
+        "calls": 1,
+        "query": "SELECT seq FROM channel_message_sequences WHERE organization_id = $1 AND channel_id = $2"
+      },
+      {
+        "dbid": 16966,
+        "userid": 16913,
+        "toplevel": true,
+        "queryid": "8403859571464491714",
+        "calls": 1,
+        "query": "SELECT s.account_id, u.id, u.name, u.role, o.name, u.membership_revision FROM account_sessions s LEFT JOIN users u ON u.account_id = s.account_id AND u.organization_id = $2 AND u.deactivated_at IS NULL LEFT JOIN organizations o ON o.organization_id = u.organization_id WHERE s.token_hash = $1 AND s.expires_at > now()"
+      },
+      {
+        "dbid": 16966,
+        "userid": 16913,
+        "toplevel": true,
+        "queryid": "-976733386043997919",
+        "calls": 1,
+        "query": "WITH fukulow_context AS MATERIALIZED (SELECT set_config($1, $2::uuid::text, $3) AS id) SELECT data.* FROM fukulow_context CROSS JOIN LATERAL (SELECT * FROM (WITH mention_page AS MATERIALIZED (WITH access AS MATERIALIZED (SELECT (SELECT visible FROM (SELECT u.id, u.membership_revision, EXISTS (SELECT $4 FROM channels c WHERE c.organization_id = $5 AND c.id = $6 AND ((c.kind=$7 AND c.visibility = $8 AND u.role IN ($9 /*, ... */)) OR (u.role IN ($10 /*, ... */) AND EXISTS (SELECT $11 FROM channel_members cm WHERE cm.organization_id = c.organization_id AND cm.channel_id = c.id AND cm.member_id = u.id AND cm.membership_revision = u.membership_revision AND (c.kind=$12 OR u.id IN(c.lower_member_id,c.higher_member_id)))))) AS visible FROM (SELECT id, membership_revision, role FROM users WHERE organization_id = $13 AND deactivated_at IS NULL AND id = $14 AND membership_revision = $15) u) visibility) AS visible) SELECT access.visible,m.* FROM access LEFT JOIN LATERAL (WITH log_page AS MATERIALIZED (\n            SELECT organization_id, channel_id, event_seq, kind, message_id, source_topic_id, destination_topic_id, operation_id FROM channel_log\n            WHERE organization_id=$16 AND channel_id=$17 AND event_seq>$18 AND event_seq<=$19 AND access.visible\n            ORDER BY event_seq LIMIT $20\n        )\n        SELECT l.event_seq,l.kind,l.message_id,l.source_topic_id,l.destination_topic_id,l.operation_id,\n            l.channel_id AS log_channel_id,m.id,m.channel_id,m.seq,m.version,m.deleted,m.client_message_id,m.sender,m.body,m.topic_id,\n            m.reply_to_id AS reply_to,m.reply_root_id,\n            to_char(m.created_at AT TIME ZONE $21,$22) AS created_at\n        FROM log_page l LEFT JOIN LATERAL (\n            SELECT * FROM messages\n            WHERE organization_id=l.organization_id AND channel_id=l.channel_id AND id=l.message_id AND l.kind=$23\n            OFFSET $24\n        ) m ON $25\n        ORDER BY l.event_seq) m ON $26 ORDER BY m.event_seq), mention_sets AS (SELECT mm.message_id, jsonb_agg(jsonb_build_object($27,mm.member_id,$28,u.name) ORDER BY mm.member_id) AS mentions FROM mention_page p JOIN message_mentions mm ON mm.organization_id=$29 AND mm.channel_id=p.channel_id AND mm.message_id=p.id AND NOT p.deleted JOIN (SELECT organization_id,id,name FROM users WHERE organization_id=$30) u ON u.organization_id=mm.organization_id AND u.id=mm.member_id GROUP BY mm.message_id) SELECT p.*, (SELECT history_generation FROM organizations WHERE organization_id=$31) AS history_generation, COALESCE(ms.mentions,$32::jsonb)::text AS mentions FROM mention_page p LEFT JOIN mention_sets ms ON ms.message_id=p.id ORDER BY p.event_seq) scoped WHERE fukulow_context.id IS NOT NULL OFFSET $33) data ORDER BY event_seq"
+      },
+      {
+        "dbid": 16966,
+        "userid": 16913,
+        "toplevel": true,
+        "queryid": "-487019095427714024",
+        "calls": 1,
+        "query": "WITH fukulow_context AS MATERIALIZED (SELECT set_config($1, $2::uuid::text, $3) AS id) SELECT data.* FROM fukulow_context CROSS JOIN LATERAL (SELECT * FROM (SELECT (SELECT visible FROM (SELECT u.id, u.membership_revision, EXISTS (SELECT $4 FROM channels c WHERE c.organization_id = $5 AND c.id = $6 AND ((c.kind=$7 AND c.visibility = $8 AND u.role IN ($9 /*, ... */)) OR (u.role IN ($10 /*, ... */) AND EXISTS (SELECT $11 FROM channel_members cm WHERE cm.organization_id = c.organization_id AND cm.channel_id = c.id AND cm.member_id = u.id AND cm.membership_revision = u.membership_revision AND (c.kind=$12 OR u.id IN(c.lower_member_id,c.higher_member_id)))))) AS visible FROM (SELECT id, membership_revision, role FROM users WHERE organization_id = $13 AND deactivated_at IS NULL AND id = $14 AND membership_revision = $15) u) visibility) AS visible, (SELECT history_generation FROM organizations WHERE organization_id=$16) AS history_generation) scoped WHERE fukulow_context.id IS NOT NULL OFFSET $17) data"
+      },
+      {
+        "dbid": 16966,
+        "userid": 16914,
+        "toplevel": true,
+        "queryid": "6852573157923273967",
+        "calls": 1,
+        "query": "PREPARE recipients (uuid,uuid,uuid[],bigint[]) AS WITH fukulow_context AS MATERIALIZED (SELECT set_config($1, $2::uuid::text, $3) AS id) SELECT data.* FROM fukulow_context CROSS JOIN LATERAL (SELECT * FROM (SELECT v.id,v.membership_revision,v.visible FROM UNNEST($4::uuid[], $5::bigint[]) candidate(id,revision) CROSS JOIN LATERAL (SELECT u.id, u.membership_revision, EXISTS (SELECT $6 FROM channels c WHERE c.organization_id = $7 AND c.id = $8 AND ((c.kind=$9 AND c.visibility = $10 AND u.role IN ($11 /*, ... */)) OR (u.role IN ($12 /*, ... */) AND EXISTS (SELECT $13 FROM channel_members cm WHERE cm.organization_id = c.organization_id AND cm.channel_id = c.id AND cm.member_id = u.id AND cm.membership_revision = u.membership_revision AND (c.kind=$14 OR u.id IN(c.lower_member_id,c.higher_member_id)))))) AS visible FROM (SELECT id, membership_revision, role FROM users WHERE organization_id = $15 AND deactivated_at IS NULL AND id = candidate.id AND membership_revision = candidate.revision) u OFFSET $16) v) scoped WHERE fukulow_context.id IS NOT NULL OFFSET $17) data"
+      }
+    ]
+  }
+}

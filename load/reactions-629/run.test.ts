@@ -7,6 +7,22 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { formatHostBusy } from '../launcher/host-busy.ts';
 
+const [fixtureHeader] = readFileSync(new URL('./fixtures/statements-a.sql', import.meta.url), 'utf8').split(/\r?\n/, 1);
+const candidate = /^-- Arm A \(([a-f0-9]{40})\)$/.exec(fixtureHeader)?.[1] ?? '';
+assert.ok(candidate, 'Arm A fixture must name a full candidate SHA');
+
+test('the runner rejects a stale candidate fixture before looking up the run directory', t => {
+  const cwd = mkdtempSync(join(tmpdir(), '629-stale-fixture-test-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const staleCandidate = (candidate.startsWith('0') ? '1' : '0') + candidate.slice(1);
+  const result = spawnSync(process.execPath,
+    [fileURLToPath(new URL('./run.ts', import.meta.url)), '--calibrate', '--candidate', staleCandidate],
+    { cwd, encoding: 'utf8', env: { ...process.env, FUKULOW_HOST_BUSY: '' } });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr,
+    new RegExp(`fixtures/statements-a\\.sql.*${staleCandidate}.*${candidate}.*Regenerate the fixture`));
+});
+
 test('formal requires a go comment before reaching the shared HOST-BUSY claim', t => {
   const cwd = mkdtempSync(join(tmpdir(), '629-run-test-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
@@ -16,7 +32,7 @@ test('formal requires a go comment before reaching the shared HOST-BUSY claim', 
   writeFileSync(marker, 'existing run\n');
   const path = fileURLToPath(new URL('./run.ts', import.meta.url));
   const run = (mode: string, ...args: string[]) =>
-    spawnSync(process.execPath, [path, mode, '--candidate', 'a'.repeat(40), ...args],
+    spawnSync(process.execPath, [path, mode, '--candidate', candidate, ...args],
       { cwd, encoding: 'utf8', env: { ...process.env, FUKULOW_HOST_BUSY: '' } });
   for (const mode of ['--formal-pr6']) {
     for (const args of [[], ['--go'], ['--go', 'yes'], ['--go', 'https://github.com/tkakkie/fukulow/issues/629']]) {
@@ -56,7 +72,7 @@ test('each formal suite refuses a go already recorded by the other suite', t => 
   const go = 'https://github.com/tkakkie/fukulow/issues/629#issuecomment-1';
   for (const [mode, suite, other] of [['--formal-pr6', 'P-R6', 'P-R3']]) {
     writeFileSync(join(prior, 'configuration.json'), JSON.stringify({ go, suite: other }));
-    const run = () => spawnSync(process.execPath, [path, mode, '--candidate', 'a'.repeat(40), '--go', go],
+    const run = () => spawnSync(process.execPath, [path, mode, '--candidate', candidate, '--go', go],
       { cwd, encoding: 'utf8', env });
     const crossSuite = run();
     assert.equal(crossSuite.status, 1);
@@ -79,7 +95,7 @@ test('Ubuntu requires the output directly under the launcher marker directory', 
   const claim = formatHostBusy('test', ['test'], new Date(), 'test-session');
   writeFileSync(marker, claim);
   const run = (out: string) => spawnSync(process.execPath,
-    [fileURLToPath(new URL('./run.ts', import.meta.url)), '--calibrate', '--candidate', 'a'.repeat(40)],
+    [fileURLToPath(new URL('./run.ts', import.meta.url)), '--calibrate', '--candidate', candidate],
     { cwd, encoding: 'utf8', env: { ...process.env, FUKULOW_HOST_BUSY: marker, FUKULOW_LAUNCH_JOB: 'test',
       FUKULOW_LAUNCH_SESSION: 'test-session', FUKULOW_629_OUT: out } });
   assert.match(run(join(cwd, 'runs', 'reactions-629-output')).stderr, /directly under the directory holding HOST-BUSY/);
