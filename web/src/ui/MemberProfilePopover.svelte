@@ -153,7 +153,8 @@
 
   $effect(() => {
     if (!open || !dialogEl || typeof window === 'undefined' || typeof document === 'undefined') return
-    const reposition = () => {
+    const reposition = (e?: Event) => {
+      if (e?.target === dialogEl) return
       if (dialogEl) positionPopover(anchorEl, dialogEl)
     }
     const handlePointerDown = (e: Event) => {
@@ -243,12 +244,17 @@
     inset: auto;
     margin: 0;
     z-index: 40;
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
     gap: var(--space-8);
     width: max-content;
-    min-width: 14rem;
-    max-width: min(18rem, calc(100vw - 2 * var(--space-16)));
+    min-width: min(14rem, calc(100vw - 2 * var(--space-8)));
+    max-width: min(18rem, calc(100vw - 2 * var(--space-8)));
+    max-height: calc(100vh - 2 * var(--space-8));
+    max-height: calc(100dvh - 2 * var(--space-8));
+    overflow-y: auto;
+    overscroll-behavior: contain;
     padding: var(--space-12);
     background-color: var(--surface);
     color: var(--text);
@@ -262,6 +268,7 @@
     justify-content: space-between;
     gap: var(--space-8);
     min-width: 0;
+    flex-shrink: 0;
   }
 
   .ui-profile-popover__identity {
@@ -290,5 +297,6 @@
     flex-direction: column;
     gap: var(--space-8);
     min-width: 0;
+    flex-shrink: 0;
   }
 </style>

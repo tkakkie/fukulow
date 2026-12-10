@@ -325,6 +325,100 @@ test('narrow-width sender relabel from メンバー to a long deactivated name c
   await sender.tap()
   await expect(profilePopover).toHaveCount(0)
   await expect(reveal).toHaveCount(0)
+
+  // At 320 px with 200% text zoom, the popover stays capped to the viewport and allows internal scrolling
+  // so the full deactivated name and all actions remain reachable without clipping.
+  const baseFontSize = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))
+  await page.evaluate((size) => {
+    document.documentElement.style.fontSize = `${size * 2}px`
+  }, baseFontSize)
+  await expect
+    .poll(() => page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize)))
+    .toBe(baseFontSize * 2)
+  await flushAnimationFrames(page)
+
+  await sender.focus()
+  await page.keyboard.press('Enter')
+  await expect(profilePopover).toBeVisible()
+  const zoomedName = profilePopover.locator('.ui-profile-popover__name')
+  const zoomedClose = profilePopover.getByRole('button', { name: 'プロフィールを閉じる(Esc)' })
+  const zoomedMention = profilePopover.getByRole('button', { name: 'メンションする' })
+  await expect(zoomedName).toHaveText(`${longName}（無効）`)
+
+  const zoomedPopoverBox = await profilePopover.evaluate((el) => {
+    const rect = el.getBoundingClientRect()
+    return {
+      left: rect.left,
+      right: rect.right,
+      top: rect.top,
+      bottom: rect.bottom,
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      docScrollWidth: document.documentElement.scrollWidth,
+    }
+  })
+  expect(zoomedPopoverBox.left).toBeGreaterThanOrEqual(0)
+  expect(zoomedPopoverBox.right).toBeLessThanOrEqual(zoomedPopoverBox.innerWidth + 0.5)
+  expect(zoomedPopoverBox.top).toBeGreaterThanOrEqual(0)
+  expect(zoomedPopoverBox.bottom).toBeLessThanOrEqual(zoomedPopoverBox.innerHeight + 0.5)
+  expect(zoomedPopoverBox.scrollWidth).toBeLessThanOrEqual(zoomedPopoverBox.clientWidth + 1)
+  expect(zoomedPopoverBox.docScrollWidth).toBeLessThanOrEqual(zoomedPopoverBox.innerWidth)
+
+  const assertReachableInPopover = async (target: Locator) => {
+    await target.scrollIntoViewIfNeeded()
+    await expect(target).toBeVisible()
+    const box = await target.evaluate((el) => {
+      const rect = el.getBoundingClientRect()
+      const dialog = el.closest('dialog')!
+      const dialogRect = dialog.getBoundingClientRect()
+      return {
+        left: rect.left,
+        right: rect.right,
+        top: rect.top,
+        bottom: rect.bottom,
+        dialogLeft: dialogRect.left,
+        dialogRight: dialogRect.right,
+        dialogTop: dialogRect.top,
+        dialogBottom: dialogRect.bottom,
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+      }
+    })
+    expect(box.left).toBeGreaterThanOrEqual(Math.max(0, box.dialogLeft - 0.5))
+    expect(box.right).toBeLessThanOrEqual(Math.min(box.innerWidth, box.dialogRight) + 0.5)
+    expect(box.top).toBeGreaterThanOrEqual(Math.max(0, box.dialogTop - 0.5))
+    expect(box.bottom).toBeLessThanOrEqual(Math.min(box.innerHeight, box.dialogBottom) + 0.5)
+  }
+
+  await assertReachableInPopover(zoomedName)
+  await assertReachableInPopover(zoomedClose)
+  await assertReachableInPopover(zoomedMention)
+
+  // Constrain viewport height further so the popover must scroll internally to reach the name and action.
+  await page.setViewportSize({ width: 320, height: 240 })
+  await flushAnimationFrames(page)
+  const shortPopoverBox = await profilePopover.evaluate((el) => {
+    const rect = el.getBoundingClientRect()
+    return {
+      top: rect.top,
+      bottom: rect.bottom,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      innerHeight: window.innerHeight,
+    }
+  })
+  expect(shortPopoverBox.top).toBeGreaterThanOrEqual(0)
+  expect(shortPopoverBox.bottom).toBeLessThanOrEqual(shortPopoverBox.innerHeight + 0.5)
+  expect(shortPopoverBox.scrollHeight).toBeGreaterThan(shortPopoverBox.clientHeight)
+  await assertReachableInPopover(zoomedName)
+  await assertReachableInPopover(zoomedMention)
+
+  // Tapping the action works at 320 px / 200% text zoom and dismisses the popover.
+  await zoomedMention.tap({ timeout: 5000 })
+  await expect(profilePopover).toHaveCount(0)
+  await expect(mainComposer(page)).toHaveValue(`@{member:${author.memberId}} `)
 })
 
 test('focused sender reveal tracks viewport width changes without moving focus', async ({

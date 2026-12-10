@@ -277,7 +277,7 @@
   let profilePopoverToken = 0
   let profilePopoverDmError = $state<string | null>(null)
   let profilePopoverRef = $state<{ closeWithFocusReturn(): void } | null>(null)
-  let popoverDmOrigin: { readonly token: number; readonly organizationId: string } | null = null
+  let popoverDmOrigin: { readonly token: number; readonly organizationId: string; allowed: boolean } | null = null
   let mainComposerDisabled = $state(false)
   let replyComposerDisabled = $state(false)
 
@@ -371,9 +371,7 @@
     session.messageLink?.dismissCopyDialog()
   })
 
-  $effect(() => {
-    const popover = profilePopover
-    if (!popover) return
+  function isProfilePopoverTargetValid(popover: ProfilePopoverTarget): boolean {
     if (
       popover.organizationId !== currentOrganizationId ||
       organizationUnavailable ||
@@ -383,11 +381,16 @@
       (popover.surface === 'reply' &&
         (activeReplyMessageId !== popover.replyAnchorId || Boolean(currentRepliesState?.moveInvalidated)))
     ) {
-      closeProfilePopover()
-      return
+      return false
     }
     const live = resolveWorkspaceMessage(popover.channelId, popover.messageId)
-    if (!live || live.deleted || (live.topic_id ?? null) !== popover.messageTopicId) {
+    return Boolean(live && !live.deleted && (live.topic_id ?? null) === popover.messageTopicId)
+  }
+
+  $effect(() => {
+    const popover = profilePopover
+    if (!popover) return
+    if (!isProfilePopoverTargetValid(popover)) {
       closeProfilePopover()
     }
   })
@@ -931,17 +934,9 @@
     return Boolean(
       profilePopover &&
         profilePopover.token === token &&
-        currentOrganizationId === organizationId &&
-        !organizationUnavailable,
+        profilePopover.organizationId === organizationId &&
+        isProfilePopoverTargetValid(profilePopover),
     )
-  }
-
-  function restoreRouteChannelSelection(expectedOrgId: string) {
-    if (currentOrganizationId !== expectedOrgId || organizationUnavailable) return
-    const channelId = route?.organizationId === expectedOrgId ? route.channelId : null
-    if (channelId && channels.state.selectedId !== channelId) {
-      channels.selectHint(channelId)
-    }
   }
 
   async function handleProfileOpenDm() {
@@ -951,40 +946,47 @@
     const startToken = target.token
     const startOrgId = target.organizationId
     const startChannels = channels
-    popoverDmOrigin = { token: startToken, organizationId: startOrgId }
+    const origin = { token: startToken, organizationId: startOrgId, allowed: false }
+    popoverDmOrigin = origin
     profilePopoverDmError = null
     let navigated = false
+    const canSelect = () => {
+      const allowed = isProfilePopoverCurrent(startToken, startOrgId)
+      origin.allowed = allowed
+      if (!allowed && popoverDmOrigin === origin) popoverDmOrigin = null
+      return allowed
+    }
     await workspace.openDm(
-      () => dms.open(target.memberId, false),
+      () => dms.open(target.memberId, false, canSelect),
       () => dms.state.selected,
       () => startChannels.state.selectedId,
       (id) => {
         if (!dms.state.rows.some(row => row.identity.id === id) || dms.state.recoveryPeer) return
-        if (!isProfilePopoverCurrent(startToken, startOrgId)) {
-          if (popoverDmOrigin?.token === startToken) popoverDmOrigin = null
-          restoreRouteChannelSelection(startOrgId)
+        if (!origin.allowed || currentOrganizationId !== startOrgId || organizationUnavailable) {
+          if (popoverDmOrigin === origin) popoverDmOrigin = null
           return
         }
-        if (popoverDmOrigin?.token === startToken) popoverDmOrigin = null
+        if (popoverDmOrigin === origin) popoverDmOrigin = null
         navigated = true
+        closeProfilePopover()
         handleSelectChannel(id)
       },
     )
+    if (navigated) return
     if (!isProfilePopoverCurrent(startToken, startOrgId)) {
-      if (!dms.state.recoveryPeer && popoverDmOrigin?.token === startToken) {
+      if (!dms.state.recoveryPeer && popoverDmOrigin === origin) {
         popoverDmOrigin = null
       }
-      restoreRouteChannelSelection(startOrgId)
       return
     }
     const err = dms.state.message ?? ''
     if (err) {
-      if (!dms.state.recoveryPeer && popoverDmOrigin?.token === startToken) {
+      if (!dms.state.recoveryPeer && popoverDmOrigin === origin) {
         popoverDmOrigin = null
       }
       profilePopoverDmError = err
-    } else if (navigated || !dms.state.recoveryPeer) {
-      if (popoverDmOrigin?.token === startToken) popoverDmOrigin = null
+    } else if (!dms.state.recoveryPeer) {
+      if (popoverDmOrigin === origin) popoverDmOrigin = null
       closeProfilePopover()
     }
   }
@@ -1002,12 +1004,8 @@
     workspace.syncRecoveredDm(dmState?.recovered, () => s.selectedId, (id) => untrack(() => {
       if (popoverDmOrigin && popoverDmOrigin.organizationId === currentOrganizationId) {
         const origin = popoverDmOrigin
-        if (!isProfilePopoverCurrent(origin.token, origin.organizationId)) {
-          popoverDmOrigin = null
-          restoreRouteChannelSelection(origin.organizationId)
-          return
-        }
         popoverDmOrigin = null
+        if (!origin.allowed || organizationUnavailable) return
         closeProfilePopover()
       }
       handleSelectChannel(id)

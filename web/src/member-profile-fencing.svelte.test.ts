@@ -97,7 +97,240 @@ function makeWorkspaceSession(raw: ReturnType<typeof createSession>, organizatio
 }
 
 describe('Member profile popover DM fencing and reactive Composer-disabled state (#1554)', () => {
-  it('fences late immediate DM successes across Move, Delete, and Organization switch so route stays put', async () => {
+  it('navigates to the DM on a current immediate DM open from the popover', async () => {
+    const orgId = 'org-cur'
+    const chId = 'ch-cur'
+    const selfId = '00000000-0000-4000-8000-000000000031'
+    const peerId = '00000000-0000-4000-8000-000000000032'
+    const msgId = '00000000-0000-4000-8000-000000000801'
+    const replyId = '00000000-0000-4000-8000-000000000802'
+    const hg = record(1, chId).history_generation
+
+    const selfMember: api.Member = { id: selfId, name: 'オーナー', role: 'owner' }
+    const peerMember: api.Member = { id: peerId, name: '相手', role: 'member' }
+    const msg: api.Message = { ...record(1, chId), id: msgId, sender: peerId, body: '通常メッセージ' }
+    const replyMsg: api.Message = {
+      ...record(2, chId),
+      id: replyId,
+      sender: peerId,
+      reply_to: msgId,
+      reply_root_id: msgId,
+      body: '返信メッセージ',
+    }
+
+    const net = fakeNetwork()
+    net.timelines[chId] = ok({
+      authors: { identities: [{ id: peerId, name: '相手', deactivated: false }] },
+      history_generation: hg,
+      as_of_seq: 2,
+      observed_seq: 2,
+      has_more: false,
+      items: [{ kind: 'message', message: msg }],
+    })
+    net.timelines['dm-current'] = ok({
+      authors: { identities: [{ id: peerId, name: '相手', deactivated: false }] },
+      history_generation: hg,
+      as_of_seq: 0,
+      observed_seq: 0,
+      has_more: false,
+      items: [],
+    })
+
+    let resolvePendingDmOpen: ((r: api.Result<api.Dm>) => void) | null = null
+    const raw = createSession({
+      selfId,
+      organizationId: orgId,
+      onEnded: () => {},
+      ...net.options(selfId),
+      repliesApi: {
+        listReplyChain: async () => ok(replyPage({
+          history_generation: hg,
+          as_of_seq: 2,
+          observed_seq: 2,
+          root_id: msgId,
+          messages: [msg, replyMsg],
+          has_more: false,
+        })),
+      },
+      dmsApi: {
+        changes: async () => ok({ dms: [], next_cursor: 'c', caught_up: true }),
+        list: async () => ok({ history_generation: hg, dms: [], next_cursor: null }),
+        open: () => new Promise<api.Result<api.Dm>>((resolve) => { resolvePendingDmOpen = resolve }),
+      },
+    })
+    const membersCtrl = createMembers(orgId, () => {}, () => {}, {
+      listMembers: async () => ok({ members: [selfMember, peerMember] }),
+      changeRole: async () => ({ ok: false, kind: 'network' }),
+      deactivateMember: async () => ({ ok: false, kind: 'network' }),
+      createInvite: async () => ({ ok: false, kind: 'network' }),
+      lookupAuthors: async () => ok({ identities: [{ id: peerId, name: '相手', deactivated: false }] }),
+      baseUrl: () => 'https://example.test/',
+    }, () => 'owner')
+    await membersCtrl.load()
+
+    net.lists[0].resolve(ok({ history_generation: hg, channels: [channel(chId, 'general')] }))
+    net.socket.onReady()
+    raw.dms.ready()
+    await settle()
+    net.subscribed(chId, 2)
+    await settle()
+
+    const nav = createNavigation(makeBrowser(`/o/${orgId}/c/${chId}?panel=reply:${msgId}`))
+    const wsSession = makeWorkspaceSession(raw, orgId)
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const instance = mount(Workspace, {
+      target: host as unknown as Element,
+      props: {
+        session: wsSession,
+        navigation: nav,
+        members: membersAdapter(membersCtrl),
+        organization: makeOrgIdentity(orgId, '組織Cur', selfMember),
+        selectedOrganizationId: orgId,
+      },
+    })
+    try {
+      await settle()
+      flushSync()
+
+      const popover = () => host.querySelector('dialog.ui-profile-popover')
+      host.querySelector(`#panel-content [data-message-id="${replyId}"] button.ui-message-row__sender`)!.click()
+      await settle()
+      flushSync()
+      expect(popover()?.open).toBe(true)
+
+      queryAll(popover()!, 'button').find(b => b.textContent?.trim() === 'ダイレクトメッセージを開く')!.click()
+      await settle()
+      resolvePendingDmOpen!(ok(dm('dm-current', { history_generation: hg, peer: { id: peerId, name: '相手', active: true } })))
+      await settle()
+      flushSync()
+
+      expect(popover()).toBeNull()
+      expect(nav.get().target?.organizationId).toBe(orgId)
+      expect(nav.get().target?.channelId).toBe('dm-current')
+      expect(raw.channels.get().selectedId).toBe('dm-current')
+    } finally {
+      await unmount(instance)
+      raw.close()
+      membersCtrl.close()
+    }
+  })
+
+  it('navigates to the DM on a current recovered DM open from the popover', async () => {
+    vi.useFakeTimers()
+    const orgId = 'org-rec-cur'
+    const chId = 'ch-rec-cur'
+    const selfId = '00000000-0000-4000-8000-000000000035'
+    const peerId = '00000000-0000-4000-8000-000000000036'
+    const msgId = '00000000-0000-4000-8000-000000000805'
+    const hg = record(1, chId).history_generation
+
+    const selfMember: api.Member = { id: selfId, name: 'オーナー', role: 'owner' }
+    const peerMember: api.Member = { id: peerId, name: '相手', role: 'member' }
+    const msg: api.Message = { ...record(1, chId), id: msgId, sender: peerId, body: '復旧ナビゲーション' }
+
+    const net = fakeNetwork()
+    net.timelines[chId] = ok({
+      authors: { identities: [{ id: peerId, name: '相手', deactivated: false }] },
+      history_generation: hg,
+      as_of_seq: 1,
+      observed_seq: 1,
+      has_more: false,
+      items: [{ kind: 'message', message: msg }],
+    })
+    net.timelines['dm-rec-current'] = ok({
+      authors: { identities: [{ id: peerId, name: '相手', deactivated: false }] },
+      history_generation: hg,
+      as_of_seq: 0,
+      observed_seq: 0,
+      has_more: false,
+      items: [],
+    })
+
+    let resolvePendingDmOpen: ((r: api.Result<api.Dm>) => void) | null = null
+    let dmListResponse: api.Result<api.DmList> = ok({ history_generation: hg, dms: [], next_cursor: null })
+    const raw = createSession({
+      selfId,
+      organizationId: orgId,
+      onEnded: () => {},
+      ...net.options(selfId),
+      dmsApi: {
+        changes: async () => ok({ dms: [], next_cursor: 'c', caught_up: true }),
+        list: async () => dmListResponse,
+        open: () => new Promise<api.Result<api.Dm>>((resolve) => { resolvePendingDmOpen = resolve }),
+      },
+    })
+    const membersCtrl = createMembers(orgId, () => {}, () => {}, {
+      listMembers: async () => ok({ members: [selfMember, peerMember] }),
+      changeRole: async () => ({ ok: false, kind: 'network' }),
+      deactivateMember: async () => ({ ok: false, kind: 'network' }),
+      createInvite: async () => ({ ok: false, kind: 'network' }),
+      lookupAuthors: async () => ok({ identities: [{ id: peerId, name: '相手', deactivated: false }] }),
+      baseUrl: () => 'https://example.test/',
+    }, () => 'owner')
+    await membersCtrl.load()
+
+    net.lists[0].resolve(ok({ history_generation: hg, channels: [channel(chId, 'general')] }))
+    net.socket.onReady()
+    raw.dms.ready()
+    await vi.advanceTimersByTimeAsync(1000)
+    await settle()
+    net.subscribed(chId, 1)
+    await settle()
+
+    const nav = createNavigation(makeBrowser(`/o/${orgId}/c/${chId}`))
+    const wsSession = makeWorkspaceSession(raw, orgId)
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const instance = mount(Workspace, {
+      target: host as unknown as Element,
+      props: {
+        session: wsSession,
+        navigation: nav,
+        members: membersAdapter(membersCtrl),
+        organization: makeOrgIdentity(orgId, '組織RecCur', selfMember),
+        selectedOrganizationId: orgId,
+      },
+    })
+    try {
+      await settle()
+      flushSync()
+
+      const popover = () => host.querySelector('dialog.ui-profile-popover')
+      host.querySelector(`[data-message-id="${msgId}"] button.ui-message-row__sender`)!.click()
+      await settle()
+      flushSync()
+      queryAll(popover()!, 'button').find(b => b.textContent?.trim() === 'ダイレクトメッセージを開く')!.click()
+      await settle()
+
+      resolvePendingDmOpen!({ ok: false, kind: 'http', status: 500, error: 'internal' })
+      await settle()
+      flushSync()
+      expect(popover()?.open).toBe(true)
+      expect(raw.dms.get().recoveryPeer).toBe(peerId)
+
+      dmListResponse = ok({
+        history_generation: hg,
+        dms: [dm('dm-rec-current', { history_generation: hg, peer: { id: peerId, name: '相手', active: true } })],
+        next_cursor: null,
+      })
+      await vi.advanceTimersByTimeAsync(2000)
+      await settle()
+      flushSync()
+
+      expect(popover()).toBeNull()
+      expect(nav.get().target?.organizationId).toBe(orgId)
+      expect(nav.get().target?.channelId).toBe('dm-rec-current')
+      expect(raw.channels.get().selectedId).toBe('dm-rec-current')
+    } finally {
+      await unmount(instance)
+      raw.close()
+      membersCtrl.close()
+      vi.useRealTimers()
+    }
+  })
+
+  it('fences late immediate DM successes across Move, Delete, and Organization switch without selecting any Channel', async () => {
     const orgA = 'org-a'
     const orgB = 'org-b'
     const chA = 'ch-a'
@@ -209,6 +442,12 @@ describe('Member profile popover DM fencing and reactive Composer-disabled state
 
     const host = dom.doc.createElement('div')
     dom.doc.body.appendChild(host)
+    const observedSelectedA: Array<string | null> = []
+    const observedSelectedB: Array<string | null> = []
+    const stopObsA = rawA.channels.subscribe(() => observedSelectedA.push(rawA.channels.get().selectedId))
+    const stopObsB = rawB.channels.subscribe(() => observedSelectedB.push(rawB.channels.get().selectedId))
+    const selectHintSpyA = vi.spyOn(rawA.channels, 'selectHint')
+    const selectHintSpyB = vi.spyOn(rawB.channels, 'selectHint')
     const instance = mount(Workspace, {
       target: host as unknown as Element,
       props: {
@@ -227,7 +466,7 @@ describe('Member profile popover DM fencing and reactive Composer-disabled state
       const clickDm = () =>
         queryAll(popover()!, 'button').find(b => b.textContent?.trim() === 'ダイレクトメッセージを開く')!.click()
 
-      // 1. Late immediate DM success after Move must not navigate
+      // 1. Late immediate DM success after Move must never select any Channel or navigate
       host.querySelector(`[data-message-id="${mMoveId}"] button.ui-message-row__sender`)!.click()
       await settle()
       flushSync()
@@ -263,14 +502,18 @@ describe('Member profile popover DM fencing and reactive Composer-disabled state
       flushSync()
       expect(popover()).toBeNull()
 
+      observedSelectedA.length = 0
+      selectHintSpyA.mockClear()
       resolveMoveSuccess(ok(dm('dm-late-move', { history_generation: hg, peer: { id: peerId, name: '相手', active: true } })))
       await settle()
       flushSync()
+      expect(selectHintSpyA).not.toHaveBeenCalled()
+      expect(observedSelectedA).not.toContain('dm-late-move')
       expect(nav.get().target?.organizationId).toBe(orgA)
       expect(nav.get().target?.channelId).toBe(chA)
       expect(rawA.channels.get().selectedId).toBe(chA)
 
-      // 2. Late immediate DM success after Delete must not navigate
+      // 2. Late immediate DM success after Delete must never select any Channel or navigate
       host.querySelector(`[data-message-id="${mDeleteId}"] button.ui-message-row__sender`)!.click()
       await settle()
       flushSync()
@@ -294,14 +537,18 @@ describe('Member profile popover DM fencing and reactive Composer-disabled state
       flushSync()
       expect(popover()).toBeNull()
 
+      observedSelectedA.length = 0
+      selectHintSpyA.mockClear()
       resolveDeleteSuccess(ok(dm('dm-late-delete', { history_generation: hg, peer: { id: peerId, name: '相手', active: true } })))
       await settle()
       flushSync()
+      expect(selectHintSpyA).not.toHaveBeenCalled()
+      expect(observedSelectedA).not.toContain('dm-late-delete')
       expect(nav.get().target?.organizationId).toBe(orgA)
       expect(nav.get().target?.channelId).toBe(chA)
       expect(rawA.channels.get().selectedId).toBe(chA)
 
-      // 3. Late immediate DM success after Organization switch must not navigate (even before old session closes)
+      // 3. Late immediate DM success after Organization switch must never select any Channel or navigate
       host.querySelector(`[data-message-id="${mSwitchId}"] button.ui-message-row__sender`)!.click()
       await settle()
       flushSync()
@@ -319,13 +566,24 @@ describe('Member profile popover DM fencing and reactive Composer-disabled state
       flushSync()
       expect(popover()).toBeNull()
 
+      observedSelectedA.length = 0
+      observedSelectedB.length = 0
+      selectHintSpyA.mockClear()
+      selectHintSpyB.mockClear()
       resolveOrgSwitchSuccess(ok(dm('dm-late-org', { history_generation: hg, peer: { id: peerId, name: '相手', active: true } })))
       await settle()
       flushSync()
+      expect(selectHintSpyA).not.toHaveBeenCalled()
+      expect(selectHintSpyB).not.toHaveBeenCalled()
+      expect(observedSelectedA).not.toContain('dm-late-org')
+      expect(observedSelectedB).not.toContain('dm-late-org')
       expect(nav.get().target?.organizationId).toBe(orgB)
       expect(nav.get().target?.channelId).toBe(chB)
+      expect(rawA.channels.get().selectedId).toBe(chA)
       expect(rawB.channels.get().selectedId).toBe(chB)
     } finally {
+      stopObsA()
+      stopObsB()
       await unmount(instance)
       rawA.close()
       rawB.close()
@@ -334,7 +592,7 @@ describe('Member profile popover DM fencing and reactive Composer-disabled state
     }
   })
 
-  it('fences late recovered DM navigation after Move so route stays put', async () => {
+  it('fences late recovered DM navigation after Move without selecting any Channel', async () => {
     vi.useFakeTimers()
     const orgId = 'org-rec'
     const chId = 'ch-rec'
@@ -447,18 +705,27 @@ describe('Member profile popover DM fencing and reactive Composer-disabled state
       flushSync()
       expect(popover()).toBeNull()
 
-      dmListResponse = ok({
-        history_generation: hg,
-        dms: [dm('dm-recovered', { history_generation: hg, peer: { id: peerId, name: '相手', active: true } })],
-        next_cursor: null,
-      })
-      await vi.advanceTimersByTimeAsync(2000)
-      await settle()
-      flushSync()
-      expect(raw.dms.get().recovered).toBe('dm-recovered')
-      expect(nav.get().target?.organizationId).toBe(orgId)
-      expect(nav.get().target?.channelId).toBe(chId)
-      expect(raw.channels.get().selectedId).toBe(chId)
+      const observedSelected: Array<string | null> = []
+      const stopObs = raw.channels.subscribe(() => observedSelected.push(raw.channels.get().selectedId))
+      const selectHintSpy = vi.spyOn(raw.channels, 'selectHint')
+      try {
+        dmListResponse = ok({
+          history_generation: hg,
+          dms: [dm('dm-recovered', { history_generation: hg, peer: { id: peerId, name: '相手', active: true } })],
+          next_cursor: null,
+        })
+        await vi.advanceTimersByTimeAsync(2000)
+        await settle()
+        flushSync()
+        expect(raw.dms.get().recovered).toBe('dm-recovered')
+        expect(selectHintSpy).not.toHaveBeenCalled()
+        expect(observedSelected).not.toContain('dm-recovered')
+        expect(nav.get().target?.organizationId).toBe(orgId)
+        expect(nav.get().target?.channelId).toBe(chId)
+        expect(raw.channels.get().selectedId).toBe(chId)
+      } finally {
+        stopObs()
+      }
     } finally {
       await unmount(instance)
       raw.close()
@@ -518,7 +785,7 @@ describe('Member profile popover DM fencing and reactive Composer-disabled state
               has_more: true,
             }))
           }
-          return { ok: false, kind: 'http', status: 404, error: 'channel_not_found' }
+          return { ok: false, kind: 'http', status: 404, error: 'reply_chain_not_found' }
         },
       },
       dmsApi: {
@@ -571,11 +838,16 @@ describe('Member profile popover DM fencing and reactive Composer-disabled state
       expect(popover()?.open).toBe(true)
       expect(popoverButtons()).toContain('メンションする')
 
-      // Reply chain becomes unavailable -> Reply Composer disables while main timeline stays ready and popover stays open
-      await raw.replies.loadMore(chId)
+      // Reply-only target becomes unavailable -> Reply Composer disables while Workspace/main inputs stay stable
+      await raw.navigationTargets.load(
+        { organizationId: orgId, channelId: chId, topicId: null, panel: `reply:${mRootId}` },
+        true,
+      )
       await settle()
       flushSync()
 
+      expect(raw.sync.get().channels[chId]?.state).toBe('ready')
+      expect(host.querySelector('#main-content textarea')?.disabled).toBe(false)
       expect(popover()?.open).toBe(true)
       expect(host.querySelector('#panel-content textarea')?.disabled).toBe(true)
       expect(popoverButtons()).not.toContain('メンションする')
