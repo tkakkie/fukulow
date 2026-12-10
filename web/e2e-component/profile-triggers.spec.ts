@@ -21,10 +21,15 @@ for (const surface of [
     const geometry = await page.evaluate(() => {
       const rootTouchTarget = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--touch-target'))
       const senderBtn = document.querySelector<HTMLElement>('#short-row button.ui-message-row__sender--interactive')!
+      const metaEl = document.querySelector<HTMLElement>('#short-row .ui-message-row__meta')!
       const mentionBtn = document.querySelector<HTMLElement>('#short-row button.ui-message-body__mention--interactive')!
       const bodyEl = document.querySelector<HTMLElement>('#short-row .ui-message-body')!
       const senderRect = senderBtn.getBoundingClientRect()
+      const metaRect = metaEl.getBoundingClientRect()
       const mentionRect = mentionBtn.getBoundingClientRect()
+      const bodyRect = bodyEl.getBoundingClientRect()
+      const senderLineHeight = parseFloat(getComputedStyle(senderBtn).lineHeight)
+      const bodyLineHeight = parseFloat(getComputedStyle(bodyEl).lineHeight)
 
       const textNodes = Array.from(bodyEl.childNodes).filter(
         (node): node is Text => node.nodeType === Node.TEXT_NODE && (node.textContent ?? '').trim().length > 0,
@@ -46,8 +51,12 @@ for (const surface of [
         rootTouchTarget,
         senderWidth: senderRect.width,
         senderHeight: senderRect.height,
+        metaHeight: metaRect.height,
+        senderLineHeight,
         mentionWidth: mentionRect.width,
         mentionHeight: mentionRect.height,
+        bodyHeight: bodyRect.height,
+        bodyLineHeight,
         beforeRect: { left: beforeRect.left, right: beforeRect.right, top: beforeRect.top, bottom: beforeRect.bottom },
         mentionRect: { left: mentionRect.left, right: mentionRect.right, top: mentionRect.top, bottom: mentionRect.bottom },
         afterRect: { left: afterRect.left, right: afterRect.right, top: afterRect.top, bottom: afterRect.bottom },
@@ -70,6 +79,10 @@ for (const surface of [
     expect(geometry.mentionHeight).toBeGreaterThanOrEqual(surface.expectedTarget - 0.5)
     expect(geometry.longSenderWidth).toBeGreaterThanOrEqual(surface.expectedTarget - 0.5)
     expect(geometry.longSenderHeight).toBeGreaterThanOrEqual(surface.expectedTarget - 0.5)
+
+    // Extended touch targets must not inflate the meta row or single-line body layout box.
+    expect(geometry.metaHeight).toBeLessThanOrEqual(geometry.senderLineHeight + 1)
+    expect(geometry.bodyHeight).toBeLessThanOrEqual(geometry.bodyLineHeight + 1)
 
     // Inline text layout: surrounding text stays on the same line to the left and right of the Mention trigger.
     expect(geometry.beforeRect.right).toBeLessThanOrEqual(geometry.mentionRect.left + 1)

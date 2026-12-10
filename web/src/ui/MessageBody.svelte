@@ -152,6 +152,9 @@
     vertical-align: baseline;
     min-width: var(--touch-target);
     min-height: var(--touch-target);
+    /* Keep the 44px/32px touch target without inflating the inline line-box height (docs/ui.md §3, §8). */
+    margin-block-start: min(0px, round(down, calc((1lh - var(--touch-target)) / 2), 1px));
+    margin-block-end: min(0px, round(up, calc((1lh - var(--touch-target)) / 2), 1px));
     max-width: 100%;
     border: none;
     background: transparent;
