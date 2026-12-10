@@ -14,7 +14,7 @@ mod measurement_listener;
 mod probe;
 mod search_terms_cli;
 
-const USAGE: &str = "Usage: fukulow-server [init --version TAG@sha256:DIGEST [--domain HOST] [--proxy caddy|nginx|none] | probe | migrate [roles] | rotate-history-generation <organization UUID | --all> | search-terms verify|repair <organization UUID>]";
+const USAGE: &str = "Usage: fukulow-server [init --version TAG@sha256:DIGEST [--domain HOST] [--proxy caddy|nginx|none|trial] | probe | migrate [roles] | rotate-history-generation <organization UUID | --all> | search-terms verify|repair <organization UUID>]";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fukulow_server::observability::init()?;

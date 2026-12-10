@@ -1,11 +1,8 @@
 use rand::{TryRng, rngs::SysRng};
-use std::{
-    fs::{self, OpenOptions, Permissions},
-    io::{self, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
-};
 
-const USAGE: &str = "Usage: fukulow-server init --version TAG@sha256:DIGEST [--domain HOST] [--proxy caddy|nginx|none]";
+mod publish;
+
+const USAGE: &str = "Usage: fukulow-server init --version TAG@sha256:DIGEST [--domain HOST] [--proxy caddy|nginx|none|trial]";
 const VERSION_ERROR: &str = "Pass --version to the release's FUKULOW_VERSION (TAG@sha256: followed by 64 lowercase hex digits)";
 
 pub(super) fn execute(args: &[String]) -> Result<(), &'static str> {
@@ -28,13 +25,15 @@ pub(super) fn execute(args: &[String]) -> Result<(), &'static str> {
     let version = version
         .filter(|value| pinned_version(value))
         .ok_or(VERSION_ERROR)?;
-    let domain = domain.unwrap_or("localhost");
+    let proxy = proxy.unwrap_or("caddy");
+    if !matches!(proxy, "caddy" | "nginx" | "none" | "trial") {
+        return Err("Pass --proxy to caddy, nginx, none or trial");
+    }
+    let domain = domain
+        .or((proxy == "trial").then_some("localhost"))
+        .ok_or("Pass --domain to your deployment hostname, or use --proxy trial for localhost")?;
     if !valid_domain(domain) {
         return Err("Pass --domain to a DNS hostname such as chat.example.com");
-    }
-    let proxy = proxy.unwrap_or("caddy");
-    if !matches!(proxy, "caddy" | "nginx" | "none") {
-        return Err("Pass --proxy to caddy, nginx or none");
     }
 
     let setup_token = random_hex()?;
@@ -50,7 +49,7 @@ pub(super) fn execute(args: &[String]) -> Result<(), &'static str> {
         "FUKULOW_VERSION={version}\nCOMPOSE_PROFILES={proxy}\nFUKULOW_DOMAIN={domain}\n\
          FUKULOW_SETUP_TOKEN={setup_token}\nPOSTGRES_PASSWORD={owner_password}\nPOSTGRES_APP_PASSWORD={app_password}\n"
     );
-    publish_env(contents.as_bytes())
+    publish::env_file(contents.as_bytes())
 }
 
 fn pinned_version(version: &str) -> bool {
@@ -94,33 +93,4 @@ fn random_hex() -> Result<String, &'static str> {
         hex.push(char::from(alphabet[usize::from(byte & 0x0f)]));
     }
     Ok(hex)
-}
-
-fn publish_env(contents: &[u8]) -> Result<(), &'static str> {
-    let temporary = format!(".env.init-{}", random_hex()?);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temporary)
-        .map_err(|_| "Cannot stage .env; check that the current directory is writable")?;
-
-    // Publish the complete file in one operation. A hard link never replaces a
-    // destination, including a dangling symlink or a competing init's file.
-    let result = file
-        .set_permissions(Permissions::from_mode(0o600))
-        .and_then(|()| file.write_all(contents))
-        .and_then(|()| file.sync_all())
-        .map_err(|_| "Cannot write .env; check file permissions and disk space")
-        .and_then(|()| {
-            fs::hard_link(&temporary, ".env").map_err(|error| {
-                if error.kind() == io::ErrorKind::AlreadyExists {
-                    ".env already exists; use it or run init in a different directory"
-                } else {
-                    "Cannot publish .env; check that the current directory supports hard links"
-                }
-            })
-        });
-    let _ = fs::remove_file(temporary);
-    result
 }
