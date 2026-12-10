@@ -200,6 +200,7 @@ page counts for the term table. The pinned app has no pool metrics endpoint.
 `diagnostic-cell.json` contains phase boundaries, thresholds and comparison
 bins. `residual-report.json` lists the matched intervals and per-cause
 verdicts. Each comparison uses 16 GB repeats and holds the other observed
-exposure states fixed. Insufficient comparisons and inseparable signatures
+exposure states fixed. A repeat is evaluable only with two matched pairs and
+at least 10 matched-exposed timeouts; control timeouts never count. Insufficient comparisons and inseparable signatures
 leave attribution unresolved. The recorder aborts on budget or validity
 violations and leaves partial files for diagnosis.

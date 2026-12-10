@@ -34,8 +34,8 @@ function assessPairs(pairs: ReturnType<typeof match>, cause: Cause) {
   const sum = (side: 'exposed' | 'control', key: 'issued' | 'timeouts') => pairs.reduce((n, pair) => n + pair[side][key], 0);
   const exposed = {issued: sum('exposed', 'issued'), timeouts: sum('exposed', 'timeouts')};
   const control = {issued: sum('control', 'issued'), timeouts: sum('control', 'timeouts')};
-  const enough = pairs.length >= limits.minPairs && exposed.timeouts + control.timeouts >= limits.minExposedTimeouts;
-  const rate = enough && exposed.timeouts >= limits.minExposedTimeouts &&
+  const enough = pairs.length >= limits.minPairs && exposed.timeouts >= limits.minExposedTimeouts;
+  const rate = enough &&
     exposed.timeouts * control.issued >= limits.rateRatio * control.timeouts * exposed.issued;
   const signature = pairs.some(pair => pair.exposed.timeouts > 0 && pair.exposed.signature[cause]);
   return {exposed, control, enough, rate, signature, support: rate && signature,

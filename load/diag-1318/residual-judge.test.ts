@@ -43,6 +43,12 @@ test('below 3x with enough matched timeouts in two repeats is not supported', ()
   assert.equal(report.result, 'unresolved');
 });
 
+test('control timeouts do not make a repeat evaluable', () => {
+  const report = residualReport(cells([bin(0, 4, 'io'), bin(10_000, 5, 'io')], [bin(0, 1), bin(10_000, 0)]));
+  assert.equal(report.verdicts.io.repeats.filter(r => r.enough).length, 0);
+  assert.equal(report.verdicts.io.verdict, 'unresolved');
+});
+
 test('two evaluable queueing repeats below 3x stay unresolved', () => {
   const report = residualReport(cells([bin(0, 14, 'queueing'), bin(10_000, 15, 'queueing')], [bin(0, 5), bin(10_000, 5)]));
   const queueing = report.verdicts.queueing;
