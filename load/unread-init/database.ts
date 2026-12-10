@@ -7,24 +7,34 @@ export const docker=(...args:string[])=>execFileSync('docker',args,{encoding:'ut
 export const readinessArgs=(container:string)=>['exec',container,'pg_isready','-h','127.0.0.1','-p','5432','-U','postgres'];
 export class Session {
   child:ReturnType<typeof spawn>; buffer=''; stderr='';
-  pending?:{marker:string;resolve:(s:string)=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>};
-  constructor(container:string,db:string,user='fukulow_app') {
+  pending?:{marker:string;resolve:(s:string)=>void;reject:(e:Error)=>void;timer?:ReturnType<typeof setTimeout>};
+  constructor(container:string,db:string,user='fukulow_app',signal?: AbortSignal) {
     this.child=spawn('docker',['exec','-i',container,'psql','-XqAt','-v','ON_ERROR_STOP=1','-U',user,'-d',db],{stdio:['pipe','pipe','pipe']});
     this.child.stdout?.on('data',v=>{this.buffer+=String(v);this.flush();});
     this.child.stderr?.on('data',v=>{this.stderr+=String(v);});
     this.child.on('error',e=>this.fail(e));this.child.on('close',code=>this.fail(new Error(`psql exited ${code}: ${this.stderr}`)));
+    this.signal = signal;
+    if (this.signal) {
+      this.signal.addEventListener('abort', () => this.fail(this.signal?.reason), { once: true });
+      this.child.stdin?.on('error', e => this.fail(e));
+    }
   }
+  private readonly signal?: AbortSignal;
   fail(e:Error){if(this.pending){clearTimeout(this.pending.timer);this.pending.reject(e);this.pending=undefined;}}
   flush(){if(!this.pending)return;const at=this.buffer.indexOf(this.pending.marker+'\n');if(at<0)return;
     const p=this.pending;this.pending=undefined;clearTimeout(p.timer);const value=this.buffer.slice(0,at).trim();this.buffer=this.buffer.slice(at+p.marker.length+1);p.resolve(value);}
   query(sql:string):Promise<string>{
+    this.signal?.throwIfAborted();
     if(this.pending)throw new Error('session busy');
     if(this.child.exitCode!==null)throw new Error('session closed');
     const marker='end_'+randomUUID().replaceAll('-','');
-    return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{this.fail(new Error('query timeout (900s)'));this.child.kill();},900000);
+    return new Promise((resolve,reject)=>{const timer=this.signal ? undefined : setTimeout(()=>{this.fail(new Error('query timeout (900s)'));this.child.kill();},900000);
       this.pending={marker,resolve,reject,timer};this.child.stdin?.write(sql+'\n\\echo '+marker+'\n');this.flush();});
   }
-  async close(){if(this.child.exitCode!==null||this.child.signalCode!==null)return;const done=new Promise<void>(r=>this.child.once('close',()=>r()));this.child.stdin?.end();await done;}
+  async close(){if(this.child.exitCode!==null||this.child.signalCode!==null)return;const done=new Promise<void>(r=>this.child.once('close',()=>r()));this.child.stdin?.end();
+    // On the arm deadline, the fixture's forced drop drains any remaining backends.
+    if (!this.signal?.aborted) await done;
+  }
 }
 export class Database {
   name=`fukulow-unread-init-${process.pid}-${randomUUID().slice(0,8)}`; created=false;
@@ -41,5 +51,7 @@ export class Database {
   }
   clone(name:string,from:string){this.sql(`CREATE DATABASE ${name} TEMPLATE ${from};`);}
   drop(name:string){this.sql(`DROP DATABASE ${name} WITH (FORCE);`);}
+  cancel(name:string){this.sql(`SELECT pg_cancel_backend(pid) FROM pg_stat_activity
+    WHERE datname='${name}' AND backend_type='client backend';`);}
   cleanup(){if(this.created)docker('rm','-fv',this.name);}
 }

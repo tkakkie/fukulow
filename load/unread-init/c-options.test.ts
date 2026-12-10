@@ -30,3 +30,30 @@ test('plan-only and its estimate use the complete full matrix in registered orde
     ['public', 10000, 1000, 'mixed'], ['public', 10000, 1000, 'near-all-marked'],
   ]);
 });
+
+const cost = ['--cost', 'public-10000x1000-at-cutoff', ...run.slice(1)];
+
+test('cost selects exactly one full-matrix point and retains its schedule index', () => {
+  const options = cOptions(cost);
+  assert.deepEqual(options.cost, { point: cOptions(run).points[24], index: 24, capSeconds: 14400 });
+  assert.deepEqual(options.points, [options.cost?.point]);
+  assert.equal(cOptions([...cost, '--cap-seconds', '60']).cost?.capSeconds, 60);
+});
+
+test('cost rejects unknown points, incompatible modes and invalid run arguments', () => {
+  for (const name of ['', 'public-10x100-at-cutoff', 'public-10000x1000', 'public-10000x1000-at-cutoff,other']) {
+    assert.throws(() => cOptions(['--cost', name, ...run.slice(1)]), /unknown --cost point/);
+  }
+  for (const extra of [['--full'], ['--plan-only'], ['--estimate'], ['--rehearsal'], ['--tiny'],
+    ['--extend', 'parent', '--points', 'a'], ['--points', 'a']]) {
+    assert.throws(() => cOptions([...cost, ...extra]), /choose --estimate/);
+  }
+  assert.throws(() => cOptions([...cost, '--cost', cost[1]]), /exactly one POINT/);
+  assert.throws(() => cOptions(cost.slice(0, 2)), /requires --revision SHA.*--out DIR/);
+  assert.throws(() => cOptions([...cost, '--revision', 'HEAD']), /requires --revision SHA/);
+  assert.throws(() => cOptions([...cost, '--out', ' ']), /requires --revision SHA/);
+  for (const cap of ['', '0', '-1', '0.5', 'Infinity', '2147484']) {
+    assert.throws(() => cOptions([...cost, `--cap-seconds=${cap}`]), /positive integer/);
+  }
+  assert.throws(() => cOptions([...run, '--cap-seconds', '60']), /requires --cost/);
+});

@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { gzipSync } from 'node:zlib';
+import { costLabel, costReport } from './c-cost-report.ts';
+import { costTrial, type CostTrial } from './c-cost-trial.ts';
 import { restoreExtension, type CResults } from './c-extension.ts';
 import { proveAcl, proveInitializer, switchState } from './c-evidence.ts';
 import { cFixture, pointId } from './c-fixture.ts';
@@ -24,7 +26,7 @@ import { fullReadRepetitions, lookSchedule, pairedEstimate, pilotPairs } from '.
 import { senderBaselineMethod } from './sender-timing.ts';
 import { mutation, org, revoke, sender } from './sql.ts';
 
-const { args, planOnly, rehearsal, points } = cOptions(process.argv.slice(2));
+const { args, cost, planOnly, rehearsal, points } = cOptions(process.argv.slice(2));
 if (args.estimate) {
   console.log(JSON.stringify(planOnly ? { points, planOnlyEstimate: planEstimate(points) }
     : { points, lookSchedule, originalWorkloadEstimate: pairedEstimate(points,
@@ -40,17 +42,17 @@ const dirty = command('git', 'status', '--short');
 const pinnedNode = readFileSync('.node-version', 'utf8').trim();
 if (!rehearsal && (process.platform !== 'linux' || !/^[0-9a-f]{40}$/.test(revision) || dirty ||
     revision !== command('git', 'rev-parse', 'HEAD') || process.version !== `v${pinnedNode}`)) {
-  throw new Error(`${planOnly ? 'plan rehearsal' : 'formal C'} requires the registered clean HEAD SHA on Ubuntu with pinned Node`);
+  throw new Error(`${cost ? 'cost diagnostic' : planOnly ? 'plan rehearsal' : 'formal C'} requires the registered clean HEAD SHA on Ubuntu with pinned Node`);
 }
 const available = () => {
-  if ((rehearsal || planOnly) && [repo, common].some(root => existsSync(join(root, 'runs/HOST-BUSY')))) {
-    throw new Error(`HOST-BUSY is held; wait before the ${planOnly ? 'plan' : 'local'} rehearsal`);
+  if ((rehearsal || planOnly || cost) && [repo, common].some(root => existsSync(join(root, 'runs/HOST-BUSY')))) {
+    throw new Error(`HOST-BUSY is held; wait before the ${cost ? 'cost diagnostic' : planOnly ? 'plan rehearsal' : 'local rehearsal'}`);
   }
 };
 available();
 
 const extension = args.extend ? restoreExtension(args.extend, args.points!) : undefined;
-const look = rehearsal || planOnly ? null : extension?.look ?? lookSchedule[0];
+const look = rehearsal || planOnly || cost ? null : extension?.look ?? lookSchedule[0];
 const repetitions = planOnly ? plansPerCell : rehearsal ? 3 : fullReadRepetitions;
 const selected = extension?.selected ?? points.map(pointId);
 if (!args.out) throw new Error('--out must name a fresh directory outside Git');
@@ -67,7 +69,7 @@ const write = (file: string, bytes: string | Buffer) => writeFileSync(join(out, 
 const save = (file: string, object: unknown) => write(file, json(object));
 const temp = mkdtempSync(join(tmpdir(), 'fukulow-1330c-source-'));
 const db = new Database();
-const label = planOnly ? planLabel : rehearsal ? 'REHEARSAL / NOT EVIDENCE' : 'HYBRID C PAIRED MEASUREMENT';
+const label = cost ? costLabel : planOnly ? planLabel : rehearsal ? 'REHEARSAL / NOT EVIDENCE' : 'HYBRID C PAIRED MEASUREMENT';
 let interrupted = false;
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => { interrupted = true; });
 const check = () => {
@@ -78,7 +80,12 @@ const check = () => {
 const results: CResults = { complete: false, rehearsal, points, look, lookSchedule, readRepetitions: repetitions,
   selected, records: { ...extension?.source.records }, parent: extension?.parent };
 const planRecords: Record<string, ReturnType<typeof planPoint>> = {};
+const costTrials: Partial<Record<Arm, CostTrial>> = {};
+const saveCost = (complete: boolean) => {
+  if (cost) save('cost.json', costReport(cost.point, cost.index, revision, cost.capSeconds, costTrials, complete));
+};
 try {
+  saveCost(false);
   if (planOnly) save('results.json', planReport(points, planRecords, false));
   const product = resolveArm(repo, revision, temp, cReadSources);
   const source = (file: string) => readFileSync(join(temp, 'server/src', file), 'utf8');
@@ -101,7 +108,8 @@ try {
   const pins = {
     product, arms: { eager: product.commit, c: product.commit }, sourceHashes, node: process.version, pinnedNode,
     sqlx: command('sqlx', '--version'), image, imageID: docker('inspect', '--format', '{{.Image}}', db.name),
-    postgres: db.sql('SELECT version();'), host, ...(planOnly ? { plansPerCell } : { repetitions, senderBaselineMethod }),
+    postgres: db.sql('SELECT version();'), host,
+    ...(cost ? { capSeconds: cost.capSeconds } : planOnly ? { plansPerCell } : { repetitions, senderBaselineMethod }),
     docker: JSON.parse(docker('info', '--format', '{"version":{{json .ServerVersion}},"cpus":{{json .NCPU}},"memory":{{json .MemTotal}}}')),
     readSqlHash: sha256(json(readSql)),
     fixtureHashes: Object.fromEntries(points.map(point => [pointId(point), sha256(cFixture(point))])),
@@ -126,7 +134,16 @@ try {
     const seed = cFixture(point);
     write(`${id}-fixture.sql`, seed);
     save(`${id}-workload.json`, { mutation: point.operation === 'regrant' ? [revoke, mutation(point)] : [mutation(point)],
-      ...(planOnly ? { postAccessMessage: sender } : { sender }) });
+      ...(planOnly || cost ? { postAccessMessage: sender } : { sender }) });
+    if (cost) {
+      for (const arm of cOrder(cost.index, 0)) {
+        check();
+        const topicFile = (stage: string) => join(out, `${id}-${arm}-${stage}-topic-positions.jsonl.gz`);
+        costTrials[arm] = await costTrial(db, point, seed, arm, readSql, cost.capSeconds, topicFile);
+        saveCost(false);
+      }
+      continue;
+    }
     if (planOnly) {
       const order = cOrder(index, 0);
       const trials = new Map<Arm, Awaited<ReturnType<typeof planTrial>>>();
@@ -209,7 +226,11 @@ try {
     for (const arm of ['eager', 'c']) db.drop(`c_seed_${arm}`);
   }
   check();
-  if (planOnly) {
+  if (cost) {
+    save('host-after.json', hostState());
+    saveCost(true);
+    console.log(`${label} · ${join(out, 'cost.json')}`);
+  } else if (planOnly) {
     const report = planReport(points, planRecords, true);
     save('host-after.json', hostState());
     save('results.json', report);

@@ -79,17 +79,19 @@ export function requirePlanCounters(point: CPoint, repetitions: number, counters
   }
 }
 
-async function args(session: Pick<Session, 'query'>, index: number) {
-  return JSON.parse(await session.query(`${begin}${argsQuery.replaceAll(member, memberId(index))} COMMIT;`)) as {
+async function args(session: Pick<Session, 'query'>, index: number, transaction: string) {
+  return JSON.parse(await session.query(`${transaction}${argsQuery.replaceAll(member, memberId(index))} COMMIT;`)) as {
     org: string; member: string; revision: number; channel: string; w: number; channels: string;
   };
 }
 
 export async function readTrial(db: Pick<Database, 'sql'>, name: string, writer: Pick<Session, 'query'>, baselineReader: Pick<Session, 'query'>,
     point: CPoint, sql: CReadSql, repetitions: number, topicFile: (stage: string) => string) {
-  const read = await collectReadTrial(db, name, writer, baselineReader, point, sql, repetitions, topicFile,
-    ({ stage, cell, mode, plans, flags }): ReadTrialCell => ({ cell: `${stage}/${cell}/${mode}`, plans,
-      sampleMs: plans.map(([p]) => p['Execution Time']), flags }));
+  const read = await collectReadTrial(db, name, writer, baselineReader, point, sql, topicFile, {
+    captures: repetitions,
+    capture: ({ stage, cell, mode, plans, flags }): ReadTrialCell => ({ cell: `${stage}/${cell}/${mode}`, plans,
+      sampleMs: plans.map(([p]) => p['Execution Time']), flags }),
+  });
   return { ...read, cacheCondition: 'One unmeasured EXPLAIN ANALYZE immediately precedes each timed cell; no cache flush.' };
 }
 
@@ -101,15 +103,15 @@ interface CapturedCell {
   flags: ReturnType<typeof cPlanFlags>;
 }
 
-export async function collectReadTrial<T>(db: Pick<Database, 'sql'>, name: string, writer: Pick<Session, 'query'>,
-    baselineReader: Pick<Session, 'query'>, point: CPoint, sql: CReadSql, captures: number, topicFile: (stage: string) => string,
-    capture: (cell: CapturedCell) => T, onStage?: (stage: string) => void) {
-  await writer.query(`${begin}${postGrant(point.topics, frontier(point), false, true)} COMMIT;`);
-  db.sql('ANALYZE;', name);
-  await writer.query(prepareReads(sql));
+export async function collectReadTrial<T>(db: { sql(sql: string, name: string): string | Promise<string> }, name: string,
+    writer: Pick<Session, 'query'>, baselineReader: Pick<Session, 'query'>, point: CPoint, sql: CReadSql, topicFile: (stage: string) => string,
+    plans?: { captures: number; capture: (cell: CapturedCell) => T; onStage?: (stage: string) => void }, transaction = begin) {
+  await writer.query(`${transaction}${postGrant(point.topics, frontier(point), false, true)} COMMIT;`);
+  await db.sql('ANALYZE;', name);
+  if (plans) await writer.query(prepareReads(sql));
   const cases = readCases(point);
   const values = new Map<number, Awaited<ReturnType<typeof args>>>();
-  for (const index of new Set(cases.map(c => c.memberIndex))) values.set(index, await args(writer, index));
+  for (const index of new Set(cases.map(c => c.memberIndex))) values.set(index, await args(writer, index, transaction));
   const oracle: Record<string, unknown> = {};
   const reads: T[] = [];
   const bindings: Record<string, string> = {};
@@ -118,13 +120,13 @@ export async function collectReadTrial<T>(db: Pick<Database, 'sql'>, name: strin
       const subset = stage === 'sparse' ? '%10=0' : '%100<>1';
       for (const index of values.keys()) {
         const mark = sparse.replaceAll(member, memberId(index)).replace('%10=0', subset);
-        await writer.query(`${begin}${mark} COMMIT;`);
+        await writer.query(`${transaction}${mark} COMMIT;`);
       }
-      db.sql('ANALYZE;', name);
+      await db.sql('ANALYZE;', name);
     }
-    onStage?.(stage);
-    if (stage === 'baseline') await snapshotTopicPositions(baselineReader, normalizedTopics);
-    oracle[`${stage}/parents`] = JSON.parse(await writer.query(`${begin}${normalizedParents} COMMIT;`));
+    plans?.onStage?.(stage);
+    if (stage === 'baseline') await snapshotTopicPositions(baselineReader, normalizedTopics, transaction);
+    oracle[`${stage}/parents`] = JSON.parse(await writer.query(`${transaction}${normalizedParents} COMMIT;`));
     for (const cell of cases) {
       const a = values.get(cell.memberIndex)!;
       const channelIds = a.channels.slice(1, -1).split(',');
@@ -149,7 +151,7 @@ export async function collectReadTrial<T>(db: Pick<Database, 'sql'>, name: strin
       for (const id of oracleChannels) {
         const literals = queryArgs(id, oracleLimit);
         const bound = sql[query].replace(/\$(\d+)/g, (_, n: string) => literals[Number(n) - 1]);
-        const json = await writer.query(`${begin}
+        const json = await writer.query(`${transaction}
 SELECT coalesce(jsonb_agg(to_jsonb(q) ORDER BY ${order}),'[]')
 FROM (${bound}) q; COMMIT;`);
         const result = JSON.parse(json);
@@ -157,26 +159,27 @@ FROM (${bound}) q; COMMIT;`);
         rows.push(result);
       }
       oracle[`${stage}/${cell.name}`] = rows;
+      if (!plans) continue;
       for (const mode of modes) {
         const explain = `${begin} SET LOCAL plan_cache_mode='force_${mode}_plan';
 EXPLAIN (ANALYZE,BUFFERS,TIMING OFF,SETTINGS,FORMAT JSON) EXECUTE ${bindings[cell.name]}; COMMIT;\n`;
         await writer.query(explain);
-        const plans = documents(await writer.query(explain.repeat(captures))) as Plan[][];
-        if (plans.length !== captures) throw new Error('missing read plans');
-        const flags = plans.flatMap(([plan]) => cPlanFlags(plan, query === 'counts' ? 'counts' : 'projection',
+        const captured = documents(await writer.query(explain.repeat(plans.captures))) as Plan[][];
+        if (captured.length !== plans.captures) throw new Error('missing read plans');
+        const flags = captured.flatMap(([plan]) => cPlanFlags(plan, query === 'counts' ? 'counts' : 'projection',
           point.topics, channelIds.length, limit));
-        reads.push(capture({ stage, cell: cell.name, mode, plans,
+        reads.push(plans.capture({ stage, cell: cell.name, mode, plans: captured,
           flags: flags.filter((f, i) => flags.findIndex(g => g.kind === f.kind && g.node === f.node && g.detail === f.detail) === i) }));
       }
     }
     if (stage !== 'baseline') {
-      await snapshotTopicPositions(writer, normalizedTopics);
+      await snapshotTopicPositions(writer, normalizedTopics, transaction);
       oracle[`${stage}/topic-positions`] = await captureTopicPositions(writer, topicFile(stage));
     }
   }
   oracle['baseline/topic-positions'] = await captureTopicPositions(baselineReader, topicFile('baseline'));
-  const preparedStatements: PreparedCounter[] = JSON.parse(await writer.query(stats));
-  requirePlanCounters(point, captures, preparedStatements);
+  const preparedStatements: PreparedCounter[] = plans ? JSON.parse(await writer.query(stats)) : [];
+  if (plans) requirePlanCounters(point, plans.captures, preparedStatements);
   return { reads, oracle, bindings, preparedStatements };
 }
 
