@@ -7,6 +7,7 @@
   import type { Message, ReactionEmoji } from './api'
   import type { MessageEditAdapter } from './message-edit.svelte'
   import { canDeleteMessage, canEditMessage } from './message-permissions'
+  import { applyQuoteToComposer } from './message-quote-composer'
   import type { ReactionsAdapter } from './reactions.svelte'
   import { resolvePostDeleteFocusId } from './reply-anchor'
   import { resolveRovingMessageId } from './composer-keys'
@@ -66,6 +67,7 @@
     members = [],
     onmentionrequest,
     onopenreplies,
+    formatQuote,
     oncopylink,
     onnavigate,
     onopenreactors,
@@ -105,6 +107,7 @@
     members?: readonly Member[]
     onmentionrequest?: () => void
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
+    formatQuote?: (channelId: string, message: Message) => string | null
     oncopylink?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onnavigate?: (target: NavigationTarget) => void
     onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
@@ -496,6 +499,26 @@
   })
 
   const showReplyUnavailableBanner = $derived(searchReply && replyNotFound)
+  const composerDisabled = $derived(targetUnavailable || sendDisabled || Boolean(noLiveReplyReason))
+
+  export function quoteMessage(message: Message): boolean {
+    if (composerDisabled || !formatQuote || message.deleted) return false
+    const startChannelId = channelId
+    const startRootId = effectiveRootId
+    const startTopicId = effectiveTopicId
+    return applyQuoteToComposer({
+      quoteText: formatQuote(startChannelId, message),
+      getDraft: () => composerState.draft,
+      setDraft: (draft) => rc.setDraft(draft),
+      getComposer: () => composerRef,
+      isCurrent: () =>
+        channelId === startChannelId &&
+        effectiveRootId === startRootId &&
+        effectiveTopicId === startTopicId &&
+        !composerDisabled,
+      afterUpdate: tick,
+    })
+  }
   const showReplyEmptyUnavailable = $derived(
     !showReplyUnavailableBanner && replyNotFound && visibleMessages.length === 0 && pending.length === 0,
   )
@@ -656,6 +679,9 @@
             onopenreplies={!m.deleted && onopenreplies && !targetUnavailable
               ? (opener) => onopenreplies(m, opener)
               : undefined}
+            onquote={!m.deleted && formatQuote && !composerDisabled
+              ? () => { quoteMessage(m) }
+              : undefined}
             oncopylink={!m.deleted && oncopylink
               ? (opener) => oncopylink(channelId, m, opener)
               : undefined}
@@ -751,7 +777,7 @@
       placeholder="返信を入力"
       value={composerState.draft}
       error={composerState.composerError}
-      disabled={targetUnavailable || sendDisabled || Boolean(noLiveReplyReason)}
+      disabled={composerDisabled}
       submitDisabled={!canSendReply}
       oninput={(b) => rc.setDraft(b)}
       onsubmit={handleSubmit}

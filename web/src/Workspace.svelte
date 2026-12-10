@@ -5,6 +5,8 @@
   import { MediaQuery } from 'svelte/reactivity'
   import { BREAKPOINT_QUERIES, resolveViewportClass, type ViewportClass } from './breakpoints'
   import type { MentionName } from './mentions'
+  import { formatQuotedMessage } from './message-quote'
+  import { matchesPaletteQuoteView, type PaletteQuoteView } from './message-quote-composer'
   import { senderName } from './authors'
   import type { Channel, ChannelVisibility, DmDiscovery, Identity, Message, ReactionEmoji } from './api'
   import type { ChannelCreationBlocked } from './channel-creation'
@@ -243,7 +245,13 @@
   let drawerOpen = $state(false)
   let paletteOpen = $state(false)
   let paletteReturnFocusTarget = $state<FocusableTarget | null>(null)
-  let paletteFocusedMessage = $state<{ channelId: string; message: Message } | null>(null)
+  type PaletteFocusedMessage = {
+    channelId: string
+    message: Message
+    messageTopicId: string | null
+    view: PaletteQuoteView
+  }
+  let paletteFocusedMessage = $state<PaletteFocusedMessage | null>(null)
   let shortcutListOpen = $state(false)
   let reactionPickerTarget = $state<{ channelId: string; messageId: string } | null>(null)
   const reactorListState = $derived(session.reactorList?.state ?? null)
@@ -368,8 +376,9 @@
   let mainComposerRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
   let mainHeadingRef = $state<HTMLElement | null>(null)
   let mainTopicInputRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
-  let mainTimelineRef = $state<{ isPositioning(): boolean } | null>(null)
+  let mainTimelineRef = $state<{ isPositioning(): boolean; quoteMessage(message: Message): boolean } | null>(null)
   let replyComposerRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
+  let replyPanelRef = $state<{ quoteMessage(message: Message): boolean } | null>(null)
   let searchInputRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
   let channelListSearchInputRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
   let searchResultsHeadingRef = $state<HTMLElement | null>(null)
@@ -929,7 +938,7 @@
 
   function handleCopyMessageLink(channelId: string, message: Message, opener?: HTMLElement | null) {
     if (!currentOrganizationId || !session.messageLink || message.deleted) return
-    const origin = typeof window !== 'undefined' ? window.location.origin : ''
+    const origin = typeof window !== 'undefined' ? (window.location?.origin ?? '') : ''
     const startRevision = navigation.get().revision
     const startOrganizationId = currentOrganizationId
     void session.messageLink.copyLink({
@@ -948,6 +957,61 @@
     })
   }
 
+  function formatQuote(channelId: string, message: Message): string | null {
+    if (!currentOrganizationId || organizationUnavailable || message.deleted) return null
+    const origin = typeof window !== 'undefined' ? (window.location?.origin ?? '') : ''
+    return formatQuotedMessage({
+      body: message.body,
+      mentions: message.mentions,
+      resolveMentionName,
+      origin,
+      organizationId: currentOrganizationId,
+      channelId,
+      messageId: message.id,
+      createdSeq: message.created_seq,
+    })
+  }
+
+  function currentPaletteQuoteView(surface: 'main' | 'reply'): PaletteQuoteView {
+    return {
+      organizationId: currentOrganizationId ?? '',
+      channelId: selected?.id ?? '',
+      topicId: route?.topicId ?? null,
+      replyAnchorId: activeReplyMessageId,
+      surface,
+      searchOpen,
+    }
+  }
+
+  $effect(() => {
+    const target = paletteFocusedMessage
+    if (!target) return
+    if (!matchesPaletteQuoteView(target.view, currentPaletteQuoteView(target.view.surface))) {
+      paletteFocusedMessage = null
+    }
+  })
+
+  function canQuotePaletteTarget(target: PaletteFocusedMessage | null): boolean {
+    if (!target || !currentOrganizationId || organizationUnavailable || sendDisabled) return false
+    if (!matchesPaletteQuoteView(target.view, currentPaletteQuoteView(target.view.surface))) return false
+    if (currentTimeline?.status === 'unavailable') return false
+    const live = resolveWorkspaceMessage(target.channelId, target.message.id)
+    if (!live || live.deleted || (live.topic_id ?? null) !== target.messageTopicId) return false
+    const composer = target.view.surface === 'reply' ? replyComposerRef : mainComposerRef
+    return Boolean(composer && !composer.disabled)
+  }
+
+  function handleQuoteFromPalette(target: PaletteFocusedMessage | null) {
+    if (!target || !canQuotePaletteTarget(target)) return
+    const live = resolveWorkspaceMessage(target.channelId, target.message.id)
+    if (!live || live.deleted || (live.topic_id ?? null) !== target.messageTopicId) return
+    if (target.view.surface === 'reply') {
+      replyPanelRef?.quoteMessage(live)
+    } else {
+      mainTimelineRef?.quoteMessage(live)
+    }
+  }
+
   function handleNavigateInApp(target: NavigationTarget) {
     drawerOpen = false
     workspaceSearch.model?.close()
@@ -955,13 +1019,21 @@
   }
 
   function openPalette(opener: FocusableTarget | null) {
-    let focused: { channelId: string; message: Message } | null = null
-    if (selected && typeof document !== 'undefined') {
+    let focused: PaletteFocusedMessage | null = null
+    if (selected && currentOrganizationId && typeof document !== 'undefined') {
       const row = document.activeElement?.closest('.ui-message-row')
       const messageId = row?.closest('[data-message-id]')?.getAttribute('data-message-id')
       if (messageId) {
         const message = resolveWorkspaceMessage(selected.id, messageId)
-        if (message && !message.deleted) focused = { channelId: selected.id, message }
+        const surface: 'main' | 'reply' = row?.closest('#panel-content') ? 'reply' : 'main'
+        if (message && !message.deleted) {
+          focused = {
+            channelId: selected.id,
+            message,
+            messageTopicId: message.topic_id ?? null,
+            view: currentPaletteQuoteView(surface),
+          }
+        }
       }
     }
     paletteFocusedMessage = focused
@@ -1032,6 +1104,7 @@
       topicUnreadCounts: selectedChannelUnreadState?.topics,
       canTogglePanel: canTogglePanel(),
       canCopyMessageLink: Boolean(paletteFocusedMessage && currentOrganizationId && !organizationUnavailable),
+      canQuoteMessage: canQuotePaletteTarget(paletteFocusedMessage),
       panelOpen,
       platform: keymapPlatform,
     })
@@ -1045,6 +1118,9 @@
       const target = paletteFocusedMessage
       if (!target) return
       void handleCopyMessageLink(target.channelId, target.message, paletteReturnFocusTarget instanceof HTMLElement ? paletteReturnFocusTarget : null)
+    },
+    quoteMessage: () => {
+      handleQuoteFromPalette(paletteFocusedMessage)
     },
     togglePanel,
     closePanel,
@@ -1069,6 +1145,9 @@
       copyMessageLink: () => {
         if (!focused) return
         void handleCopyMessageLink(focused.channelId, focused.message, returnTarget instanceof HTMLElement ? returnTarget : null)
+      },
+      quoteMessage: () => {
+        handleQuoteFromPalette(focused)
       },
     })
   }
@@ -1292,6 +1371,7 @@
       onmentionrequest={() => { void members?.load() }}
       onopentopic={handleSelectTopic}
       onopenreplies={handleOpenReplies}
+      {formatQuote}
       oncopylink={handleCopyMessageLink}
       onnavigate={handleNavigateInApp}
       onopenreactors={session.reactorList ? handleOpenReactors : undefined}
@@ -1361,9 +1441,11 @@
           resolveSenderName={resolveSender}
           {resolveMentionName}
           bind:replyComposerRef={replyComposerRef}
+          bind:replyPanelRef={replyPanelRef}
           {onannounce}
           onmentionrequest={() => { void members?.load() }}
           onopenreplies={handleOpenReplies}
+          {formatQuote}
           oncopylink={handleCopyMessageLink}
           onnavigate={handleNavigateInApp}
           onopenreactors={session.reactorList ? handleOpenReactors : undefined}

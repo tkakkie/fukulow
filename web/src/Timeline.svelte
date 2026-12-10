@@ -7,6 +7,7 @@
   import type { Message, ReactionEmoji } from './api'
   import type { MessageEditAdapter } from './message-edit.svelte'
   import { canDeleteMessage, canEditMessage } from './message-permissions'
+  import { applyQuoteToComposer } from './message-quote-composer'
   import type { ReactionsAdapter } from './reactions.svelte'
   import { resolvePostDeleteFocusId } from './reply-anchor'
   import { resolveRovingMessageId } from './composer-keys'
@@ -71,6 +72,7 @@
     topicInputRef = $bindable(null),
     onopentopic,
     onopenreplies,
+    formatQuote,
     oncopylink,
     onnavigate,
     onopenreactors,
@@ -109,6 +111,7 @@
     topicInputRef?: HTMLInputElement | HTMLTextAreaElement | null
     onopentopic?: (topicId: string) => void
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
+    formatQuote?: (channelId: string, message: Message) => string | null
     oncopylink?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onnavigate?: (target: NavigationTarget) => void
     onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
@@ -584,6 +587,21 @@
   async function handleSubmit(): Promise<boolean> {
     return sends.submit(channel.submitObserved)
   }
+
+  const composerDisabled = $derived(targetUnavailable || sendDisabled)
+
+  export function quoteMessage(message: Message): boolean {
+    if (composerDisabled || !formatQuote || message.deleted) return false
+    const startChannelId = currentChannelId
+    return applyQuoteToComposer({
+      quoteText: formatQuote(startChannelId, message),
+      getDraft: () => cState.draft,
+      setDraft: (draft) => channel.setDraft(draft),
+      getComposer: () => composerRef,
+      isCurrent: () => currentChannelId === startChannelId && !composerDisabled,
+      afterUpdate: tick,
+    })
+  }
 </script>
 
 <TimelineFrame
@@ -704,6 +722,9 @@
             onopenreplies={onopenreplies && !targetUnavailable
               ? (opener) => onopenreplies(line.message, opener)
               : undefined}
+            onquote={formatQuote && !composerDisabled
+              ? () => { quoteMessage(line.message) }
+              : undefined}
             oncopylink={oncopylink
               ? (opener) => oncopylink(currentChannelId, line.message, opener)
               : undefined}
@@ -815,7 +836,7 @@
       value={cState.draft}
       topicValue={cState.topicDraft}
       error={cState.composerError}
-      disabled={targetUnavailable || sendDisabled}
+      disabled={composerDisabled}
       oninput={(b) => channel.setDraft(b)}
       ontopicinput={(t) => channel.setTopicDraft(t)}
       onsubmit={handleSubmit}

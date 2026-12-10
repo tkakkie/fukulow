@@ -177,9 +177,11 @@ test('Message body formatting (#628): multi-row roving tabindex keeps only the a
   await expect(row2).toHaveAttribute('tabindex', '-1')
   await expect(link2).toHaveAttribute('tabindex', '-1')
 
-  // Tab from row1 reaches link1, then row1's copy-link action; another Tab skips row2 and link2
+  // Tab from row1 reaches link1, then row1's quote and copy-link actions; another Tab skips row2 and link2
   await page.keyboard.press('Tab')
   await expect(link1).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(row1.getByRole('button', { name: '引用', exact: true })).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(row1.getByRole('button', { name: 'リンクをコピー', exact: true })).toBeFocused()
   await page.keyboard.press('Tab')
@@ -218,9 +220,11 @@ test('Message body formatting (#628): multi-row roving tabindex keeps only the a
   await expect(failedLink).toBeVisible()
   await expect(failedLink).toHaveAttribute('tabindex', '0')
 
-  // Tab from row2's link crosses row2's copy-link action, then reaches the failed pending row's link
+  // Tab from row2's link crosses row2's quote and copy-link actions, then reaches the failed pending row's link
   await link2.focus()
   await expect(link2).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(row2.getByRole('button', { name: '引用', exact: true })).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(row2.getByRole('button', { name: 'リンクをコピー', exact: true })).toBeFocused()
   await page.keyboard.press('Tab')

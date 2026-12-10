@@ -43,6 +43,7 @@ export type WorkspaceCommandSnapshot = WorkspaceColumnNavContext & {
   readonly topics: readonly PaletteTopicInput[]
   readonly canTogglePanel: boolean
   readonly canCopyMessageLink?: boolean
+  readonly canQuoteMessage?: boolean
   readonly panelOpen: boolean
   readonly platform: KeymapPlatform
 }
@@ -59,6 +60,7 @@ export type WorkspaceCommandActions = {
   readonly closePalette: () => void
   readonly openShortcuts: () => void
   readonly copyMessageLink?: () => void
+  readonly quoteMessage?: () => void
   readonly togglePanel: () => void
   readonly closePanel: () => void
   readonly closeDrawer: () => void
@@ -127,6 +129,7 @@ export type WorkspaceCommandSnapshotInput = Omit<
   readonly channelUnreadCounts?: Readonly<Record<string, number | null>>
   readonly canTogglePanel: boolean
   readonly canCopyMessageLink?: boolean
+  readonly canQuoteMessage?: boolean
   readonly panelOpen: boolean
   readonly platform: KeymapPlatform
 }
@@ -216,6 +219,7 @@ export function buildCommandSnapshot(input: WorkspaceCommandSnapshotInput): Work
     topics: loadedTopics,
     canTogglePanel: input.canTogglePanel,
     canCopyMessageLink: input.canCopyMessageLink,
+    canQuoteMessage: input.canQuoteMessage,
     panelOpen: input.panelOpen,
     platform: input.platform,
   }
@@ -233,6 +237,7 @@ export function resolveWorkspaceCommandPlan(snapshot: WorkspaceCommandSnapshot):
     availability: {
       togglePanel: snapshot.canTogglePanel,
       copyMessageLink: Boolean(snapshot.canCopyMessageLink),
+      quoteMessage: Boolean(snapshot.canQuoteMessage),
       navPrev: prev !== null,
       navNext: next !== null,
       navPrevUnread: prevUnread !== null,
@@ -291,6 +296,10 @@ export function dispatchWorkspacePaletteCommand(
     case 'copy-message-link':
       if (!plan.availability.copyMessageLink || !actions.copyMessageLink) return false
       actions.copyMessageLink()
+      return true
+    case 'quote-message':
+      if (!plan.availability.quoteMessage || !actions.quoteMessage) return false
+      actions.quoteMessage()
       return true
     case 'nav-prev':
       return navigateColumnTarget(plan.navTargets.prev, actions)

@@ -14,6 +14,7 @@ export type PaletteCommand =
   | { readonly kind: 'toggle-panel' }
   | { readonly kind: 'open-shortcuts' }
   | { readonly kind: 'copy-message-link' }
+  | { readonly kind: 'quote-message' }
   | { readonly kind: 'nav-prev' }
   | { readonly kind: 'nav-next' }
   | { readonly kind: 'nav-prev-unread' }
@@ -53,6 +54,7 @@ export type PaletteTopicInput = {
 export type PaletteActionAvailability = {
   readonly togglePanel: boolean
   readonly copyMessageLink?: boolean
+  readonly quoteMessage?: boolean
   readonly navPrev: boolean
   readonly navNext: boolean
   readonly navPrevUnread: boolean
@@ -124,6 +126,17 @@ export function buildPaletteItems(input: PaletteSourceInput): PaletteItem[] {
       shortcut: formatShortcut('message-copy-link', platform),
       keywords: ['リンク', 'コピー', 'メッセージ', 'url', 'link', 'copy'],
       command: { kind: 'copy-message-link' },
+    })
+  }
+
+  if (input.availability.quoteMessage) {
+    items.push({
+      id: 'action:quote-message',
+      group: 'action',
+      label: 'メッセージを引用',
+      shortcut: formatShortcut('message-quote', platform),
+      keywords: ['引用', 'メッセージ', 'quote'],
+      command: { kind: 'quote-message' },
     })
   }
 
