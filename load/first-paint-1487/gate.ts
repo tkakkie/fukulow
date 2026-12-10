@@ -1,13 +1,15 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { STARTUP_SERVICES } from '../../web/scripts/first-paint-startup-plan.ts'
+import { measurementSlice, sets796 } from '../harness-core/frequency-layout.ts'
 import { linuxViolations, type HostRecord } from '../harness-core/host-record.ts'
 import type { Session } from '../launcher/launcher.ts'
 import { selectPairs } from './attempts.ts'
 import { judge, type Pair } from './judge.ts'
 import { harnessSha, verifyImagePins, type Pins } from './pins.ts'
 import { arms, rehearsalLabel, schedule, type Mode } from './plan.ts'
-import type { Attempt } from './rounds.ts'
+import type { Attempt, Slot } from './rounds.ts'
 import { validWorkload } from './stack.ts'
 import { readSealed } from '../harness-core/sealed-jsonl.ts'
 
@@ -18,7 +20,74 @@ export type Seal = {
   session: string; job: string; workloadLabel: string; interruptedCleanup?: string
 }
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
-export function verifyProvenance(seal: Seal, rows: Record<string, unknown>[]) {
+type ProvenanceRow = Record<string, unknown>
+const slotKey = ({ round, cell, stage, pair, attempt, arm }: Slot | ProvenanceRow) =>
+  JSON.stringify([round, cell, stage, pair, attempt, arm])
+
+function verifyStackRows(seal: Seal, rows: ProvenanceRow[]) {
+  const stacks = rows.filter(row => 'containers' in row || 'upstream' in row || 'proxy' in row || 'project' in row || 'chromium' in row)
+  const take = (round: number, arm: string, cell?: string) => {
+    const index = stacks.findIndex(row => row.round === round && row.arm === arm && row.cell === cell)
+    if (index === -1) throw new Error(`Missing stack provenance for round ${round}, ${arm}, ${cell ?? 'setup'}`)
+    return stacks.splice(index, 1)[0]
+  }
+  const projects = new Set<string>()
+  const loopback = (origin: unknown) => typeof origin === 'string' && /^https:\/\/localhost:[1-9]\d{0,4}$/.test(origin) &&
+    Number(origin.split(':').at(-1)) <= 65_535
+  for (const { round, cells } of schedule(seal.mode)) {
+    const origins = new Set<unknown>()
+    for (const arm of arms) {
+      const { project, proxy, chromium, containers, upstream } = take(round, arm)
+      const services = containers as Record<string, { id?: string; image?: string }> | undefined
+      if (typeof project !== 'string' || !new RegExp(`^fp1487-[a-f0-9-]{36}-${arm}$`).test(project) ||
+          projects.has(project) || !loopback(proxy) || !loopback(upstream) || proxy === upstream ||
+          origins.has(proxy) || origins.has(upstream) || typeof chromium !== 'string' || !chromium ||
+          !STARTUP_SERVICES.every(service => {
+            const container = services?.[service]
+            return typeof container?.id === 'string' && /^[a-f0-9]{12,64}$/.test(container.id) &&
+              typeof container.image === 'string' && /^sha256:[a-f0-9]{64}$/.test(container.image)
+          }) || services?.app.image !== seal.pins.images[arm].id || services?.migrate.image !== seal.pins.images[arm].id) {
+        throw new Error(`Invalid stack provenance for round ${round}, ${arm}`)
+      }
+      projects.add(project)
+      origins.add(proxy)
+      origins.add(upstream)
+      for (const cell of cells) {
+        const row = take(round, arm, cell.id)
+        if (!isDeepStrictEqual(row, { round, arm, cell: cell.id, containers, upstream })) {
+          throw new Error(`Inconsistent stack provenance for round ${round}, ${arm}, ${cell.id}`)
+        }
+      }
+    }
+  }
+  if (stacks.length) throw new Error('Unexpected or duplicate stack provenance')
+}
+
+function verifyPlacementRows(rows: ProvenanceRow[], attempts: Attempt[]) {
+  const eligible = new Map(attempts.filter(attempt => attempt.evidence || attempt.failure?.phase === 'capture')
+    .map(attempt => [slotKey(attempt), attempt]))
+  const slice = `/${measurementSlice}`
+  for (const row of rows.filter(row => 'placement' in row)) {
+    const key = slotKey(row)
+    const placement = row.placement
+    if (!eligible.delete(key) || !Array.isArray(placement) || !placement.some(process => process?.type === 'browser') ||
+        !placement.every(process => process && typeof process.type === 'string' &&
+          Number.isSafeInteger(process.pid) && process.pid > 0 &&
+          typeof process.cgroup === 'string' && process.cgroup.startsWith(slice + '/') &&
+          !process.cgroup.split('/').some((part: string) => part === '.' || part === '..') &&
+          typeof process.cpusetCgroup === 'string' && (process.cpusetCgroup === slice || process.cpusetCgroup.startsWith(slice + '/')) &&
+          (process.cgroup === process.cpusetCgroup || process.cgroup.startsWith(process.cpusetCgroup + '/')) &&
+          isDeepStrictEqual(process.affinity, sets796.client) && isDeepStrictEqual(process.cpuset, sets796.client))) {
+      throw new Error(`Invalid or duplicate Chromium placement provenance for ${key}`)
+    }
+  }
+  // A capture can fail before the placement callback runs.
+  for (const [key, attempt] of eligible) {
+    if (attempt.evidence) throw new Error(`Missing Chromium placement provenance for ${key}`)
+  }
+}
+
+export function verifyProvenance(seal: Seal, rows: ProvenanceRow[], attempts: Attempt[]) {
   verifyImagePins(seal.pins.images)
   const { mode, label, pins, session, job, interruptedCleanup } = seal
   if (label !== (mode === 'rehearsal' ? rehearsalLabel : 'FORMAL')) throw new Error('Unexpected run label')
@@ -45,6 +114,8 @@ export function verifyProvenance(seal: Seal, rows: Record<string, unknown>[]) {
       typeof interruptedCleanup !== 'string' || !/^fp1487-[a-f0-9-]{36}-parent$/.test(interruptedCleanup) ||
       !isDeepStrictEqual(interruptions, [{ interruptedCleanup }]) || rows[2] !== interruptions[0] :
       interruptedCleanup !== undefined || interruptions.length) throw new Error('Missing or invalid interruption cleanup provenance')
+  verifyStackRows(seal, rows)
+  verifyPlacementRows(rows, attempts)
 }
 
 export function verifyAnchors(pairs: Pair[]) {
@@ -66,8 +137,8 @@ function assess(output: string, chain: string, mode: Mode) {
       session.jobs.length !== 1 || session.jobs[0].name !== seal.job || session.jobs[0].exit !== 0 ||
       session.jobs[0].out !== output || !validWorkload(seal.workloadLabel) ||
       session.jobs[0].workloadLabel !== seal.workloadLabel) throw new Error('Run has no matching clean launcher completion')
-  verifyProvenance(seal, readSealed(readFileSync(join(output, 'provenance.jsonl'), 'utf8'), seal.provenanceDigest))
   const attempts: Attempt[] = readSealed(readFileSync(join(output, 'attempts.jsonl'), 'utf8'), seal.attemptDigest)
+  verifyProvenance(seal, readSealed(readFileSync(join(output, 'provenance.jsonl'), 'utf8'), seal.provenanceDigest), attempts)
   const pairs = selectPairs(mode, attempts)
   if (mode === 'rehearsal') verifyAnchors(pairs)
   return { seal, result: judge(mode, pairs) }

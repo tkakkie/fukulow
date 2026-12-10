@@ -23,6 +23,11 @@ export function check1487(run: Capture1487, condition: Condition1487, warmup = f
   const failures: string[] = validateTreatment({ ...run, injections: [] }, { kind: 'none' }, 'unthrottled')
     .filter(failure => !(warmup && failure === 'warm_asset_cache_unconfirmed'))
   if (!run.position1487 || !run.observation) failures.push('missing_capture')
+  if (run.observation?.listVisibleMs == null && run.observationEndMs < run.capMs) failures.push('missing_list_visible')
+  if (run.pageErrors1487?.length) failures.push('capture_failed')
+  if (run.proxyRequests.some(({ outcome, upgrade, status }) => outcome === 'response' && !upgrade && status !== 200)) {
+    failures.push('unexpected_proxy_status')
+  }
   const delayed = (injection: typeof first, read: typeof list, ms: number, bodyOnly = false) => {
     const response = proxy(read?.proxyRequestIndex)
     const transfer = response?.transfer

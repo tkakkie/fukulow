@@ -48,6 +48,13 @@ it('keeps wrong parent openings as data but investigates a missing fix marker', 
   expect(judge('formal', pairs).verdict).toBe('investigate-correctness')
 })
 
+it.each(['bottom', 'other'] as const)('investigates a fix opening at %s even if it later reaches the correct position', opening => {
+  const pairs = formal()
+  pairs.find(pair => pair.cell === 'channel-2/natural')!.readings.fix =
+    { firstRowMs: 100, correctPositionMs: 120, opening, order: 'list-first' }
+  expect(judge('formal', pairs).verdict).toBe('investigate-correctness')
+})
+
 it('reports superseded latency without using it in the verdict', () => {
   const result = judge('formal', formal(cell => cell.bound === null ? 19_000 : cell.bound))
   expect(result.verdict).toBe('accept-and-record')
