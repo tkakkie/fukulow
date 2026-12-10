@@ -415,7 +415,7 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
 
     // Open Reply panel for m1
     const m1Row = host.querySelector(`#main-content [data-message-id="${m1.id}"]`)!
-    m1Row.querySelector('button')!.click()
+    m1Row.querySelector('footer button')!.click()
     flushSync()
     await settle()
     flushSync()
@@ -642,7 +642,7 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
 
     // 1. Network error on opening Reply chain shows StatusBanner + 再試行
     const m1Row = host.querySelector(`#main-content [data-message-id="${m1.id}"]`)!
-    m1Row.querySelector('button')!.click()
+    m1Row.querySelector('footer button')!.click()
     flushSync()
     await settle()
     flushSync()
@@ -1017,7 +1017,7 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
 
     // Open mRoot's Reply chain from main timeline (pushState)
     const mRootMainRow = host.querySelector(`#main-content [data-message-id="${mRoot.id}"]`)!
-    mRootMainRow.querySelector('button')!.click()
+    mRootMainRow.querySelector('footer button')!.click()
     flushSync()
     await settle()
     flushSync()
@@ -1209,7 +1209,7 @@ describe('ReplyPanel states, paging, focus and scroll', () => {
     flushSync()
 
     const m1Row = host.querySelector(`#main-content [data-message-id="${m1.id}"]`)!
-    m1Row.querySelector('button')!.click()
+    m1Row.querySelector('footer button')!.click()
     flushSync()
     await settle()
     flushSync()

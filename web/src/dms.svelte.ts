@@ -7,7 +7,7 @@ export function dmsAdapter(dms: Dms) {
     get state() { subscribe(); return dms.get() },
     browse: () => dms.browse(),
     refresh: () => dms.refresh(),
-    open: (member: string, renew = false) => dms.open(member, renew),
+    open: (member: string, renew = false, canSelect?: () => boolean) => dms.open(member, renew, canSelect),
     select: (id: string) => dms.select(id),
   }
 }

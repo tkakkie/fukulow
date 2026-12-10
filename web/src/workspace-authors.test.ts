@@ -46,3 +46,42 @@ it('watches authors in projection order with the selected Channel as lookup scop
   watchWorkspaceAuthors({ ...input, authors: () => undefined, selectedId })
   expect(selectedId).not.toHaveBeenCalled()
 })
+
+it('includes accepted Mention member IDs from watched messages so deactivated Mention targets resolve', () => {
+  const withMention = (number: number, sender: string, mentionedId: string, topic_id: string | null = null) =>
+    makeSearchHit(number, {
+      sender,
+      topic_id,
+      body: `@{member:${mentionedId}}`,
+      mentions: [{ member_id: mentionedId, name: '旧メンバー' }],
+    })
+  const mainMsg = withMention(0, 'main-sender', 'mention-main')
+  const topicMsg = withMention(1, 'topic-sender', 'mention-topic', 'T')
+  const replyMsg = withMention(2, 'reply-sender', 'mention-reply')
+  const anchorMsg = withMention(3, 'anchor-sender', 'mention-anchor')
+  const watch = vi.fn()
+  watchWorkspaceAuthors({
+    topicLines: selectMainTimeline([mainMsg.message], [], []),
+    timelineMessages: () => [mainMsg.message],
+    topicId: () => 'T',
+    routedTopicMessages: () => [topicMsg.message],
+    replyMessages: () => [replyMsg.message],
+    searchMessages: () => [],
+    searchLines: () => [],
+    isSearchOpen: () => false,
+    searchHits: () => [],
+    replyAnchor: () => anchorMsg.message,
+    authors: () => ({ watch }),
+    selectedId: () => 'A',
+  })
+  expect(watch).toHaveBeenCalledWith(
+    [
+      'main-sender', 'mention-main',
+      'main-sender', 'mention-main',
+      'topic-sender', 'mention-topic',
+      'reply-sender', 'mention-reply',
+      'anchor-sender', 'mention-anchor',
+    ],
+    'A',
+  )
+})

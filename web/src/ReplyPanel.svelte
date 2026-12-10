@@ -7,6 +7,7 @@
   import type { Message, ReactionEmoji } from './api'
   import type { MessageEditAdapter } from './message-edit.svelte'
   import { canDeleteMessage, canEditMessage } from './message-permissions'
+  import { applyMentionToComposer } from './member-profile-composer'
   import { applyQuoteToComposer } from './message-quote-composer'
   import type { ReactionsAdapter } from './reactions.svelte'
   import { resolvePostDeleteFocusId } from './reply-anchor'
@@ -70,6 +71,7 @@
     formatQuote,
     oncopylink,
     onnavigate,
+    onopenprofile,
     onopenreactors,
     onopenreactionpicker,
     onrequestdelete,
@@ -77,6 +79,7 @@
     ongoToChannelList,
     onrecheckmembership,
     onswitchorganization,
+    oncomposerdisabledchange,
   }: {
     channel: ChannelSync
     replies: RepliesAdapter
@@ -110,6 +113,7 @@
     formatQuote?: (channelId: string, message: Message) => string | null
     oncopylink?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onnavigate?: (target: NavigationTarget) => void
+    onopenprofile?: (channelId: string, message: Message, memberId: string, fallbackName: string | undefined, opener: HTMLElement | null) => void
     onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
     onopenreactionpicker?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onrequestdelete?: (channelId: string, message: Message, senderName: string, afterDelete: () => void, opener?: HTMLElement | null) => void
@@ -117,6 +121,7 @@
     ongoToChannelList?: () => void
     onrecheckmembership?: () => void
     onswitchorganization?: () => void
+    oncomposerdisabledchange?: (disabled: boolean) => void
   } = $props()
 
   const s = $derived(channel.timeline)
@@ -501,6 +506,10 @@
   const showReplyUnavailableBanner = $derived(searchReply && replyNotFound)
   const composerDisabled = $derived(targetUnavailable || sendDisabled || Boolean(noLiveReplyReason))
 
+  $effect(() => {
+    oncomposerdisabledchange?.(composerDisabled)
+  })
+
   export function quoteMessage(message: Message): boolean {
     if (composerDisabled || !formatQuote || message.deleted) return false
     const startChannelId = channelId
@@ -508,6 +517,25 @@
     const startTopicId = effectiveTopicId
     return applyQuoteToComposer({
       quoteText: formatQuote(startChannelId, message),
+      getDraft: () => composerState.draft,
+      setDraft: (draft) => rc.setDraft(draft),
+      getComposer: () => composerRef,
+      isCurrent: () =>
+        channelId === startChannelId &&
+        effectiveRootId === startRootId &&
+        effectiveTopicId === startTopicId &&
+        !composerDisabled,
+      afterUpdate: tick,
+    })
+  }
+
+  export function insertMention(memberId: string): boolean {
+    if (composerDisabled || !memberId) return false
+    const startChannelId = channelId
+    const startRootId = effectiveRootId
+    const startTopicId = effectiveTopicId
+    return applyMentionToComposer({
+      memberId,
       getDraft: () => composerState.draft,
       setDraft: (draft) => rc.setDraft(draft),
       getComposer: () => composerRef,
@@ -654,6 +682,7 @@
             deletedPlaceholder={m.deleted}
             searchMatch={searchReply && !searchLinkReply && m.id === anchorMessageId && !m.deleted}
             highlighted={searchLinkReply && m.id === anchorMessageId && !m.deleted}
+            senderId={m.deleted ? undefined : m.sender}
             senderName={m.deleted ? undefined : (resolveSenderName ? resolveSenderName(m.sender) : undefined)}
             createdAt={m.deleted ? undefined : m.created_at}
             editedAt={m.deleted ? null : m.edited_at}
@@ -686,6 +715,9 @@
               ? (opener) => oncopylink(channelId, m, opener)
               : undefined}
             {onnavigate}
+            onopenprofile={!m.deleted && onopenprofile
+              ? (memberId, fallbackName, opener) => onopenprofile(channelId, m, memberId, fallbackName, opener)
+              : undefined}
             onopenreactors={!m.deleted && onopenreactors && !targetUnavailable
               ? (emoji, opener) => onopenreactors(channelId, m, emoji, opener)
               : undefined}

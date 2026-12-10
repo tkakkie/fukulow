@@ -7,6 +7,7 @@
   import type { Message, ReactionEmoji } from './api'
   import type { MessageEditAdapter } from './message-edit.svelte'
   import { canDeleteMessage, canEditMessage } from './message-permissions'
+  import { applyMentionToComposer } from './member-profile-composer'
   import { applyQuoteToComposer } from './message-quote-composer'
   import type { ReactionsAdapter } from './reactions.svelte'
   import { resolvePostDeleteFocusId } from './reply-anchor'
@@ -75,6 +76,7 @@
     formatQuote,
     oncopylink,
     onnavigate,
+    onopenprofile,
     onopenreactors,
     onopenreactionpicker,
     onrequestdelete,
@@ -83,6 +85,7 @@
     onrecheckmembership,
     onswitchorganization,
     onpositioningchange,
+    oncomposerdisabledchange,
   }: {
     channel: ChannelSync
     topics?: TopicsAdapter | null
@@ -114,6 +117,7 @@
     formatQuote?: (channelId: string, message: Message) => string | null
     oncopylink?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onnavigate?: (target: NavigationTarget) => void
+    onopenprofile?: (channelId: string, message: Message, memberId: string, fallbackName: string | undefined, opener: HTMLElement | null) => void
     onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
     onopenreactionpicker?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onrequestdelete?: (channelId: string, message: Message, senderName: string, afterDelete: () => void, opener?: HTMLElement | null) => void
@@ -122,6 +126,7 @@
     onrecheckmembership?: () => void
     onswitchorganization?: () => void
     onpositioningchange?: (positioning: boolean) => void
+    oncomposerdisabledchange?: (disabled: boolean) => void
   } = $props()
 
   const currentChannelId = $derived(channelId)
@@ -590,11 +595,28 @@
 
   const composerDisabled = $derived(targetUnavailable || sendDisabled)
 
+  $effect(() => {
+    oncomposerdisabledchange?.(composerDisabled)
+  })
+
   export function quoteMessage(message: Message): boolean {
     if (composerDisabled || !formatQuote || message.deleted) return false
     const startChannelId = currentChannelId
     return applyQuoteToComposer({
       quoteText: formatQuote(startChannelId, message),
+      getDraft: () => cState.draft,
+      setDraft: (draft) => channel.setDraft(draft),
+      getComposer: () => composerRef,
+      isCurrent: () => currentChannelId === startChannelId && !composerDisabled,
+      afterUpdate: tick,
+    })
+  }
+
+  export function insertMention(memberId: string): boolean {
+    if (composerDisabled || !memberId) return false
+    const startChannelId = currentChannelId
+    return applyMentionToComposer({
+      memberId,
       getDraft: () => cState.draft,
       setDraft: (draft) => channel.setDraft(draft),
       getComposer: () => composerRef,
@@ -695,6 +717,7 @@
             unavailable: targetUnavailable || Boolean(channel.revoked),
           })}
           <MessageRow
+            senderId={line.message.sender}
             senderName={resolveSenderName ? resolveSenderName(line.message.sender) : undefined}
             createdAt={line.message.created_at}
             editedAt={line.message.edited_at}
@@ -729,6 +752,9 @@
               ? (opener) => oncopylink(currentChannelId, line.message, opener)
               : undefined}
             {onnavigate}
+            onopenprofile={onopenprofile
+              ? (memberId, fallbackName, opener) => onopenprofile(currentChannelId, line.message, memberId, fallbackName, opener)
+              : undefined}
             onopenreactors={onopenreactors && !targetUnavailable
               ? (emoji, opener) => onopenreactors(currentChannelId, line.message, emoji, opener)
               : undefined}

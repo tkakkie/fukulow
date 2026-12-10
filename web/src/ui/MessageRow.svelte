@@ -51,6 +51,7 @@
     createdAt,
     editedAt = null,
     deletedPlaceholder = false,
+    senderId,
     senderName,
     mentioned = false,
     searchMatch = false,
@@ -81,6 +82,7 @@
     onquote,
     oncopylink,
     onnavigate,
+    onopenprofile,
     onopenreactors,
     ontogglereaction,
     onopenreactionpicker,
@@ -100,6 +102,7 @@
     createdAt?: string
     editedAt?: string | null
     deletedPlaceholder?: boolean
+    senderId?: string
     senderName?: string
     mentioned?: boolean
     searchMatch?: boolean
@@ -130,6 +133,7 @@
     onquote?: () => void
     oncopylink?: (opener?: HTMLElement | null) => void
     onnavigate?: (target: NavigationTarget) => void
+    onopenprofile?: (memberId: string, fallbackName: string | undefined, opener: HTMLElement | null) => void
     onopenreactors?: (emoji: ReactionEmoji, opener?: HTMLElement | null) => void
     ontogglereaction?: (emoji: ReactionEmoji) => void
     onopenreactionpicker?: (opener?: HTMLElement | null) => void
@@ -249,7 +253,16 @@
     {#if senderName || createdAt}
       <header bind:this={metaRef} class="ui-message-row__meta">
         {#if senderName}
-          <SenderName bind:this={senderRef} {senderName} anchorEl={metaRef} {rowFocused} />
+          <SenderName
+            bind:this={senderRef}
+            {senderName}
+            anchorEl={metaRef}
+            {rowFocused}
+            tabindex={linkTabindex}
+            onactivate={!pendingStatus && !deletedPlaceholder && onopenprofile && senderId
+              ? (opener) => onopenprofile(senderId, senderName, opener)
+              : undefined}
+          />
         {/if}
         {#if createdAt}
           <time class="ui-message-row__time" datetime={createdAt}>{formattedTime}</time>
@@ -276,7 +289,18 @@
           oncancel={handleEditCancel}
         />
       {:else}
-        <MessageBody {body} {bodyId} {mentions} {resolveMentionName} pending={Boolean(pendingStatus)} {linkTabindex} {onnavigate} />
+        <MessageBody
+          {body}
+          {bodyId}
+          {mentions}
+          {resolveMentionName}
+          pending={Boolean(pendingStatus)}
+          {linkTabindex}
+          {onnavigate}
+          onopenprofile={!pendingStatus && !deletedPlaceholder && onopenprofile
+            ? (memberId, fallbackName, opener) => onopenprofile(memberId, fallbackName, opener)
+            : undefined}
+        />
       {/if}
     </div>
 
