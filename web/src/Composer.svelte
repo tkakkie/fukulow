@@ -1,9 +1,18 @@
 <script lang="ts">
-  import { isImeComposing, mentionKey, shouldFocusLatestMessageOnArrowUp, shouldSubmitOnEnter } from './composer-keys'
+  import {
+    emojiKey,
+    isImeComposing,
+    mentionKey,
+    shouldFocusLatestMessageOnArrowUp,
+    shouldSubmitOnEnter,
+    type KeyEventLike,
+  } from './composer-keys'
+  import { emojiShortcodeCandidates, emojiShortcodeQuery, insertEmojiShortcode } from './emoji-shortcodes'
   import { focusTarget, submitAndFocusComposer } from './focus-management'
   import { tick } from 'svelte'
   import type { Member } from './api'
   import { mentionQuery, mentionCandidates, insertMention } from './mentions'
+  import type { ReactionEmojiItem } from './reaction-emoji'
   import Button from './ui/Button.svelte'
   import Input from './ui/Input.svelte'
   import StatusBanner from './ui/StatusBanner.svelte'
@@ -44,10 +53,23 @@
 
   const id = $props.id()
   let caret = $state(0), active = $state(0), dismissed = $state(true)
+  let compositionActive = $state(false), inputComposing = $state(false)
   let listRef = $state<HTMLDivElement | null>(null)
-  const query = $derived(!disabled && !dismissed ? mentionQuery(value, caret) : null)
-  const candidates = $derived(query ? mentionCandidates(members, query.query) : [])
-  const selected = $derived(Math.min(active, Math.max(0, candidates.length - 1)))
+  const composing = $derived(compositionActive || inputComposing)
+  const mentionActiveQuery = $derived(!disabled && !dismissed ? mentionQuery(value, caret) : null)
+  const mentionList = $derived(mentionActiveQuery ? mentionCandidates(members, mentionActiveQuery.query) : [])
+  const mentionOpen = $derived(mentionActiveQuery !== null && mentionList.length > 0)
+  const emojiActiveQuery = $derived(
+    !disabled && !dismissed && !composing && !mentionActiveQuery ? emojiShortcodeQuery(value, caret) : null,
+  )
+  const emojiList = $derived(emojiActiveQuery ? emojiShortcodeCandidates(emojiActiveQuery.query) : [])
+  const emojiOpen = $derived(!mentionOpen && emojiActiveQuery !== null && emojiList.length > 0)
+  const activeCount = $derived(mentionOpen ? mentionList.length : emojiOpen ? emojiList.length : 0)
+  const selected = $derived(Math.min(active, Math.max(0, activeCount - 1)))
+  const activeListboxId = $derived(mentionOpen ? `${id}-mentions` : emojiOpen ? `${id}-emoji` : undefined)
+  const activeOptionId = $derived(
+    mentionOpen ? `${id}-mention-${selected}` : emojiOpen ? `${id}-emoji-${selected}` : undefined,
+  )
   $effect(() => {
     const option = listRef?.children[selected]
     if (option instanceof HTMLElement) option.scrollIntoView({ block: 'nearest' })
@@ -56,21 +78,28 @@
     caret = textareaRef?.selectionStart ?? value.length
     active = 0
   }
-  function input(body: string) {
-    const opening = dismissed || query === null
+  function input(body: string, event: Event) {
+    const opening = dismissed || mentionActiveQuery === null
+    inputComposing = isImeComposing(event as Pick<KeyEventLike, 'isComposing' | 'keyCode' | 'which'>)
     oninput(body)
     selectCaret()
     dismissed = false
     if (opening && mentionQuery(body, caret)) onmentionrequest?.()
   }
-  async function choose(member: Member) {
-    if (!query) return
-    const next = insertMention(value, query, member)
+  async function applyInsertion(next: { body: string; caret: number }) {
     oninput(next.body); dismissed = true
     await tick()
     textareaRef?.focus()
     textareaRef?.setSelectionRange(next.caret, next.caret)
     caret = next.caret
+  }
+  async function chooseMention(member: Member) {
+    if (!mentionActiveQuery) return
+    await applyInsertion(insertMention(value, mentionActiveQuery, member))
+  }
+  async function chooseEmoji(item: ReactionEmojiItem) {
+    if (!emojiActiveQuery) return
+    await applyInsertion(insertEmojiShortcode(value, emojiActiveQuery, item))
   }
 
   function submit(e: Event) {
@@ -81,13 +110,24 @@
 
   function keydown(e: KeyboardEvent) {
     if (e.defaultPrevented || isImeComposing(e)) return
-    const action = query ? mentionKey(e) : null
-    if (action === 'dismiss') { e.preventDefault(); e.stopPropagation(); dismissed = true; return }
-    if (action && candidates.length) {
-      e.preventDefault()
-      if (action === 'accept') void choose(candidates[selected])
-      else active = (selected + (action === 'next' ? 1 : -1) + candidates.length) % candidates.length
-      return
+    if (mentionActiveQuery) {
+      const action = mentionKey(e)
+      if (action === 'dismiss') { e.preventDefault(); e.stopPropagation(); dismissed = true; return }
+      if (action && mentionList.length) {
+        e.preventDefault()
+        if (action === 'accept') void chooseMention(mentionList[selected])
+        else active = (selected + (action === 'next' ? 1 : -1) + mentionList.length) % mentionList.length
+        return
+      }
+    } else if (emojiOpen) {
+      const action = emojiKey(e)
+      if (action === 'dismiss') { e.preventDefault(); e.stopPropagation(); dismissed = true; return }
+      if (action) {
+        e.preventDefault()
+        if (action === 'accept') void chooseEmoji(emojiList[selected])
+        else active = (selected + (action === 'next' ? 1 : -1) + emojiList.length) % emojiList.length
+        return
+      }
     }
     if (shouldSubmitOnEnter(e)) {
       submit(e)
@@ -135,23 +175,39 @@
     {value}
     oninput={input}
     onselect={selectCaret}
-    onblur={() => { dismissed = true }}
-    ariaControls={query && candidates.length ? `${id}-mentions` : undefined}
-    ariaActiveDescendant={query && candidates.length ? `${id}-mention-${selected}` : undefined}
+    onblur={() => { dismissed = true; compositionActive = false; inputComposing = false }}
+    oncompositionstart={() => { compositionActive = true }}
+    oncompositionend={() => { compositionActive = false; inputComposing = false; selectCaret(); dismissed = false }}
+    ariaControls={activeListboxId}
+    ariaActiveDescendant={activeOptionId}
     onkeydown={keydown}
   />
-  {#if query && candidates.length}
+  {#if mentionOpen}
     <div bind:this={listRef} id={id + '-mentions'} role="listbox" aria-label="メンションするメンバー" class="composer__mentions">
-      {#each candidates as member, index (member.id)}
+      {#each mentionList as member, index (member.id)}
         <button
           id={id + '-mention-' + index}
           type="button"
           role="option"
           aria-selected={index === selected}
           tabindex="-1"
-          onpointerdown={(event) => { event.preventDefault(); void choose(member) }}
-          onclick={() => void choose(member)}
+          onpointerdown={(event) => { event.preventDefault(); void chooseMention(member) }}
+          onclick={() => void chooseMention(member)}
         >{member.name}</button>
+      {/each}
+    </div>
+  {:else if emojiOpen}
+    <div bind:this={listRef} id={id + '-emoji'} role="listbox" aria-label="絵文字の候補" class="composer__mentions">
+      {#each emojiList as item, index (item.emoji)}
+        <button
+          id={id + '-emoji-' + index}
+          type="button"
+          role="option"
+          aria-selected={index === selected}
+          tabindex="-1"
+          onpointerdown={(event) => { event.preventDefault(); void chooseEmoji(item) }}
+          onclick={() => void chooseEmoji(item)}
+        >{item.emoji} {item.label}</button>
       {/each}
     </div>
   {/if}

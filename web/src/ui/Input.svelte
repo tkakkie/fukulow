@@ -20,6 +20,8 @@
     onkeydown,
     onselect,
     onblur,
+    oncompositionstart,
+    oncompositionend,
     ariaControls,
     ariaActiveDescendant,
   }: {
@@ -43,6 +45,8 @@
     onkeydown?: (event: KeyboardEvent) => void
     onselect?: (event: Event) => void
     onblur?: (event: FocusEvent) => void
+    oncompositionstart?: (event: CompositionEvent) => void
+    oncompositionend?: (event: CompositionEvent) => void
     ariaControls?: string
     ariaActiveDescendant?: string
   } = $props()
@@ -72,6 +76,8 @@
       {onkeydown}
       {onselect}
       {onblur}
+      {oncompositionstart}
+      {oncompositionend}
       aria-autocomplete={ariaControls ? 'list' : undefined}
       aria-controls={ariaControls}
       aria-activedescendant={ariaActiveDescendant}
@@ -95,6 +101,8 @@
       {onkeydown}
       {onselect}
       {onblur}
+      {oncompositionstart}
+      {oncompositionend}
       aria-autocomplete={ariaControls ? 'list' : undefined}
       aria-controls={ariaControls}
       aria-activedescendant={ariaActiveDescendant}
