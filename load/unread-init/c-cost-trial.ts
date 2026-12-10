@@ -62,7 +62,7 @@ export async function costTrial(db: Pick<Database, 'name' | 'clone' | 'drop' | '
     };
     let phase: NonNullable<CostMetrics['cappedDuring']> = 'fixture-seed';
     let phaseStarted = started;
-    let cancelError: unknown;
+    let cancelError: Error | undefined;
     const stop = clock.schedule(capSeconds * 1000, () => {
       metrics.outcome = 'cap-reached';
       const expired = clock.now();
@@ -70,7 +70,9 @@ export async function costTrial(db: Pick<Database, 'name' | 'clone' | 'drop' | '
       metrics.cappedDuring = phase;
       if (phase === 'fixture-seed') metrics.fixtureSeedMs = expired - phaseStarted;
       if (phase === 'access-mutation') metrics.accessMutationMs = expired - phaseStarted;
-      try { db.cancel(name); } catch (error) { cancelError = error; }
+      try { db.cancel(name); } catch (cause) {
+        cancelError = new Error('could not cancel the cost arm backends', { cause });
+      }
       controller.abort(new Error('cost arm reached its wall-clock cap'));
     });
     const sessions: CostSession[] = [];
@@ -98,11 +100,13 @@ export async function costTrial(db: Pick<Database, 'name' | 'clone' | 'drop' | '
       const reader = session('fukulow_app');
       const { oracle } = await collectReadTrial({ sql: sql => owner.query(sql) }, name, writer, reader,
         point, sql, topicFile, undefined, transaction);
-      metrics.elapsedMs = clock.now() - started;
+      const elapsedMs = clock.now() - started;
+      signal.throwIfAborted();
+      metrics.elapsedMs = elapsedMs;
       return { metrics, oracle };
     } catch (error) {
       if (!signal.aborted) throw error;
-      if (cancelError) throw new Error('could not cancel the cost arm backends', { cause: cancelError });
+      if (cancelError) throw cancelError;
       return { metrics };
     } finally {
       stop();
