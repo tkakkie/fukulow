@@ -3,7 +3,7 @@ import { openSync, closeSync, readFileSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startupClientPlacement } from '../../web/scripts/first-paint-startup-placement.ts';
 import { linuxForeignWorkers } from '../../web/scripts/first-paint-startup-linux-processes.ts';
-import { docker, root } from '../first-paint-1487/docker.ts';
+import { root } from '../first-paint-1487/docker.ts';
 import { ubuntuDocker } from '../first-paint-1487/image-environment.ts';
 import { ubuntuClaim } from '../reactions-629/ubuntu-claim.ts';
 import { linuxPowerSettings, linuxPowerViolations } from '../reactions-629/ubuntu-power.ts';
@@ -32,8 +32,7 @@ export async function ubuntu(mode: Mode, out: string, pinFile: string, rehearsal
       if (readFileSync(claim.marker, 'utf8') !== lock) throw new Error('HOST-BUSY ownership changed');
       verifyDockerSocket(boundary.socket);
       startupClientPlacement();
-      const ids = new Set(owned.ids('container'));
-      const foreign = docker(['ps', '--no-trunc', '-q']).split('\n').filter(id => id && !ids.has(id));
+      const foreign = owned.foreignRunningContainers();
       const problems = [...linuxPowerViolations(linuxPowerSettings()), ...linuxForeignWorkers(process.pid, true)];
       if (foreign.length || problems.length) throw new Error(`Host busy: ${[...foreign, ...problems].join(', ')}`);
     };
