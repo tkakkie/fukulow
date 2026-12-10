@@ -26,7 +26,7 @@ test('compacts k6 drops and VUs with their original timestamp while retaining Se
   const recorder = sendRecorder(sends);
   recorder.add(JSON.stringify([0, at, at + 5, 201, 0]));
   writeFileSync(file, [raw('vus', 5), raw('http_reqs', 1), raw('dropped_iterations', 2, 8)].join('\n'));
-  const traffic = {attempted: 1, accepted: 1, dropped: 2, timeouts: 0};
+  const traffic = {attempted: 1, accepted: 1, dropped: 2, timeouts: 0, interrupted: 0, refused: 0, transportFailures: 0};
   const points = await compactTraffic(file, output, recorder.sends, traffic, at, at + 1000, at + 1100);
   assert.deepEqual(points, [{at, vus: 5}, {at: at + 8, drop: 2}]);
   assert.equal(JSON.parse(readFileSync(sends, 'utf8').split('\n')[1]).outcome, '201');
@@ -35,4 +35,15 @@ test('compacts k6 drops and VUs with their original timestamp while retaining Se
   assert.throws(() => reconcileSends(recorder.sends, [], traffic, at, at + 1000, at + 1100), /timed drops/);
   assert.throws(() => k6Point(raw('vus', -1)), /invalid timed/);
   assert.throws(() => reconcileSends(recorder.sends, points, traffic, at, at + 3000, at + 3100), /missing timed active VUs/);
+});
+
+test('reconciles refused and non-timeout transport Sends and rejects interrupted iterations even with a record', () => {
+  const sends = [[201, 0], [0, 1050], [503, 1503], [0, 1220]]
+    .map(([status, code], id) => requestRecord(JSON.stringify([id, at, at + 5, status, code])));
+  const traffic = {attempted: 4, accepted: 1, dropped: 0, timeouts: 1, interrupted: 0, refused: 1, transportFailures: 2};
+  const reconcile = (summary: typeof traffic) => reconcileSends(sends, [{at, vus: 4}], summary, at, at + 1000, at + 1100);
+  reconcile(traffic);
+  assert.throws(() => reconcile({...traffic, interrupted: 1, refused: 0}), /interrupted Send/);
+  assert.throws(() => reconcile({...traffic, refused: 2, transportFailures: 1}), /refused Send count/);
+  assert.throws(() => reconcile({...traffic, transportFailures: 1}), /other transport failure count/);
 });

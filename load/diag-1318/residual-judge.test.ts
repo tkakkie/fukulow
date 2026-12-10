@@ -43,6 +43,14 @@ test('below 3x with enough matched timeouts in two repeats is not supported', ()
   assert.equal(report.result, 'unresolved');
 });
 
+test('two evaluable queueing repeats below 3x stay unresolved', () => {
+  const report = residualReport(cells([bin(0, 14, 'queueing'), bin(10_000, 15, 'queueing')], [bin(0, 5), bin(10_000, 5)]));
+  const queueing = report.verdicts.queueing;
+  assert.equal(queueing.repeats.filter(r => r.enough).length, 2);
+  assert.equal(queueing.repeats.some(r => r.rate), false);
+  assert.equal(queueing.verdict, 'unresolved');
+});
+
 test('coinciding exposures and unmatched vacuum pressure remain unresolved', () => {
   const together = [bin(0, 30, 'io'), bin(10_000, 30, 'io')];
   together.forEach(b => { b.exposed.vacuum = true; });
@@ -56,8 +64,10 @@ test('coinciding exposures and unmatched vacuum pressure remain unresolved', () 
 
 test('matching prefers nearest age, then cell order, and uses each control once per repeat', () => {
   const input = cells([bin(0, 20, 'io'), bin(10_000, 20, 'io'), bin(20_000, 20, 'io')], [bin(0, 5)]);
+  input[4].directory = 'z-first-control';
+  input[7].directory = 'a-last-control';
   const pairs = match(input[1], input, 'io');
-  assert.deepEqual(pairs.map(p => [p.exposed.age, p.control.age, p.controlCell]), [[0, 0, 'cell-5'], [10_000, 0, 'cell-8']]);
+  assert.deepEqual(pairs.map(p => [p.exposed.age, p.control.age, p.controlCell]), [[0, 0, 'z-first-control'], [10_000, 0, 'a-last-control']]);
 });
 
 test('write and sync cannot be pooled across repeats to support checkpoint attribution', () => {
@@ -68,4 +78,20 @@ test('write and sync cannot be pooled across repeats to support checkpoint attri
   assert.equal(residualReport(input).verdicts.checkpoint.verdict, 'unresolved');
   input[2].bins = exposure('write');
   assert.equal(residualReport(input).verdicts.checkpoint.verdict, 'supported');
+});
+
+test('checkpoint is not supported only when both phases are not supported', () => {
+  const exposed = (phase: 'write' | 'sync', ages: number[]) => ages.map(age => {
+    const row = bin(age, 10);
+    return {...row, exposed: {...row.exposed, checkpoint: phase}};
+  });
+  const write = exposed('write', [0, 10_000]), sync = exposed('sync', [20_000, 30_000]);
+  const controls = [0, 10_000, 20_000, 30_000].map(age => bin(age, 5));
+  const verdicts = (bins: Bin[]) => {
+    const checkpoint = residualReport(cells(bins, controls)).verdicts.checkpoint;
+    return [checkpoint.write.verdict, checkpoint.sync.verdict, checkpoint.verdict];
+  };
+  assert.deepEqual(verdicts(write), ['not supported', 'unresolved', 'unresolved']);
+  assert.deepEqual(verdicts(sync), ['unresolved', 'not supported', 'unresolved']);
+  assert.deepEqual(verdicts([...write, ...sync]), ['not supported', 'not supported', 'not supported']);
 });

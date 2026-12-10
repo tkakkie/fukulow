@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildBins } from './residual-bins.ts';
-import type { Tick } from './residual-signals.ts';
+import { phaseAt, type Tick } from './residual-signals.ts';
 import type { Send } from './residual-traffic.ts';
 
 const start = 100_000;
@@ -38,6 +38,30 @@ test('queueing requires blockers within slow request lifetimes and the checkpoin
   assert.equal(matched.signature.checkpoint, true);
   assert.equal(buildBins(sends, ticks([], [0, 1]), start, [], 10)[0].signature.queueing, false);
   assert.equal(buildBins(sends, rows, start, [{...checkpoint, writeStart: start + 4000}], 10)[0].signature.checkpoint, false);
+});
+
+test('one checkpoint observation across a bin edge makes exposure ambiguous', () => {
+  const checkpoint = {start: start - 500, writeStart: start - 498, writeEnd: start - 20,
+    syncStart: start - 16, syncEnd: start - 2, end: start};
+  const rows = ticks([]).map(t => {
+    const pgAt = t.at - 50;
+    return {...t, pgAt, checkpoint: phaseAt([checkpoint], pgAt)};
+  });
+  assert.equal(buildBins(sends, rows, start, [checkpoint], 10)[0].exposed.checkpoint, null);
+});
+
+test('the full slowdown cohort fits inside one checkpoint phase', () => {
+  const first = {start: start + 1000, writeStart: start + 1002, writeEnd: start + 3496,
+    syncStart: start + 3498, syncEnd: start + 3498, end: start + 3500};
+  const second = {start: start + 3500, writeStart: start + 3502, writeEnd: start + 8000,
+    syncStart: start + 8100, syncEnd: start + 8200, end: start + 8300};
+  const binFor = (checkpoints: typeof first[]) => buildBins(sends,
+    ticks([]).map(t => ({...t, checkpoint: phaseAt(checkpoints, t.pgAt)})), start, checkpoints, 10)[0];
+  const split = binFor([first, second]);
+  assert.equal(split.exposed.checkpoint, 'write');
+  assert.equal(split.signature.checkpoint, false);
+  assert.equal(binFor([{...second, start: first.start, writeStart: first.writeStart, writeEnd: start + 4000}])
+    .signature.checkpoint, true);
 });
 
 test('discard bins with less than nine adjacent readings or one thousand requests', () => {

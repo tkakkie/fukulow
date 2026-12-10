@@ -35,8 +35,9 @@ function throttled(a: ResidualSample, b: ResidualSample) {
     b.linux.app.cpu.nr_throttled - a.linux.app.cpu.nr_throttled].some(n => n > 0)) return true;
   return sets796.server.some(core => {
     const before = a.linux.perCore[core], next = b.linux.perCore[core];
-    return before && next && ((next.coreThrottles ?? 0) > (before.coreThrottles ?? 0) ||
-      (next.packageThrottles ?? 0) > (before.packageThrottles ?? 0));
+    return before && next && (
+      (before.coreThrottles !== null && next.coreThrottles !== null && next.coreThrottles > before.coreThrottles) ||
+      (before.packageThrottles !== null && next.packageThrottles !== null && next.packageThrottles > before.packageThrottles));
   });
 }
 

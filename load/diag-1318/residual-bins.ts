@@ -1,6 +1,5 @@
 import { comparison as limits, recording } from './residual-plan.ts';
 import type { Phase, Tick } from './residual-signals.ts';
-import { phaseAt } from './residual-signals.ts';
 import type { checkpointPhases } from './residual-log.ts';
 import type { Send } from './residual-traffic.ts';
 
@@ -44,14 +43,15 @@ export function buildBins(sends: Send[], ticks: Tick[], start: number, checkpoin
     };
     const phase = (['write', 'sync'] as const).find(p => measurements.filter(t => t.checkpoint === p).length >= limits.minSignalTicks &&
       !measurements.some(t => t.checkpoint !== false && t.checkpoint !== 'boundary' && t.checkpoint !== p));
-    const hasCheckpoint = checkpoints.some(c => c.start < hi && c.end > lo);
+    const hasCheckpoint = checkpoints.some(c => c.start < hi && c.end > lo) ||
+      measurements.some(t => t.checkpoint !== false);
     const mean = (key: 'awaitMs' | 'ioPsi' | 'queue') => measurements.reduce((sum, t) => sum + t[key], 0) / measurements.length;
     result.push({age, issued: issued.length, timeouts: timeouts.length, awaitMs: mean('awaitMs'), ioPsi: mean('ioPsi'), queue: mean('queue'),
       exposed: {io: classify('io'), vacuum: classify('vacuum'), cpu: classify('cpu'), queueing: classify('queueing'),
         checkpoint: phase ?? (hasCheckpoint ? null : false)},
       signature: {io: leadsOnset(ioLeads), cpu: leadsOnset(cpuLeads), vacuum: true,
-        checkpoint: phase !== undefined && starts.some(at =>
-          phaseAt(checkpoints, at) === phase && phaseAt(checkpoints, at + recording.periodMs - 1) === phase),
+        checkpoint: phase !== undefined && starts.some(at => checkpoints.some(c =>
+          at > c.start && at >= c[`${phase}Start`] && at + recording.periodMs <= Math.min(c[`${phase}End`], c.end))),
         queueing: timeouts.length > 0 && overlaps / timeouts.length >= limits.blockerOverlapShare}});
   }
   return result;

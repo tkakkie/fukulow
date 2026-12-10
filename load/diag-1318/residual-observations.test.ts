@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { sets796 } from '../harness-core/frequency-layout.ts';
 import { diskstats, pressure, procCpu } from './residual-linux.ts';
 import { checkpointPhases, visibilityWork } from './residual-log.ts';
 import { parsePgSample } from './residual-postgres.ts';
-import { phaseAt, vmExposure } from './residual-signals.ts';
+import type { ResidualSample } from './residual-sampler.ts';
+import { phaseAt, signals, vmExposure } from './residual-signals.ts';
 
 test('Linux parsers retain per-device queue, PSI totals and per-core counters', () => {
   const devices = '259 0 nvme0n1 30 2 73 81 13 0 500 91 2 500 742 0 0 0 0\n259 1 nvme0n1p1 1 2 3 4 5 6 7 8 9 10 11';
@@ -46,6 +48,37 @@ test('checkpoint parsing excludes timing boundaries and detects a still-running 
   assert.equal(phaseAt(phases, start + 3500), 'sync');
   assert.equal(phaseAt(phases, start + 4100), false);
   assert.throws(() => checkpointPhases(begin, start, start + 4000), /still running/);
+});
+
+test('checkpoint phases stay disjoint and inside the log window when elapsed time is short', () => {
+  const start = Date.parse('2026-12-10T00:00:00Z');
+  const end = start + 3700;
+  const log = '2026-12-10 00:00:00.000 UTC [9] LOG:  checkpoint starting: wal\n' +
+    '2026-12-10 00:00:03.700 UTC [9] LOG:  checkpoint complete: wrote 50 buffers; write=3.000 s, sync=1.000 s, total=4.100 s;';
+  const phases = checkpointPhases(log, start, end);
+  assert.deepEqual(phases, [{start, writeStart: start + 2, writeEnd: start + 2698,
+    syncStart: start + 3002, syncEnd: end - 2, end}]);
+  assert.equal(phaseAt(phases, start + 2800), 'boundary');
+  assert.equal(phaseAt(phases, end - 1), 'boundary');
+});
+
+test('hardware throttle advances need two known readings of the same counter', () => {
+  const start = Date.parse('2026-12-10T00:00:00Z');
+  const psi = {some: 0, full: 0}, container = {swapBytes: 0, cpu: {nr_throttled: 0}, memory: {}};
+  const sample = (offset: number, coreThrottles: number | null, packageThrottles: number | null): ResidualSample => {
+    const at = start + offset * 1000;
+    return {at, target: at, pg: {at, lsn: '0/FF', started: new Date(start).toISOString(),
+      wal: {stats_reset: null}, checkpoint: {stats_reset: null}, io: [{stats_reset: null}],
+      foreignMaintenance: false, vm: {all_visible: 0, all_frozen: 0}, vacuum: [], activity: []},
+    linux: {devices: {'259:0': {name: 'nvme0n1', ops: 0, ticksMs: 0, inFlight: 0, queueMs: 0}},
+      psi: {cpu: psi, io: psi, memory: psi}, runnable: 1,
+      perCore: {[sets796.server[0]]: {counters: [], averageKHz: null, scalingKHz: null, coreThrottles, packageThrottles}},
+      swap: {totalKiB: 0, freeKiB: 0}, db: container, app: container, k6: null}};
+  };
+  const baseline = Array.from({length: 60}, (_, i) => sample(i - 60, 7, 9));
+  const arrivals = [sample(0, null, 9), sample(1, 7, null), sample(2, 7, 9), sample(3, 8, 9), sample(4, 8, 10)];
+  const {measurements} = signals([...baseline, ...arrivals], start, [], 42);
+  assert.deepEqual(measurements.slice(-arrivals.length).map(tick => tick.cpu), [false, false, false, true, true]);
 });
 
 test('visibility-map parser retains relation-specific completed work with PID and interval', () => {

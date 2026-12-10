@@ -22,9 +22,10 @@ export function checkpointPhases(log: string, opened: number, closed: number) {
       // The log gives durations, with setup and finalization outside write/sync.
       // Keep only the conservative interiors across possible placements of that extra time.
       const writeStart = Math.max(active.at, at - writeMs - syncMs) + 2;
-      const writeEnd = active.at + writeMs - 2;
-      checkpoints.push({start: active.at, writeStart, writeEnd, syncStart: at - syncMs + 2,
-        syncEnd: active.at + writeMs + syncMs - 2, end: at});
+      const writeEnd = Math.min(active.at + writeMs, at - syncMs) - 2;
+      const syncStart = Math.max(active.at + writeMs, at - syncMs) + 2;
+      const syncEnd = Math.min(active.at + writeMs + syncMs, at) - 2;
+      checkpoints.push({start: active.at, writeStart, writeEnd, syncStart, syncEnd, end: at});
     }
     active = undefined;
   }

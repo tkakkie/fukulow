@@ -15,14 +15,14 @@ function comparable(exposed: Bin, control: Bin, cause: Cause) {
 }
 
 export function match(cell: Cell, others: Cell[], cause: Cause, phase?: Phase) {
-  const candidates = others.filter(other => other !== cell && other.maxWalSizeGB === 16)
-    .flatMap(other => other.bins.map(b => ({directory: other.directory, b})));
+  const candidates = others.flatMap((other, index) => other !== cell && other.maxWalSizeGB === 16
+    ? other.bins.map(b => ({directory: other.directory, index, b})) : []);
   const pairs = [];
   for (const exposed of cell.bins.toSorted((a, b) => a.age - b.age)) {
     if (exposed.exposed[cause] !== (phase ?? true)) continue;
     const found = candidates.filter(({b}) => comparable(exposed, b, cause))
       .sort((a, b) => Math.abs(a.b.age - exposed.age) - Math.abs(b.b.age - exposed.age) ||
-        a.directory.localeCompare(b.directory, 'en') || a.b.age - b.b.age)[0];
+        a.index - b.index || a.b.age - b.b.age)[0];
     if (!found) continue;
     candidates.splice(candidates.indexOf(found), 1);
     pairs.push({exposed, control: found.b, controlCell: found.directory});

@@ -30,12 +30,19 @@ export function k6Point(line: string): K6Point | undefined {
 }
 
 export function reconcileSends(sends: Send[], points: K6Point[],
-  traffic: {attempted: number; accepted: number; dropped: number; timeouts: number}, start: number, arrivalsEnd: number, recordedThrough: number) {
-  assert.equal(sends.length, traffic.attempted, 'missing Send records (including possibly interrupted iterations)');
+  traffic: {attempted: number; accepted: number; dropped: number; timeouts: number; interrupted: number;
+    refused: number; transportFailures: number}, start: number, arrivalsEnd: number, recordedThrough: number) {
+  assert.equal(traffic.interrupted, 0, 'interrupted Send iterations');
+  assert.equal(sends.length, traffic.attempted, 'missing Send records');
   assert.equal(new Set(sends.map(s => s.id)).size, sends.length, 'duplicate Send IDs');
   assert.ok(sends.every(s => s.issued >= start && s.issued < arrivalsEnd + recording.maxJitterMs && s.end <= recordedThrough), 'Send timestamps outside the recorded window');
-  assert.equal(sends.filter(s => s.outcome === '201').length, traffic.accepted, '201 count differs from k6 summary');
-  assert.equal(sends.filter(s => s.outcome === 'timeout').length, traffic.timeouts, '1050 count differs from k6 summary');
+  const counts = {'201': 0, timeout: 0, 'other status': 0, 'other transport': 0};
+  for (const send of sends) counts[send.outcome]++;
+  assert.equal(counts['201'], traffic.accepted, '201 count differs from k6 summary');
+  assert.equal(counts.timeout, traffic.timeouts, '1050 count differs from k6 summary');
+  assert.equal(counts['other status'], traffic.refused, 'refused Send count differs from k6 summary');
+  assert.equal(counts['other transport'], traffic.transportFailures - traffic.timeouts,
+    'other transport failure count differs from k6 summary');
   assert.equal(points.reduce((sum, point) => sum + ('drop' in point ? point.drop : 0), 0), traffic.dropped,
     'timed drops differ from k6 summary');
   assert.ok(points.every(point => point.at >= start - recording.baselineMs && point.at <= recordedThrough),
