@@ -21,6 +21,7 @@ import { capture, physicalInput, publish, readGeometry, restoreData, verifyResto
 import { prepareData } from './prepare.ts';
 import { qualify } from './qualify.ts';
 import { createStack, dbImage, k6Image, template } from './stack.ts';
+import { cellRecordingBytes, residualPlan, residualRehearsalSeconds, totalRecordingBytes } from './residual-plan.ts';
 import { runWalCheck } from './wal-check.ts';
 import { walLabel, walPlan } from './wal-check-report.ts';
 import { measure } from './window.ts';
@@ -31,7 +32,7 @@ const appPin = /^sha256:[a-f0-9]{64}$/;
 export function options(args: string[]) {
   const {values} = parseArgs({args, options: {
     check: {type: 'boolean'}, prepare: {type: 'boolean'}, preflight: {type: 'boolean'}, rehearsal: {type: 'boolean'}, run: {type: 'boolean'},
-    'wal-check': {type: 'boolean'},
+    'wal-check': {type: 'boolean'}, residual: {type: 'boolean'},
     out: {type: 'string'}, fixture: {type: 'string'}, 'fixture-sha256': {type: 'string'}, 'app-image': {type: 'string'},
     'stage-s': {type: 'string'}, 'wal-budget-gb': {type: 'string'}, 'preflight-receipt': {type: 'string'},
     rate: {type: 'string'}, resume: {type: 'string'}, 'resume-sha256': {type: 'string'},
@@ -53,11 +54,14 @@ export function checkPlan() {
 
 async function main(args: string[]) {
   const opt = options(args);
-  const {mode} = opt;
-  assert.ok(mode !== 'wal-check' || !opt['stage-s'], '--wal-check does not take --stage-s');
+  const {mode, residual} = opt;
+  assert.ok(!residual || mode === 'check' || mode === 'wal-check' || mode === 'rehearsal',
+    '--residual requires --check, --wal-check or --rehearsal');
+  const walDiagnostic = mode === 'wal-check' || mode === 'rehearsal' && residual;
+  assert.ok(!walDiagnostic || !opt['stage-s'], 'WAL diagnostics do not take --stage-s');
   const stageS = opt['stage-s'] ? loadStageS(opt['stage-s']) : undefined;
   if (mode === 'check') {
-    console.log(JSON.stringify({...checkPlan(), stageSVerified: !!stageS}, null, 2));
+    console.log(JSON.stringify(residual ? residualPlan : {...checkPlan(), stageSVerified: !!stageS}, null, 2));
     return;
   }
   assert.ok(mode !== 'run' || (stageS && opt['preflight-receipt']), '--run requires --stage-s and --preflight-receipt');
@@ -69,14 +73,14 @@ async function main(args: string[]) {
   assert.ok(opt.out && opt.fixture && opt['fixture-sha256'] && opt['app-image'], 'missing --out, --fixture, --fixture-sha256 or --app-image');
   assert.match(opt['app-image'], appPin, 'use an immutable app image ID');
   let walBudget = 0;
-  if (mode === 'run' || mode === 'preflight' || mode === 'wal-check') {
+  if (mode === 'run' || mode === 'preflight' || walDiagnostic) {
     walBudget = 1_000_000_000 * Number(opt['wal-budget-gb']);
     assert.ok(Number.isSafeInteger(walBudget) && walBudget > 0, 'timed modes need a positive --wal-budget-gb');
   }
 
   const out = resolve(opt.out);
   const save = (name: string, data: unknown) => writeFileSync(join(out, name), JSON.stringify(data, null, 2) + '\n');
-  const label = mode === 'wal-check' ? walLabel : mode === 'run' ? 'DIAGNOSTIC' : 'NOT EVIDENCE';
+  const label = walDiagnostic ? walLabel : mode === 'run' ? 'DIAGNOSTIC' : 'NOT EVIDENCE';
   const controller = new AbortController();
   const interrupt = (signal: NodeJS.Signals) => controller.abort(new Error(`interrupted by ${signal}`));
   process.on('SIGTERM', interrupt);
@@ -90,7 +94,7 @@ async function main(args: string[]) {
     const revision = command('git', ['rev-parse', 'HEAD']);
     const path = resolve(opt.fixture), sha = opt['fixture-sha256'];
     const {verify, checkClaim} = host;
-    const prepare = mode === 'prepare' || mode === 'rehearsal';
+    const prepare = mode === 'prepare' || mode === 'rehearsal' && !residual;
     const input = prepare
       ? {kind: 'logical' as const, fixture: await fixtureInput(path, sha, mode === 'rehearsal')}
       : {kind: 'physical' as const, fixture: physicalInput(path, sha, app, revision)};
@@ -98,9 +102,12 @@ async function main(args: string[]) {
       docker: input.fixture.small ? 0 : Math.ceil(3.5 * input.fixture.bytes + 66_000_000_000),
       output: input.fixture.small ? 0 : Math.ceil(1.5 * input.fixture.bytes),
     };
+    if (residual) disk.output += mode === 'rehearsal' ? cellRecordingBytes : totalRecordingBytes;
     createOutput(out, host.dockerRoot, disk);
     hasOutput = true;
-    save('plan.json', mode === 'wal-check' ? walPlan : {...checkPlan(), label});
+    save('plan.json', residual ? (mode === 'rehearsal' ? {...residualPlan, rehearsal: true,
+      maxWalSizeGB: [16], duration: residualRehearsalSeconds, planned: residualPlan.rate * residualRehearsalSeconds,
+      totalRecordingBytes: cellRecordingBytes} : residualPlan) : walDiagnostic ? walPlan : {...checkPlan(), label});
     host.record();
     host.check([]);
     if (input.kind === 'logical') {
@@ -172,9 +179,10 @@ async function main(args: string[]) {
     };
     if (mode === 'preflight') {
       await runPreflight(execute);
-    } else if (mode === 'wal-check') {
-      walReport = await runWalCheck({...common, out, bodies: bodies.file, checkHost: host.check});
-      summary = {label, status: 'completed'};
+    } else if (walDiagnostic) {
+      walReport = await runWalCheck({...common, out, bodies: bodies.file, checkHost: host.check,
+        residual: residual ? {checkClaim, rehearsal: mode === 'rehearsal'} : undefined});
+      summary = {label, status: 'completed', ...(residual ? {evidence: false, rehearsal: mode === 'rehearsal'} : {})};
     } else {
       assert.ok(stageS);
       for (const window of selectRate(pending(windows).left, rate)) windows.push(await execute(window, seconds[window.rate]));
@@ -203,12 +211,12 @@ async function main(args: string[]) {
     if (report) save('report.json', report);
     if (walReport) {
       controller.signal.throwIfAborted();
-      save('wal-check-report.json', walReport);
+      save(residual ? 'residual-report.json' : 'wal-check-report.json', walReport);
     }
     if (checkpoint) save('windows.json', checkpoint);
     save('status.json', summary);
   } catch (error) {
-    if (hasOutput) save('status.json', {label, status: 'INVALID', error: error instanceof Error ? error.message : String(error)});
+    if (hasOutput) save('status.json', {label, status: 'INVALID', ...(residual ? {evidence: false, rehearsal: mode === 'rehearsal'} : {}), error: error instanceof Error ? error.message : String(error)});
     throw error;
   } finally {
     try { await resources?.close(); }
@@ -223,7 +231,7 @@ if (import.meta.main) {
   try { await main(process.argv.slice(2)); }
   catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    console.error(process.argv.slice(2).includes('--wal-check') ? `${walLabel} / INVALID\n${message}` : message);
+    console.error(process.argv.slice(2).some(arg => arg === '--wal-check' || arg === '--residual') ? `${walLabel} / INVALID\n${message}` : message);
     process.exitCode = 1;
   }
 }

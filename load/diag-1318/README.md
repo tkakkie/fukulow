@@ -178,3 +178,28 @@ fixture, settings, disk or cleanup failures stop the run without a rerun.
 wait groups by backend type, wait type and event every 10 seconds.
 With the pinned PostgreSQL image cached locally, the settings integration
 test is `WAL_CHECK_LOCAL_PG=1 node --test load/diag-1318/wal-check-postgres.test.ts`.
+
+## Residual timeout diagnostic
+
+**DIAGNOSTIC / NOT EVIDENCE.** `node load/diag-1318/run.ts --check --residual`
+prints the eight-cell plan offline. A separately approved launcher job uses
+the WAL diagnostic command above with `--residual`. A separately approved
+rehearsal replaces `--wal-check` with `--rehearsal` and keeps `--residual`
+and the physical fixture arguments. It runs one 30-second 16 GB cell through
+the same recorders, budget checks and bin aggregation.
+
+The full diagnostic runs ABBA then BAAB. Each cell records one second at a
+time for 60 seconds before arrivals, 300 seconds of arrivals, and through k6
+drain and checkpoint completion. `sends.ndjson` has client issue and finish
+times and the raw HTTP status and transport code. `k6-timeline.ndjson` has
+timestamped drops and active VUs. `residual-samples.ndjson` has Linux and
+PostgreSQL samples, swap and the cost of recording. The existing fixture has
+`pg_visibility`, so the sampler records current all-visible and all-frozen
+page counts for the term table. The pinned app has no pool metrics endpoint.
+
+`diagnostic-cell.json` contains phase boundaries, thresholds and comparison
+bins. `residual-report.json` lists the matched intervals and per-cause
+verdicts. Each comparison uses 16 GB repeats and holds the other observed
+exposure states fixed. Insufficient comparisons and inseparable signatures
+leave attribution unresolved. The recorder aborts on budget or validity
+violations and leaves partial files for diagnosis.

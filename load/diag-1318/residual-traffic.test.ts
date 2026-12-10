@@ -1,0 +1,38 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { compactTraffic, k6Point, reconcileSends, requestRecord, sendRecorder } from './residual-traffic.ts';
+
+const at = Date.parse('2026-12-10T00:00:00Z');
+const raw = (metric: string, value: number, offset = 0) => JSON.stringify({type: 'Point', metric,
+  data: {time: new Date(at + offset).toISOString(), value}});
+
+test('request parser preserves issue, finish, HTTP status and the raw timeout transport code', () => {
+  const send = (status: number, code = 0) => requestRecord(JSON.stringify([0, at, at + 10_000, status, code]));
+  assert.deepEqual(send(0, 1050), {id: 0, issued: at, end: at + 10_000, status: 0, code: 1050, outcome: 'timeout'});
+  assert.equal(send(201).outcome, '201');
+  assert.equal(send(0, 1220).outcome, 'other transport');
+  assert.equal(send(503, 1503).outcome, 'other status');
+  assert.throws(() => requestRecord('[0,100,99,201,0]'), /bounds/);
+  assert.throws(() => requestRecord('[0,"10",100,201,0]'), /fields/);
+});
+
+test('compacts k6 drops and VUs with their original timestamp while retaining Sends separately', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'residual-traffic-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const file = join(dir, 'raw'), output = join(dir, 'timeline'), sends = join(dir, 'sends');
+  const recorder = sendRecorder(sends);
+  recorder.add(JSON.stringify([0, at, at + 5, 201, 0]));
+  writeFileSync(file, [raw('vus', 5), raw('http_reqs', 1), raw('dropped_iterations', 2, 8)].join('\n'));
+  const traffic = {attempted: 1, accepted: 1, dropped: 2, timeouts: 0};
+  const points = await compactTraffic(file, output, recorder.sends, traffic, at, at + 1000, at + 1100);
+  assert.deepEqual(points, [{at, vus: 5}, {at: at + 8, drop: 2}]);
+  assert.equal(JSON.parse(readFileSync(sends, 'utf8').split('\n')[1]).outcome, '201');
+  assert.equal(JSON.parse(readFileSync(output, 'utf8').split('\n')[0]).evidence, false);
+  assert.throws(() => reconcileSends([], points, traffic, at, at + 1000, at + 1100), /missing Send/);
+  assert.throws(() => reconcileSends(recorder.sends, [], traffic, at, at + 1000, at + 1100), /timed drops/);
+  assert.throws(() => k6Point(raw('vus', -1)), /invalid timed/);
+  assert.throws(() => reconcileSends(recorder.sends, points, traffic, at, at + 3000, at + 3100), /missing timed active VUs/);
+});
