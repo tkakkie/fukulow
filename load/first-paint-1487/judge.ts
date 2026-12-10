@@ -62,7 +62,7 @@ export function judge(mode: Mode, pairs: Pair[]) {
       medianOfRoundMedians: all ? median(all) : null,
       interval: all && mode === 'formal' ? [Math.min(...all), Math.max(...all)] : null,
       correctnessMiss: local.some(({ readings: { parent, fix } }) =>
-        parent.firstRowMs === null || fix.firstRowMs === null || fix.correctPositionMs === null),
+        parent.firstRowMs === null || fix.firstRowMs === null || fix.correctPositionMs === null || fix.opening !== 'correct'),
     }
   })
   const bounded = report.filter(cell => cell.bound !== null)
