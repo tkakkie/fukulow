@@ -5,7 +5,7 @@ import { clockStepToleranceMs, workers } from '../launcher/launcher.ts';
 import { launcherArtifacts, launcherClaim } from '../slice5/ubuntu-options.ts';
 import { bootProblems, bootSnapshot, checkBootConditions, checkLauncherPreflight, hostPlacement, preflightHost,
   readDockerInfo, ubuntuHostProblems } from '../slice5/ubuntu-host.ts';
-import { verifyContainer } from '../slice5/ubuntu-placement.ts';
+import { verifyContainer, type Placement } from '../slice5/ubuntu-placement.ts';
 import { command } from '../slice5/stack.ts';
 import { cpuFile } from '../diag-621/c3-observer.ts';
 import type { Runtime } from '../diag-621/c3-runtime.ts';
@@ -34,36 +34,61 @@ export function hostGuard(out: string, chainDir: string) {
 }
 
 type Role = 'client' | 'server';
+type DockerState = { Status: string; Running: boolean; Restarting: boolean; OOMKilled: boolean; Pid: number };
+const containerFailure = 'container failed, restarted, OOM-killed or swapped';
 
-export function cellHost(o: { out: string; runtime: Runtime; containers: [string, Role][] }) {
-  const { docker, pid } = o.runtime;
+export function cellHost(o: { out: string; runtime: Pick<Runtime, 'docker'>; containers: [string, Role][] }) {
+  const { docker } = o.runtime;
   const host = captureUbuntuHost(o.out);
   if (!host) throw new Error('Ubuntu host record is unavailable');
   const reasons = new Set<string>();
-  const placement: unknown[] = [];
+  const placement: Placement[] = [];
   const checks: unknown[] = [];
   const names = new Set(o.containers.map(([name]) => name));
+  const started = new Set<string>();
+  const stopping = new Set<string>();
+  function containerState(name: string, id: string) {
+    const readState = () => JSON.parse(docker('inspect workload state', ['inspect', '--format',
+      '[{{json .State}},{{.RestartCount}}]', id])) as [DockerState, number];
+    let [state, restart] = readState();
+    let swap: number | null = null;
+    if (state.Running) started.add(name);
+    if (state.Running && !state.Restarting) {
+      try {
+        const cpu = cpuFile(String(state.Pid));
+        swap = Number(readFileSync(resolve(cpu, '../memory.swap.current'), 'utf8'));
+        if (swap !== 0) reasons.add(containerFailure);
+      } catch (error) {
+        // A planned exit can remove the cgroup after the Docker snapshot.
+        if (!stopping.has(name) || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        [state, restart] = readState();
+        if (state.Running && !state.Restarting) throw error;
+      }
+    }
+    const { Running: running, Restarting: restarting, OOMKilled: oom, Status: status } = state;
+    const expectedIdle = (status === 'created' && !started.has(name)) || (status === 'exited' && stopping.has(name));
+    if ((!running && !expectedIdle) || restarting || oom || restart !== 0)
+      reasons.add(containerFailure);
+    return { name, running, oom, restart, swap };
+  }
   function inspect() {
     launcherClaim(process.env);
     const list = docker('check for foreign containers', ['ps', '--format', '{{.Names}}']).split('\n').filter(Boolean);
     if (list.some(name => !names.has(name))) reasons.add('foreign container appeared');
-    const ps = workers(command('ps', ['-axo', 'pid=,command=']), process.pid);
-    const foreign = ps.filter(line => {
+    const processes = workers(command('ps', ['-axo', 'pid=,command=']), process.pid).flatMap(line => {
       const owner = line.split(/\s+/, 1)[0];
       try {
-        const group = readFileSync(`/proc/${owner}/cgroup`, 'utf8');
-        return !placement.some(entry => group.includes((entry as { cgroup?: string }).cgroup ?? '\u0000'));
-      } catch { return false; }
+        const group = /^0::(\/[^\n]*)$/m.exec(readFileSync(`/proc/${owner}/cgroup`, 'utf8'))?.[1];
+        return [{ line, group }];
+      } catch { return []; }
     });
+    const own = docker('list workload containers', ['ps', '-a', '--no-trunc', '--format', '{{.ID}} {{.Names}}'])
+      .split('\n').filter(Boolean).map(row => row.split(/\s+/)).filter(([, name]) => names.has(name));
+    const scopes = new Set(own.map(([id]) => `docker-${id}.scope`));
+    const foreign = processes.filter(({ group }) => !group?.split('/').some(scope => scopes.has(scope))).map(({ line }) => line);
     if (foreign.length) reasons.add('foreign measurement worker process appeared');
-    const states = o.containers.filter(([name]) => list.includes(name)).map(([name]) => {
-      const [running, oom, restart] = JSON.parse(docker('inspect workload state', ['inspect', '--format',
-        '[{{.State.Running}},{{.State.OOMKilled}},{{.RestartCount}}]', name]));
-      const cpu = cpuFile(pid(name));
-      const swap = Number(readFileSync(resolve(cpu, '../memory.swap.current'), 'utf8'));
-      if (!running || oom || restart !== 0 || swap !== 0) reasons.add('container failed, restarted, OOM-killed or swapped');
-      return { name, running, oom, restart, swap };
-    });
+    const states = own.map(([id, name]) => containerState(name, id));
+    if ([...started].some(name => !own.some(([, ownName]) => ownName === name))) reasons.add(containerFailure);
     checks.push({ at: Date.now(), list, foreign, states });
   }
   const checked = () => { try { inspect(); } catch (error) { reasons.add((error as Error).message); } };
@@ -71,7 +96,9 @@ export function cellHost(o: { out: string; runtime: Runtime; containers: [string
   return {
     placement(name: string, role: Role) {
       verifyContainer(name, role, row => placement.push(row));
+      started.add(name);
     },
+    expectStop(name: string) { stopping.add(name); },
     sample: checked,
     finish() {
       clearInterval(timer);
