@@ -19,12 +19,17 @@ test('Docker-backed setup modes require the launcher claim before any Docker com
   assert.equal(createHash('sha256').update(offline.stdout).digest('hex'),
     'c085f3187ec163e35950dd492fb06f2c8c307c4ad54ac49bc03247eeb8132059');
   assert.match(run('--wal-check', '--check').stderr, /exactly one/);
+  const residual = run('--check', '--residual');
+  assert.equal(residual.status, 0, residual.stderr);
+  assert.deepEqual(JSON.parse(residual.stdout).maxWalSizeGB, [1, 16, 16, 1, 16, 1, 1, 16]);
   assert.match(run('--wal-check', '--preflight-receipt', 'preflight.json').stderr, /only for --run/);
   assert.match(run('--wal-check', '--resume', 'windows.json', '--resume-sha256', '0'.repeat(64)).stderr, /paired --run/);
   for (const flag of ['--preflight-rate', '--preflight-seconds']) assert.match(run('--preflight', flag, '50').stderr, /Unknown option/);
   for (const [i, args] of [
     ['--preflight', '--wal-budget-gb', '1'],
     ['--wal-check', '--wal-budget-gb', '1'],
+    ['--wal-check', '--residual', '--wal-budget-gb', '1'],
+    ['--rehearsal', '--residual', '--wal-budget-gb', '1'],
     ['--prepare'],
     ['--rehearsal'],
   ].entries()) {

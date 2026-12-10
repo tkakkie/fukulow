@@ -11,6 +11,11 @@ import type { startHost } from './host.ts';
 import type { Manifest } from './physical-fixture.ts';
 import { drainSeconds, sampleSeconds } from './plan.ts';
 import { prepareTraffic } from './traffic.ts';
+import { checkDiskSpace } from './residual-abort.ts';
+import { collectResidual } from './residual-cell.ts';
+import { residualReport } from './residual-judge.ts';
+import { cellRecordingBytes, recording, residualOrder, residualRehearsalSeconds } from './residual-plan.ts';
+import { outputFree } from './residual-sampler.ts';
 import { markSql, vacuumLog } from './vacuum-log.ts';
 import { withRetainedWal } from './wal.ts';
 import { idleWaitMs, waitForWalIdle } from './wal-check-host.ts';
@@ -25,6 +30,7 @@ type Clone = Parameters<typeof onClone>[0];
 type Common = Pick<Clone, 'stack' | 'walBudget' | 'signal'> & {
   manifest: Manifest; resources: Parameters<typeof prepareTraffic>[0]; verify: Parameters<typeof prepareTraffic>[5];
   checkHost: ReturnType<typeof startHost>['check']; out: string; bodies: string;
+  residual?: {checkClaim: () => void; rehearsal: boolean};
 };
 
 function record(dir: string, name: string, value: unknown) {
@@ -36,12 +42,21 @@ async function measureCell(opt: Common, dir: string, gb: WalSize, settings: Retu
   const marker = randomUUID().replaceAll('-', '');
   return onClone({...opt, dir, arm: walPlan.arm, fixture: {...manifest, kind: 'measurement'}},
     (app, sql, database, token, channels) => guardWindowDisk(stack.diskFree, dir, opt.signal, async signal => {
-    const trafficSignal = AbortSignal.any([signal, AbortSignal.timeout((duration + 150) * 1000)]);
+    const seconds = opt.residual?.rehearsal ? residualRehearsalSeconds : duration;
+    const recordingMs = opt.residual ? recording.baselineMs + recording.checkpointDrainMs + recording.maxTrafficDrainMs : 0;
+    const trafficSignal = AbortSignal.any([signal, AbortSignal.timeout((seconds + 150) * 1000 + recordingMs)]);
     // A 4 ms arrival interval has its last planned tick at 299,996 ms. Put the cutoff between it and k6's extra tick.
     const client = await prepareTraffic(resources, stack.network, dir, bodies,
-      {organization: manifest.organization, channels, token, rate: walPlan.rate, seconds: duration, walArrivalMs: duration * 1000 - 2},
+      {organization: manifest.organization, channels, token, rate: walPlan.rate, seconds, walArrivalMs: seconds * 1000 - 2, residual: opt.residual ? true : undefined},
       verify, trafficSignal);
     try {
+      if (opt.residual) {
+        checkHost([stack.db, app, client.id], false, true);
+        const data = await withRetainedWal(stack, () => collectResidual({dir, db: stack.db, app, database, client, marker,
+          seconds, sql: query => stack.read(database, query, trafficSignal), walBudget, signal: trafficSignal, checkClaim: opt.residual!.checkClaim}));
+        checkHost([stack.db, app, client.id], false);
+        return {maxWalSizeGB: gb, ...data};
+      }
       const pid = (id: string) => docker('inspect', '--format', '{{.State.Pid}}', id);
       const dbPid = pid(stack.db), appPid = pid(app);
       assert.match(appPid, /^[1-9]\d*$/, 'app exited before WAL check window');
@@ -126,7 +141,8 @@ export async function runWalCheck(opt: Common) {
   const settings = walSettings(stack.admin);
   const check = () => checkHost([stack.db], false, true);
   const cells = [];
-  for (const [i, gb] of order.entries()) {
+  const schedule = opt.residual?.rehearsal ? [16] as const : opt.residual ? residualOrder : order;
+  for (const [i, gb] of schedule.entries()) {
     signal.throwIfAborted();
     const directory = `wal-${i + 1}-${gb === 1 ? 'A' : 'B'}`;
     const dir = join(out, directory);
@@ -138,26 +154,41 @@ export async function runWalCheck(opt: Common) {
     });
     await wait('before-settings');
     stack.checkDisk(walBudget);
+    if (opt.residual) checkDiskSpace(outputFree(out), recording.outputFloorBytes + cellRecordingBytes * (schedule.length - i), 0);
     resources.assertOwned('container', stack.db);
     record(dir, 'settings-applied', await settings.apply(gb, signal));
     await wait('before-clone');
     const cell = await measureCell(opt, dir, gb, settings);
     assert.equal(stack.admin('SELECT NOT EXISTS (SELECT FROM pg_replication_slots);'), 't', 'WAL retention slot remains after cell');
-    if (i + 1 < order.length) await clearCellWal(stack.admin, settings.apply, signal);
+    if (i + 1 < schedule.length) await clearCellWal(stack.admin, settings.apply, signal, opt.residual
+      ? () => stack.read('postgres', 'CHECKPOINT;', signal, recording.checkpointDrainMs) : undefined);
     stack.checkDisk();
     record(dir, 'diagnostic-cell', {label: walPlan.label, evidence: false, ...cell});
     cells.push({...cell, directory});
   }
   checkHost([stack.db], false);
-  return walReport(cells);
+  if (opt.residual) {
+    const residual = cells.map(cell => {
+      assert.ok('bins' in cell, 'missing residual bins');
+      return cell;
+    });
+    if (opt.residual.rehearsal) return {label: walPlan.label, evidence: false, rehearsal: true, cells: residual};
+    return {...residualReport(residual), cells: residual.map(({directory, maxWalSizeGB, start, end, traffic, samples}) =>
+      ({directory, maxWalSizeGB, start, end, traffic, samples}))};
+  }
+  return walReport(cells.map(cell => {
+    assert.ok('window' in cell, 'missing WAL check window');
+    return cell;
+  }));
 }
 
-export async function clearCellWal(admin: (query: string) => string, apply: ReturnType<typeof walSettings>['apply'], signal: AbortSignal) {
+export async function clearCellWal(admin: (query: string) => string, apply: ReturnType<typeof walSettings>['apply'], signal: AbortSignal,
+  checkpoint: () => unknown = () => admin('CHECKPOINT;')) {
   // The app and clone are gone, so no queued Sends can write after this checkpoint.
   await apply(1, signal);
   const previous = admin('SELECT pg_current_wal_insert_lsn();');
   lsnBytes(previous);
-  admin('CHECKPOINT;');
+  await checkpoint();
   assert.equal(admin(`SELECT redo_lsn >= '${previous}'::pg_lsn FROM pg_control_checkpoint();`), 't',
     'WAL check cleanup checkpoint did not advance redo past the previous cell');
 }
