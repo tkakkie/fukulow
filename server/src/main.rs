@@ -19,12 +19,12 @@ const DATABASE_URL: &str = "DATABASE_URL";
 const PURGE_DATABASE_URL: &str = "FUKULOW_RECEIPT_PURGE_DATABASE_URL";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    fukulow_server::observability::init()?;
+    let observability = fukulow_server::observability::init();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if let [command, args @ ..] = args.as_slice()
         && command == "search-terms"
     {
-        let code = match runtime() {
+        let code = match observability.and_then(|()| runtime()) {
             Ok(runtime) => runtime.block_on(search_terms_cli::execute(args)),
             Err(error) => {
                 eprintln!("{error}");
@@ -33,6 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         std::process::exit(code);
     }
+    observability?;
     let command = args
         .into_iter()
         .map(|arg| arg.into_string().map_err(|_| USAGE))

@@ -70,8 +70,13 @@ fn measured_server_requires_a_new_dedicated_trace_file_in_both_modes() {
         }
         let stderr = startup_stderr(&mut server);
         assert!(stderr.contains("FUKULOW_REVOCATION_TRACE_PATH"), "{stderr}");
+        assert!(
+            stderr.contains("set it to a new file in a writable directory"),
+            "{stderr}"
+        );
         assert!(!stderr.contains("DATABASE_URL"), "{stderr}");
         if with_existing_file {
+            assert!(!stderr.contains(existing.to_str().unwrap()), "{stderr}");
             assert_eq!(std::fs::read_to_string(&existing).unwrap(), "existing logs");
         }
     });
@@ -467,6 +472,32 @@ fn startup_rejects_invalid_limit_and_search_overrides() {
                 .env(name, "secret-invalid-setting"),
             &format!("{name} {fix}"),
         );
+    }
+}
+
+#[test]
+fn search_terms_reports_measurement_switch_fix_with_exit_code_two() {
+    for name in [
+        "FUKULOW_REVOCATION_MEASUREMENT",
+        "FUKULOW_RECEIPT_PURGE_MEASUREMENT",
+    ] {
+        for invalid in [
+            OsStr::new("secret-invalid-measurement-switch"),
+            OsStr::from_bytes(INVALID_UTF8),
+        ] {
+            let output = server_command()
+                .args(["search-terms", "verify", &uuid::Uuid::nil().to_string()])
+                .env(name, invalid)
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(output.status.code(), Some(2), "{stderr}");
+            assert!(output.stdout.is_empty());
+            assert_eq!(
+                stderr,
+                format!("{name} must be 0 or 1; correct it or unset it\n")
+            );
+        }
     }
 }
 

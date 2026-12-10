@@ -357,7 +357,8 @@ try {
       '-e', 'FUKULOW_COOKIE_SECURE=false', '-e', 'FUKULOW_HTTP_TRIAL=true',
       ...(token === undefined ? [] : ['-e', `FUKULOW_SETUP_TOKEN=${token}`]), image], { cwd, env, encoding: 'utf8' })
     assert.equal(result.status, 1)
-    assert.match(result.stderr, /FUKULOW_SETUP_TOKEN must/)
+    const problem = token === undefined ? 'missing' : 'invalid'
+    assert.equal(result.stderr, `Error: "FUKULOW_SETUP_TOKEN is ${problem}: run \`fukulow-server init\` for Compose or set a private, random, nonblank UTF-8 token"\n`)
     assert.equal(result.stdout, '')
   }
   if (lifecycle) ca = buildRenewalPebble(directory, run)
