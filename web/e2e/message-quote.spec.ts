@@ -64,7 +64,7 @@ test('quoting a Message preserves draft, neutralizes Mention tokens, renders blo
   await expect(composer).toHaveValue(new RegExp(`^> 確認お願いします @${ownerName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
 
   // Archiving the Channel disables the Composer and hides 引用 on confirmed rows.
-  const archiveRes = await secretSafe(() => page.request.post(`/api/v1/orgs/${org}/channels/${channel.id}/archive`))
+  const archiveRes = await secretSafe(() => page.request.patch(`/api/v1/orgs/${org}/channels/${channel.id}`, { data: { archived: true } }))
   expect(archiveRes.ok()).toBe(true)
   await expect(composer).toBeDisabled()
   await expect(sourceRow.getByRole('button', { name: '引用', exact: true })).toHaveCount(0)
