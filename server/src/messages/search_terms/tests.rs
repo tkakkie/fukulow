@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 mod failures;
+mod missing_batches;
 mod races;
 mod repair_cases;
 
