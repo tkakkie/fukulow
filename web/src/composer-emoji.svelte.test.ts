@@ -339,4 +339,89 @@ describe('Composer emoji shortcodes (#1577)', () => {
 
     await unmount(instance)
   })
+
+  it('accepts a Mention on Enter with a range selection inside the query without submitting', async () => {
+    const props = $state({
+      body: '',
+      members: [{ id: '123e4567-e89b-12d3-a456-426614174001', name: '田中', role: 'member' as const }],
+    })
+    const submit = vi.fn(async () => true)
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const instance = mount(Composer, {
+      target: host as unknown as Element,
+      props: {
+        get value() { return props.body },
+        get members() { return props.members },
+        oninput: (body) => { props.body = body },
+        onsubmit: submit,
+      },
+    })
+    await settle()
+
+    const textarea = host.querySelector('textarea')!
+    textarea.focus()
+    textarea.value = '@田中'
+    textarea.selectionStart = 3
+    textarea.selectionEnd = 3
+    textarea.dispatchEvent(new MiniDomEvent('input', { bubbles: true }))
+    await settle()
+
+    // Select '中' (selectionStart = 2, selectionEnd = 3), matching '@田'
+    textarea.selectionStart = 2
+    textarea.selectionEnd = 3
+    textarea.dispatchEvent(new MiniDomEvent('select', { bubbles: true }))
+    await settle()
+    expect(host.querySelector('[role="listbox"]')?.getAttribute('aria-label')).toBe('メンションするメンバー')
+
+    const enter = new MiniDomEvent('keydown', { bubbles: true, cancelable: true })
+    enter.key = 'Enter'
+    textarea.dispatchEvent(enter)
+    expect(enter.defaultPrevented).toBe(true)
+    await settle()
+    expect(props.body).toBe('@{member:123e4567-e89b-12d3-a456-426614174001} 中')
+    expect(submit).not.toHaveBeenCalled()
+
+    await unmount(instance)
+  })
+
+  it('closes the emoji list on a range selection inside the query', async () => {
+    const props = $state({ body: '' })
+    const submit = vi.fn(async () => true)
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const instance = mount(Composer, {
+      target: host as unknown as Element,
+      props: {
+        get value() { return props.body },
+        oninput: (body) => { props.body = body },
+        onsubmit: submit,
+      },
+    })
+    await settle()
+
+    const textarea = host.querySelector('textarea')!
+    textarea.focus()
+    textarea.value = ':いいね'
+    textarea.selectionStart = 4
+    textarea.selectionEnd = 4
+    textarea.dispatchEvent(new MiniDomEvent('input', { bubbles: true }))
+    await settle()
+    expect(host.querySelector('[role="listbox"]')?.getAttribute('aria-label')).toBe('絵文字の候補')
+
+    // Select 'ね' (selectionStart = 3, selectionEnd = 4)
+    textarea.selectionStart = 3
+    textarea.selectionEnd = 4
+    textarea.dispatchEvent(new MiniDomEvent('select', { bubbles: true }))
+    await settle()
+    expect(host.querySelectorAll('[role="listbox"]')).toHaveLength(0)
+
+    const tab = new MiniDomEvent('keydown', { bubbles: true, cancelable: true })
+    tab.key = 'Tab'
+    textarea.dispatchEvent(tab)
+    expect(tab.defaultPrevented).toBe(false)
+    expect(props.body).toBe(':いいね')
+
+    await unmount(instance)
+  })
 })
