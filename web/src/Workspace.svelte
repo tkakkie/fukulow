@@ -277,6 +277,9 @@
   let profilePopoverToken = 0
   let profilePopoverDmError = $state<string | null>(null)
   let profilePopoverRef = $state<{ closeWithFocusReturn(): void } | null>(null)
+  let popoverDmOrigin: { readonly token: number; readonly organizationId: string } | null = null
+  let mainComposerDisabled = $state(false)
+  let replyComposerDisabled = $state(false)
 
   function resolveWorkspaceMessage(channelId: string, messageId: string): Message | null {
     if (selected?.id !== channelId) return null
@@ -863,6 +866,14 @@
     opener: HTMLElement | null,
   ) {
     if (!currentOrganizationId || organizationUnavailable || message.deleted) return
+    if (profilePopover && opener && profilePopover.openerEl === opener) {
+      if (profilePopoverRef) {
+        profilePopoverRef.closeWithFocusReturn()
+      } else {
+        closeProfilePopover()
+      }
+      return
+    }
     profilePopoverToken += 1
     profilePopoverDmError = null
     profilePopover = {
@@ -883,13 +894,14 @@
 
   const profilePopoverData = $derived.by(() => {
     if (!profilePopover) return null
-    const composer = profilePopover.surface === 'reply' ? replyComposerRef : mainComposerRef
+    const surfaceComposerDisabled =
+      profilePopover.surface === 'reply' ? replyComposerDisabled : mainComposerDisabled
     const composerDisabled = Boolean(
       organizationUnavailable ||
         currentTimeline?.status === 'unavailable' ||
         sendDisabled ||
         searchOpen ||
-        composer?.disabled,
+        surfaceComposerDisabled,
     )
     return resolveMemberProfile({
       memberId: profilePopover.memberId,
@@ -915,30 +927,70 @@
     }
   }
 
+  function isProfilePopoverCurrent(token: number, organizationId: string): boolean {
+    return Boolean(
+      profilePopover &&
+        profilePopover.token === token &&
+        currentOrganizationId === organizationId &&
+        !organizationUnavailable,
+    )
+  }
+
+  function restoreRouteChannelSelection(expectedOrgId: string) {
+    if (currentOrganizationId !== expectedOrgId || organizationUnavailable) return
+    const channelId = route?.organizationId === expectedOrgId ? route.channelId : null
+    if (channelId && channels.state.selectedId !== channelId) {
+      channels.selectHint(channelId)
+    }
+  }
+
   async function handleProfileOpenDm() {
     const target = profilePopover
-    if (!target || !session.dms) return
+    const dms = session.dms
+    if (!target || !dms) return
     const startToken = target.token
     const startOrgId = target.organizationId
+    const startChannels = channels
+    popoverDmOrigin = { token: startToken, organizationId: startOrgId }
     profilePopoverDmError = null
-    await handleOpenDm(target.memberId)
-    if (
-      !profilePopover ||
-      profilePopover.token !== startToken ||
-      currentOrganizationId !== startOrgId ||
-      organizationUnavailable
-    ) {
+    let navigated = false
+    await workspace.openDm(
+      () => dms.open(target.memberId, false),
+      () => dms.state.selected,
+      () => startChannels.state.selectedId,
+      (id) => {
+        if (!dms.state.rows.some(row => row.identity.id === id) || dms.state.recoveryPeer) return
+        if (!isProfilePopoverCurrent(startToken, startOrgId)) {
+          if (popoverDmOrigin?.token === startToken) popoverDmOrigin = null
+          restoreRouteChannelSelection(startOrgId)
+          return
+        }
+        if (popoverDmOrigin?.token === startToken) popoverDmOrigin = null
+        navigated = true
+        handleSelectChannel(id)
+      },
+    )
+    if (!isProfilePopoverCurrent(startToken, startOrgId)) {
+      if (!dms.state.recoveryPeer && popoverDmOrigin?.token === startToken) {
+        popoverDmOrigin = null
+      }
+      restoreRouteChannelSelection(startOrgId)
       return
     }
-    const err = session.dms?.state.message ?? ''
+    const err = dms.state.message ?? ''
     if (err) {
+      if (!dms.state.recoveryPeer && popoverDmOrigin?.token === startToken) {
+        popoverDmOrigin = null
+      }
       profilePopoverDmError = err
-    } else {
+    } else if (navigated || !dms.state.recoveryPeer) {
+      if (popoverDmOrigin?.token === startToken) popoverDmOrigin = null
       closeProfilePopover()
     }
   }
 
   function handleOpenDm(member: string, renew = false) {
+    popoverDmOrigin = null
     return workspace.openDm(
       () => session.dms?.open(member, renew),
       () => session.dms?.state.selected,
@@ -947,7 +999,19 @@
     )
   }
   $effect(() => {
-    workspace.syncRecoveredDm(dmState?.recovered, () => s.selectedId, id => untrack(() => handleSelectChannel(id)))
+    workspace.syncRecoveredDm(dmState?.recovered, () => s.selectedId, (id) => untrack(() => {
+      if (popoverDmOrigin && popoverDmOrigin.organizationId === currentOrganizationId) {
+        const origin = popoverDmOrigin
+        if (!isProfilePopoverCurrent(origin.token, origin.organizationId)) {
+          popoverDmOrigin = null
+          restoreRouteChannelSelection(origin.organizationId)
+          return
+        }
+        popoverDmOrigin = null
+        closeProfilePopover()
+      }
+      handleSelectChannel(id)
+    }))
   })
 
   function handleSelectTopic(topicId: string) {
@@ -1531,6 +1595,9 @@
       onpositioningchange={(positioning) => {
         reportedPositioning = { key: initialDisplayViewKey, positioning }
       }}
+      oncomposerdisabledchange={(disabled) => {
+        mainComposerDisabled = disabled
+      }}
     />
   </main>
 
@@ -1610,6 +1677,9 @@
           onrename={(name) => (selected?.kind === 'channel' ? channels.rename(selected.id, name) : Promise.resolve(null))}
           onarchive={() => (selected?.kind === 'channel' ? channels.archive(selected.id) : Promise.resolve(null))}
           onrestore={() => (selected?.kind === 'channel' ? channels.restore(selected.id) : Promise.resolve(null))}
+          oncomposerdisabledchange={(disabled) => {
+            replyComposerDisabled = disabled
+          }}
         />
       </Panel>
     </div>

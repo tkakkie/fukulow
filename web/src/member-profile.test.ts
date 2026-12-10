@@ -142,6 +142,29 @@ describe('resolveMemberProfile (#1554)', () => {
     })
   })
 
+  it('hides DM button for a historical Mention target absent from both directory and author-identity caches', () => {
+    const caller = makeIdentity(aliceId, 'アリス', 'owner')
+    const unknownMentionId = '00000000-0000-4000-8000-000000000099'
+    const result = resolveMemberProfile({
+      memberId: unknownMentionId,
+      directoryMembers: directory,
+      authorIdentities: new Map<string, DisplayIdentity>(),
+      fallbackName: '過去のメンバー',
+      caller,
+      dmAvailable: true,
+      composerDisabled: false,
+    })
+    expect(result).toEqual({
+      memberId: unknownMentionId,
+      displayName: '過去のメンバー',
+      deactivated: false,
+      roleLabel: null,
+      isSelf: false,
+      canOpenDm: false,
+      canMention: true,
+    })
+  })
+
   it('hides Mention button when Composer is disabled and hides DM button when DM is unavailable', () => {
     const caller = makeIdentity(aliceId, 'アリス', 'member')
     const result = resolveMemberProfile({

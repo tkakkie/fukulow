@@ -57,9 +57,11 @@ export function resolveMemberProfile(input: ResolveMemberProfileInput): MemberPr
   // Role label is shown only when the already-loaded directory contains this Member.
   const roleLabel = listed ? roleNames[listed.role] : null
 
-  // DM button: only for active Owner/Admin/Member callers, never for self, never for deactivated peer, never for Guests.
+  // DM button: only for active Owner/Admin/Member callers, never for self, never for deactivated peer,
+  // never for Guests, and only when positive activity evidence exists (directory entry, active author identity, or self).
   const callerCanOpenDm = Boolean(caller && caller.member.role !== 'guest')
-  const canOpenDm = Boolean(dmAvailable && callerCanOpenDm && !isSelf && !deactivated)
+  const targetKnownActive = Boolean(listed || (identity && !identity.deactivated) || isSelf)
+  const canOpenDm = Boolean(dmAvailable && callerCanOpenDm && !isSelf && !deactivated && targetKnownActive)
 
   // Mention button: hidden only where the current view's Composer is disabled.
   const canMention = !composerDisabled
@@ -75,21 +77,4 @@ export function resolveMemberProfile(input: ResolveMemberProfileInput): MemberPr
   }
 }
 
-/**
- * Inserts a `@{member:<id>} ` token at `caret` without replacing existing draft text.
- */
-export function insertMentionTokenAtCaret(
-  draft: string,
-  memberId: string,
-  caret?: number | null,
-): { readonly body: string; readonly caret: number } {
-  const pos =
-    caret === null || caret === undefined || !Number.isFinite(caret)
-      ? draft.length
-      : Math.max(0, Math.min(draft.length, Math.trunc(caret)))
-  const token = `@{member:${memberId}} `
-  return {
-    body: draft.slice(0, pos) + token + draft.slice(pos),
-    caret: pos + token.length,
-  }
-}
+export { insertMentionTokenAtCaret } from './member-profile-composer'

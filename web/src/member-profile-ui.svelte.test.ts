@@ -135,9 +135,11 @@ describe('Member profile popover UI and regressions (#1554)', () => {
       const mentionBtns = queryAll(host, 'button.ui-message-body__mention')
       expect(senderBtn.textContent).toBe('アリス')
       expect(senderBtn.getAttribute('tabindex')).toBe('0')
+      expect(senderBtn.getAttribute('aria-haspopup')).toBe('dialog')
       expect(mentionBtns).toHaveLength(1)
       expect(mentionBtns[0].textContent).toBe('@ボブ')
       expect(mentionBtns[0].getAttribute('tabindex')).toBe('0')
+      expect(mentionBtns[0].getAttribute('aria-haspopup')).toBe('dialog')
 
       senderBtn.click()
       expect(onopenprofile).toHaveBeenCalledWith('00000000-0000-4000-8000-000000000010', 'アリス', senderBtn)
@@ -212,7 +214,8 @@ describe('Member profile popover UI and regressions (#1554)', () => {
       id: mTopicId,
       topic_id: topicId,
       sender: bobId,
-      body: 'トピック内の投稿',
+      body: `トピック内の投稿 @{member:${bobId}}`,
+      mentions: [{ member_id: bobId, name: 'ボブ' }],
     }
     const mReply: api.Message = {
       ...record(5, chId),
@@ -478,10 +481,31 @@ describe('Member profile popover UI and regressions (#1554)', () => {
       const replyTextarea = host.querySelector('#panel-content textarea')!
       expect(replyTextarea.value).toBe(`@{member:${bobId}} `)
 
-      // 8. TopicView: open TopicView, open popover from sender name, insert Mention into Topic Composer
+      // 8. TopicView: open TopicView, keyboard-activate rendered Mention and return focus on Esc, then insert Mention into Topic Composer
+      navigation.navigate({ type: 'close' })
       navigation.navigate({ type: 'topic', topicId, phone: false })
       await settle()
       flushSync()
+
+      const topicMentionBtn = queryAll(host, '#main-content button.ui-message-body__mention').find(b => b.textContent === '@ボブ')!
+      expect(topicMentionBtn.getAttribute('tabindex')).toBe('0')
+      expect(topicMentionBtn.getAttribute('aria-haspopup')).toBe('dialog')
+      topicMentionBtn.focus()
+      const enterOnMention = new MiniDomEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+      topicMentionBtn.dispatchEvent(enterOnMention)
+      await settle()
+      flushSync()
+      expect(popover()?.open).toBe(true)
+      expect(popover()?.querySelector('.ui-profile-popover__name')?.textContent).toBe('ボブ')
+      // Row Enter shortcut must not open ReplyPanel when activating the Mention button
+      expect(host.querySelector('#panel-content')).toBeNull()
+
+      const topicMentionEsc = new MiniDomEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      popover()!.dispatchEvent(topicMentionEsc)
+      await settle()
+      flushSync()
+      expect(popover()).toBeNull()
+      expect(dom.doc.activeElement).toBe(topicMentionBtn)
 
       const topicSenderBtn = queryAll(host, '#main-content button.ui-message-row__sender').find(b => b.textContent === 'ボブ')!
       topicSenderBtn.click()

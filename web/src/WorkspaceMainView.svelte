@@ -100,6 +100,7 @@
     onrecheckmembership,
     onswitchorganization,
     onpositioningchange,
+    oncomposerdisabledchange,
   }: {
     searchState?: SearchState
     searchOpen?: boolean
@@ -176,6 +177,7 @@
     onrecheckmembership?: () => void
     onswitchorganization?: () => void
     onpositioningchange?: (positioning: boolean) => void
+    oncomposerdisabledchange?: (disabled: boolean) => void
   } = $props()
 </script>
 
@@ -351,6 +353,7 @@
             {onrecheckmembership}
             {onswitchorganization}
             {onpositioningchange}
+            {oncomposerdisabledchange}
           />
         {/key}
       {:else}
@@ -396,6 +399,7 @@
             {onrecheckmembership}
             {onswitchorganization}
             {onpositioningchange}
+            {oncomposerdisabledchange}
           />
         {/key}
       {/if}

@@ -293,13 +293,37 @@ test('narrow-width sender relabel from メンバー to a long deactivated name c
   await page.mouse.move(0, 0)
   await expect(reveal).toHaveCount(0)
 
-  // Reveal on touch (tap) without starting another action (e.g. opening the reply panel).
+  // Tap on the interactive sender button opens the Member profile popover revealing the full deactivated name
+  // unclipped in the viewport without starting another action (e.g. opening the reply panel).
+  const profilePopover = page.getByRole('dialog', { name: 'メンバープロフィール' })
   await sender.tap()
-  await assertRevealUnclippedInViewport()
+  await expect(profilePopover).toBeVisible()
+  await expect(profilePopover.locator('.ui-profile-popover__name')).toHaveText(`${longName}（無効）`)
+  const popoverBox = await profilePopover.evaluate((el) => {
+    const rect = el.getBoundingClientRect()
+    return {
+      left: rect.left,
+      right: rect.right,
+      top: rect.top,
+      bottom: rect.bottom,
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      docScrollWidth: document.documentElement.scrollWidth,
+    }
+  })
+  expect(popoverBox.left).toBeGreaterThanOrEqual(0)
+  expect(popoverBox.right).toBeLessThanOrEqual(popoverBox.innerWidth + 0.5)
+  expect(popoverBox.top).toBeGreaterThanOrEqual(0)
+  expect(popoverBox.bottom).toBeLessThanOrEqual(popoverBox.innerHeight + 0.5)
+  expect(popoverBox.scrollWidth).toBeLessThanOrEqual(popoverBox.clientWidth + 1)
+  expect(popoverBox.docScrollWidth).toBeLessThanOrEqual(popoverBox.innerWidth)
   expect(page.url()).not.toContain('panel=')
 
-  // Second tap dismisses the revealed full name cleanly.
+  // Second tap on the sender button dismisses the popover cleanly.
   await sender.tap()
+  await expect(profilePopover).toHaveCount(0)
   await expect(reveal).toHaveCount(0)
 })
 

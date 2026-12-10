@@ -78,6 +78,7 @@
   type="button"
   class="ui-message-body__mention ui-message-body__mention--interactive"
   tabindex={linkTabindex}
+  aria-haspopup="dialog"
   onclick={(e) => handleMentionClick(e, id)}
 >{formatMention(id)}</button>{:else}<span class="ui-message-body__mention">{formatMention(id)}</span>{/if}{/snippet}
 

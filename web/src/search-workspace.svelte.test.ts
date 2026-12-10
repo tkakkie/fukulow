@@ -735,7 +735,7 @@ describe('Workspace search integration (#153)', () => {
       const senderBtn = rovingRow.querySelector('button.ui-message-row__sender')!
       const composerIdx = tabbables.indexOf(composer)
       expect(composerIdx).toBeGreaterThanOrEqual(8)
-      // Shift+Tab x1 -> active row's copy-link action, x2 -> quote action, x3 -> sender profile button, x4 -> roving Message row, x5 -> panel toggle, x6 -> チャンネルへ戻る
+      // Shift+Tab x1 -> active row's copy-link action, x2 -> quote action, x3 -> sender profile button, x4 -> roving Message row, x5 -> panel toggle, x6 -> チャンネルへ戻る (matching web/e2e/topics.spec.ts & web/e2e/unread.spec.ts)
       expect(tabbables[composerIdx - 1]).toBe(copyLinkBtn)
       expect(tabbables[composerIdx - 2]).toBe(quoteBtn)
       expect(tabbables[composerIdx - 3]).toBe(senderBtn)

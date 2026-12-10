@@ -1,10 +1,27 @@
-import { insertMentionTokenAtCaret } from './member-profile'
-
 export type MentionComposerTarget = {
   readonly disabled?: boolean
   readonly selectionStart?: number | null
   focus(): void
   setSelectionRange?(start: number, end: number): void
+}
+
+/**
+ * Inserts a `@{member:<id>} ` token at `caret` without replacing existing draft text.
+ */
+export function insertMentionTokenAtCaret(
+  draft: string,
+  memberId: string,
+  caret?: number | null,
+): { readonly body: string; readonly caret: number } {
+  const pos =
+    caret === null || caret === undefined || !Number.isFinite(caret)
+      ? draft.length
+      : Math.max(0, Math.min(draft.length, Math.trunc(caret)))
+  const token = `@{member:${memberId}} `
+  return {
+    body: draft.slice(0, pos) + token + draft.slice(pos),
+    caret: pos + token.length,
+  }
 }
 
 /**

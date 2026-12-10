@@ -292,6 +292,7 @@
     type="button"
     class="ui-message-row__sender ui-message-row__sender--interactive"
     {tabindex}
+    aria-haspopup="dialog"
     onpointerenter={handleSenderPointerEnter}
     onpointerleave={handleSenderPointerLeave}
     onpointerdown={handleSenderPointerDown}

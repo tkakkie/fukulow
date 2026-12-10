@@ -75,6 +75,7 @@
     onrename,
     onarchive,
     onrestore,
+    oncomposerdisabledchange,
   }: {
     mode: 'reply' | 'tabs'
     activeTab: PanelTabId
@@ -130,6 +131,7 @@
     onrename: (name: string) => Promise<string | null>
     onarchive: () => Promise<string | null>
     onrestore: () => Promise<string | null>
+    oncomposerdisabledchange?: (disabled: boolean) => void
   } = $props()
 
   const channelUnavailable = $derived(organizationUnavailable || currentTimelineUnavailable)
@@ -179,6 +181,7 @@
       {ongoToChannelList}
       {onrecheckmembership}
       {onswitchorganization}
+      {oncomposerdisabledchange}
     />
   {:else if replyTargetStatus === 'loading'}
     <Skeleton rows={3} label="返信のつながりを読み込み中" />

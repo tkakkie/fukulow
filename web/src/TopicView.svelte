@@ -84,6 +84,7 @@
     onrecheckmembership,
     onswitchorganization,
     onpositioningchange,
+    oncomposerdisabledchange,
   }: {
     channel: ChannelSync
     topics: TopicsAdapter
@@ -124,6 +125,7 @@
     onrecheckmembership?: () => void
     onswitchorganization?: () => void
     onpositioningchange?: (positioning: boolean) => void
+    oncomposerdisabledchange?: (disabled: boolean) => void
   } = $props()
 
   const currentChannelId = $derived(channelId)
@@ -580,6 +582,10 @@
     topicUnavailable && view.messages.length === 0 && pending.length === 0,
   )
   const composerDisabled = $derived(targetUnavailable || sendDisabled)
+
+  $effect(() => {
+    oncomposerdisabledchange?.(composerDisabled)
+  })
 
   export function quoteMessage(message: Message): boolean {
     if (composerDisabled || !formatQuote || message.deleted) return false

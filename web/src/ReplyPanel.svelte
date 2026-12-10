@@ -79,6 +79,7 @@
     ongoToChannelList,
     onrecheckmembership,
     onswitchorganization,
+    oncomposerdisabledchange,
   }: {
     channel: ChannelSync
     replies: RepliesAdapter
@@ -120,6 +121,7 @@
     ongoToChannelList?: () => void
     onrecheckmembership?: () => void
     onswitchorganization?: () => void
+    oncomposerdisabledchange?: (disabled: boolean) => void
   } = $props()
 
   const s = $derived(channel.timeline)
@@ -503,6 +505,10 @@
 
   const showReplyUnavailableBanner = $derived(searchReply && replyNotFound)
   const composerDisabled = $derived(targetUnavailable || sendDisabled || Boolean(noLiveReplyReason))
+
+  $effect(() => {
+    oncomposerdisabledchange?.(composerDisabled)
+  })
 
   export function quoteMessage(message: Message): boolean {
     if (composerDisabled || !formatQuote || message.deleted) return false

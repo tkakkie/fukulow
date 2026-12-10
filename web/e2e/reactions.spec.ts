@@ -173,11 +173,13 @@ test('Reaction read-only UI hides all write controls across Main, Topic, and Rep
   await expect(page.getByRole('button', { name: 'リアクションを追加' })).toHaveCount(0)
   await expect(page.locator('[aria-pressed]')).toHaveCount(0)
 
-  // Keyboard navigation: focus row via ArrowUp from empty composer, Tab to chip, Enter to open reactor list
+  // Keyboard navigation: focus row via ArrowUp from empty composer, Tab across sender button to chip, Enter to open reactor list
   const composer = page.locator('#main-content').getByRole('textbox', { name: 'メッセージ', exact: true })
   await composer.focus()
   await page.keyboard.press('ArrowUp')
   await expect(mainRow).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(mainRow.locator('button.ui-message-row__sender')).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(thumbsChip).toBeFocused()
   await page.keyboard.press('Enter')
