@@ -18,6 +18,8 @@
     inputRef = $bindable(null),
     oninput,
     onkeydown,
+    onkeyup,
+    onclick,
     onselect,
     onblur,
     oncompositionstart,
@@ -43,6 +45,8 @@
     inputRef?: HTMLInputElement | HTMLTextAreaElement | null
     oninput?: (value: string, event: Event) => void
     onkeydown?: (event: KeyboardEvent) => void
+    onkeyup?: (event: KeyboardEvent) => void
+    onclick?: (event: MouseEvent) => void
     onselect?: (event: Event) => void
     onblur?: (event: FocusEvent) => void
     oncompositionstart?: (event: CompositionEvent) => void
@@ -74,6 +78,8 @@
       {value}
       oninput={handleInput}
       {onkeydown}
+      {onkeyup}
+      {onclick}
       {onselect}
       {onblur}
       {oncompositionstart}
@@ -99,6 +105,8 @@
       {value}
       oninput={handleInput}
       {onkeydown}
+      {onkeyup}
+      {onclick}
       {onselect}
       {onblur}
       {oncompositionstart}

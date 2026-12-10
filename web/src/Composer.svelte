@@ -52,15 +52,21 @@
   } = $props()
 
   const id = $props.id()
-  let caret = $state(0), active = $state(0), dismissed = $state(true)
+  let caret = $state<number | null>(0), active = $state(0)
+  let mentionDismissed = $state(true), emojiDismissed = $state(true)
+  let dismissedEmojiKey = $state<string | null>(null)
   let compositionActive = $state(false), inputComposing = $state(false)
   let listRef = $state<HTMLDivElement | null>(null)
   const composing = $derived(compositionActive || inputComposing)
-  const mentionActiveQuery = $derived(!disabled && !dismissed ? mentionQuery(value, caret) : null)
+  const mentionActiveQuery = $derived(
+    !disabled && !mentionDismissed && caret !== null ? mentionQuery(value, caret) : null,
+  )
   const mentionList = $derived(mentionActiveQuery ? mentionCandidates(members, mentionActiveQuery.query) : [])
   const mentionOpen = $derived(mentionActiveQuery !== null && mentionList.length > 0)
   const emojiActiveQuery = $derived(
-    !disabled && !dismissed && !composing && !mentionActiveQuery ? emojiShortcodeQuery(value, caret) : null,
+    !disabled && !emojiDismissed && !composing && !mentionActiveQuery && caret !== null
+      ? emojiShortcodeQuery(value, caret)
+      : null,
   )
   const emojiList = $derived(emojiActiveQuery ? emojiShortcodeCandidates(emojiActiveQuery.query) : [])
   const emojiOpen = $derived(!mentionOpen && emojiActiveQuery !== null && emojiList.length > 0)
@@ -74,32 +80,87 @@
     const option = listRef?.children[selected]
     if (option instanceof HTMLElement) option.scrollIntoView({ block: 'nearest' })
   })
-  function selectCaret() {
-    caret = textareaRef?.selectionStart ?? value.length
-    active = 0
+  $effect(() => {
+    const el = textareaRef
+    if (!el) return
+    const onTextareaSelectionChange = () => {
+      syncCaret()
+    }
+    const onSelectionChange = () => {
+      if (document.activeElement === el) syncCaret()
+    }
+    el.addEventListener('selectionchange', onTextareaSelectionChange)
+    document.addEventListener('selectionchange', onSelectionChange)
+    return () => {
+      el.removeEventListener('selectionchange', onTextareaSelectionChange)
+      document.removeEventListener('selectionchange', onSelectionChange)
+    }
+  })
+  function emojiQueryKey(q: { start: number; query: string } | null): string | null {
+    return q ? `${q.start}:${q.query}` : null
+  }
+  function readCollapsedCaret(fallbackLength = value.length): number | null {
+    if (!textareaRef) return fallbackLength
+    const start = textareaRef.selectionStart
+    const end = textareaRef.selectionEnd
+    if (typeof start !== 'number') return fallbackLength
+    if (typeof end === 'number' && end > start) return null
+    return start
+  }
+  function syncCaret(fallbackLength = value.length): number | null {
+    const next = readCollapsedCaret(fallbackLength)
+    if (next !== caret) {
+      caret = next
+      active = 0
+    }
+    return next
   }
   function input(body: string, event: Event) {
-    const opening = dismissed || mentionActiveQuery === null
+    const opening = mentionDismissed || mentionActiveQuery === null
     inputComposing = isImeComposing(event as Pick<KeyEventLike, 'isComposing' | 'keyCode' | 'which'>)
     oninput(body)
-    selectCaret()
-    dismissed = false
-    if (opening && mentionQuery(body, caret)) onmentionrequest?.()
+    const nextCaret = syncCaret(body.length)
+    mentionDismissed = false
+    if (!compositionActive && !inputComposing) {
+      const nextKey = emojiQueryKey(nextCaret !== null ? emojiShortcodeQuery(body, nextCaret) : null)
+      if (nextKey !== dismissedEmojiKey) {
+        emojiDismissed = false
+        dismissedEmojiKey = null
+      }
+    }
+    if (opening && nextCaret !== null && mentionQuery(body, nextCaret)) onmentionrequest?.()
+  }
+  function compositionend() {
+    compositionActive = false
+    inputComposing = false
+    const nextCaret = syncCaret()
+    const nextKey = emojiQueryKey(nextCaret !== null ? emojiShortcodeQuery(value, nextCaret) : null)
+    if (nextKey !== null && nextKey !== dismissedEmojiKey) {
+      emojiDismissed = false
+      dismissedEmojiKey = null
+    }
   }
   async function applyInsertion(next: { body: string; caret: number }) {
-    oninput(next.body); dismissed = true
+    oninput(next.body); mentionDismissed = true; emojiDismissed = true; dismissedEmojiKey = null
     await tick()
     textareaRef?.focus()
     textareaRef?.setSelectionRange(next.caret, next.caret)
     caret = next.caret
   }
   async function chooseMention(member: Member) {
-    if (!mentionActiveQuery) return
-    await applyInsertion(insertMention(value, mentionActiveQuery, member))
+    const liveCaret = syncCaret()
+    const liveQuery = !disabled && !mentionDismissed && liveCaret !== null ? mentionQuery(value, liveCaret) : null
+    if (!liveQuery) return
+    await applyInsertion(insertMention(value, liveQuery, member))
   }
   async function chooseEmoji(item: ReactionEmojiItem) {
-    if (!emojiActiveQuery) return
-    await applyInsertion(insertEmojiShortcode(value, emojiActiveQuery, item))
+    const liveCaret = syncCaret()
+    const liveQuery =
+      !disabled && !emojiDismissed && !composing && liveCaret !== null && !mentionQuery(value, liveCaret)
+        ? emojiShortcodeQuery(value, liveCaret)
+        : null
+    if (!liveQuery) return
+    await applyInsertion(insertEmojiShortcode(value, liveQuery, item))
   }
 
   function submit(e: Event) {
@@ -109,24 +170,39 @@
   }
 
   function keydown(e: KeyboardEvent) {
-    if (e.defaultPrevented || isImeComposing(e)) return
-    if (mentionActiveQuery) {
+    if (e.defaultPrevented || isImeComposing(e) || compositionActive) return
+    const liveCaret = syncCaret()
+    const liveMentionQuery = !disabled && !mentionDismissed && liveCaret !== null ? mentionQuery(value, liveCaret) : null
+    if (liveMentionQuery) {
+      const liveMentionList = mentionCandidates(members, liveMentionQuery.query)
       const action = mentionKey(e)
-      if (action === 'dismiss') { e.preventDefault(); e.stopPropagation(); dismissed = true; return }
-      if (action && mentionList.length) {
+      if (action === 'dismiss') { e.preventDefault(); e.stopPropagation(); mentionDismissed = true; return }
+      if (action && liveMentionList.length) {
         e.preventDefault()
-        if (action === 'accept') void chooseMention(mentionList[selected])
-        else active = (selected + (action === 'next' ? 1 : -1) + mentionList.length) % mentionList.length
+        const liveSelected = Math.min(active, liveMentionList.length - 1)
+        if (action === 'accept') void chooseMention(liveMentionList[liveSelected])
+        else active = (liveSelected + (action === 'next' ? 1 : -1) + liveMentionList.length) % liveMentionList.length
         return
       }
-    } else if (emojiOpen) {
-      const action = emojiKey(e)
-      if (action === 'dismiss') { e.preventDefault(); e.stopPropagation(); dismissed = true; return }
-      if (action) {
-        e.preventDefault()
-        if (action === 'accept') void chooseEmoji(emojiList[selected])
-        else active = (selected + (action === 'next' ? 1 : -1) + emojiList.length) % emojiList.length
-        return
+    } else if (!disabled && !emojiDismissed && !composing && liveCaret !== null) {
+      const liveEmojiQuery = emojiShortcodeQuery(value, liveCaret)
+      const liveEmojiList = liveEmojiQuery ? emojiShortcodeCandidates(liveEmojiQuery.query) : []
+      if (liveEmojiQuery && liveEmojiList.length) {
+        const action = emojiKey(e)
+        if (action === 'dismiss') {
+          e.preventDefault()
+          e.stopPropagation()
+          emojiDismissed = true
+          dismissedEmojiKey = emojiQueryKey(liveEmojiQuery)
+          return
+        }
+        if (action) {
+          e.preventDefault()
+          const liveSelected = Math.min(active, liveEmojiList.length - 1)
+          if (action === 'accept') void chooseEmoji(liveEmojiList[liveSelected])
+          else active = (liveSelected + (action === 'next' ? 1 : -1) + liveEmojiList.length) % liveEmojiList.length
+          return
+        }
       }
     }
     if (shouldSubmitOnEnter(e)) {
@@ -174,10 +250,18 @@
     {disabled}
     {value}
     oninput={input}
-    onselect={selectCaret}
-    onblur={() => { dismissed = true; compositionActive = false; inputComposing = false }}
+    onselect={() => { syncCaret() }}
+    onkeyup={() => { syncCaret() }}
+    onclick={() => { syncCaret() }}
+    onblur={() => {
+      mentionDismissed = true
+      emojiDismissed = true
+      dismissedEmojiKey = emojiQueryKey(caret !== null ? emojiShortcodeQuery(value, caret) : null)
+      compositionActive = false
+      inputComposing = false
+    }}
     oncompositionstart={() => { compositionActive = true }}
-    oncompositionend={() => { compositionActive = false; inputComposing = false; selectCaret(); dismissed = false }}
+    oncompositionend={compositionend}
     ariaControls={activeListboxId}
     ariaActiveDescendant={activeOptionId}
     onkeydown={keydown}

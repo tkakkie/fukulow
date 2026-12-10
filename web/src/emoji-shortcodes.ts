@@ -8,15 +8,38 @@ export type EmojiShortcodeRange = Readonly<{
 
 const MAX_CANDIDATES = 10
 
+function isUnsafeUtf16Boundary(text: string, index: number): boolean {
+  if (index <= 0 || index >= text.length) return false
+  const prev = text.charCodeAt(index - 1)
+  const next = text.charCodeAt(index)
+  // Reject splitting a UTF-16 surrogate pair
+  if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) return true
+  // Reject stopping before a variation selector (U+FE00..U+FE0F or U+E0100..U+E01EF)
+  if (next >= 0xfe00 && next <= 0xfe0f) return true
+  if (
+    next === 0xdb40 &&
+    index + 1 < text.length &&
+    text.charCodeAt(index + 1) >= 0xdd00 &&
+    text.charCodeAt(index + 1) <= 0xddef
+  ) {
+    return true
+  }
+  return false
+}
+
 /**
  * Matches a `:query` shortcode trigger at the start of the body or after whitespace,
  * requiring at least one non-whitespace, non-colon character before the caret.
  */
 export function emojiShortcodeQuery(body: string, caret: number): EmojiShortcodeRange | null {
   const end = Math.max(0, Math.min(caret, body.length))
+  if (isUnsafeUtf16Boundary(body, end)) return null
   const prefix = body.slice(0, end)
   const match = /(?:^|\s):([^\s:]+)$/.exec(prefix)
-  return match ? { start: prefix.lastIndexOf(':'), end, query: match[1] } : null
+  if (!match) return null
+  const start = prefix.lastIndexOf(':')
+  if (isUnsafeUtf16Boundary(body, start)) return null
+  return { start, end, query: match[1] }
 }
 
 /**

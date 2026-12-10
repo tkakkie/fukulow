@@ -37,6 +37,18 @@ describe('emojiShortcodeQuery', () => {
       expect(emojiShortcodeQuery(text, text.length), `expected null for ${JSON.stringify(text)}`).toBeNull()
     }
   })
+
+  it('rejects a caret inside a surrogate pair or before a variation selector, and accepts full emoji boundaries', () => {
+    // `:👍` has length 3 (':' + high surrogate + low surrogate): offset 2 splits 👍
+    expect(emojiShortcodeQuery(':👍', 2)).toBeNull()
+    expect(emojiShortcodeQuery(':👍', 3)).toEqual({ start: 0, end: 3, query: '👍' })
+
+    // `:❤️` has length 3 (':' + U+2764 + U+FE0F): offset 2 stops before the variation selector
+    expect(emojiShortcodeQuery(':❤️', 2)).toBeNull()
+    expect(emojiShortcodeQuery(':❤️', 3)).toEqual({ start: 0, end: 3, query: '❤️' })
+    expect(emojiShortcodeQuery('前 :❤️ 後', 4)).toBeNull()
+    expect(emojiShortcodeQuery('前 :❤️ 後', 5)).toEqual({ start: 2, end: 5, query: '❤️' })
+  })
 })
 
 describe('emojiShortcodeCandidates', () => {

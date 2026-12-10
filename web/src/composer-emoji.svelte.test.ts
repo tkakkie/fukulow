@@ -156,26 +156,51 @@ describe('Composer emoji shortcodes (#1577)', () => {
     expect(props.body).toBe(':いいね')
     expect(submit).not.toHaveBeenCalled()
 
-    // IME composing input does not open the emoji listbox
-    type(':いい', true)
+    // Tracked compositionstart guards keydown even when Enter carries neither isComposing nor 229
+    textarea.dispatchEvent(new MiniDomEvent('compositionstart', { bubbles: true }))
+    await settle()
+    expect(key('Enter', { composing: false, keyCode: 13 }).defaultPrevented).toBe(false)
+    await settle()
+    expect(props.body).toBe(':いいね')
+    expect(submit).not.toHaveBeenCalled()
+    textarea.dispatchEvent(new MiniDomEvent('compositionend', { bubbles: true }))
+    await settle()
+
+    // Esc-dismissed emoji list stays closed after composition cancel for the same query
+    type(':いい')
+    await settle()
+    expect(host.querySelectorAll('[role="listbox"]')).toHaveLength(1)
+    expect(key('Escape').defaultPrevented).toBe(true)
     await settle()
     expect(host.querySelectorAll('[role="listbox"]')).toHaveLength(0)
 
-    // compositionstart suppresses opening; compositionend allows it
     textarea.dispatchEvent(new MiniDomEvent('compositionstart', { bubbles: true }))
-    type(':いい', false)
+    type(':いいa', true)
+    type(':いい', true)
+    textarea.dispatchEvent(new MiniDomEvent('compositionend', { bubbles: true }))
+    await settle()
+    expect(host.querySelectorAll('[role="listbox"]')).toHaveLength(0)
+
+    // Committed composition that changes the query reopens the emoji list
+    textarea.dispatchEvent(new MiniDomEvent('compositionstart', { bubbles: true }))
+    type(':いいね', true)
     await settle()
     expect(host.querySelectorAll('[role="listbox"]')).toHaveLength(0)
     textarea.dispatchEvent(new MiniDomEvent('compositionend', { bubbles: true }))
     await settle()
     expect(host.querySelectorAll('[role="listbox"]')).toHaveLength(1)
 
-    // Mention and emoji lists never open together; Mention wins
-    type('@:いい')
+    // Mention dismissal stays closed after composition cancel (same as main)
+    type('@田')
     await settle()
-    const listboxes = host.querySelectorAll('[role="listbox"]')
-    expect(listboxes).toHaveLength(1)
-    expect(listboxes[0].getAttribute('aria-label')).toBe('メンションするメンバー')
+    expect(host.querySelector('[role="listbox"]')?.getAttribute('aria-label')).toBe('メンションするメンバー')
+    expect(key('Escape').defaultPrevented).toBe(true)
+    await settle()
+    expect(host.querySelectorAll('[role="listbox"]')).toHaveLength(0)
+    textarea.dispatchEvent(new MiniDomEvent('compositionstart', { bubbles: true }))
+    textarea.dispatchEvent(new MiniDomEvent('compositionend', { bubbles: true }))
+    await settle()
+    expect(host.querySelectorAll('[role="listbox"]')).toHaveLength(0)
 
     // Disabled Composer shows nothing
     type(':いい')
@@ -184,6 +209,133 @@ describe('Composer emoji shortcodes (#1577)', () => {
     props.disabled = true
     await settle()
     expect(host.querySelectorAll('[role="listbox"]')).toHaveLength(0)
+
+    await unmount(instance)
+  })
+
+  it('tracks collapsed caret moves, validates live selection before accepting, and updates ARIA when switching lists', async () => {
+    const props = $state({
+      body: '',
+      members: [{ id: '123e4567-e89b-12d3-a456-426614174001', name: '田中', role: 'member' as const }],
+    })
+    const submit = vi.fn(async () => true)
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const instance = mount(Composer, {
+      target: host as unknown as Element,
+      props: {
+        get value() { return props.body },
+        get members() { return props.members },
+        oninput: (body) => { props.body = body },
+        onsubmit: submit,
+      },
+    })
+    await settle()
+
+    const textarea = host.querySelector('textarea')!
+    textarea.focus()
+    function type(text: string, caret = text.length) {
+      textarea.value = text
+      textarea.selectionStart = caret
+      textarea.selectionEnd = caret
+      textarea.dispatchEvent(new MiniDomEvent('input', { bubbles: true }))
+    }
+    function moveCaret(start: number, end = start, eventType?: 'keyup' | 'click' | 'selectionchange') {
+      textarea.selectionStart = start
+      textarea.selectionEnd = end
+      if (eventType === 'selectionchange') {
+        dom.doc.dispatchEvent(new MiniDomEvent('selectionchange'))
+      } else if (eventType) {
+        textarea.dispatchEvent(new MiniDomEvent(eventType, { bubbles: true }))
+      }
+    }
+    function key(k: string) {
+      const e = new MiniDomEvent('keydown', { bubbles: true, cancelable: true })
+      e.key = k
+      textarea.dispatchEvent(e)
+      return e
+    }
+
+    // Moving caret away via keyup closes the emoji list; Tab does not replace and Enter submits normally
+    type(':いいね')
+    await settle()
+    expect(host.querySelectorAll('[role="listbox"]')).toHaveLength(1)
+    moveCaret(0, 0, 'keyup')
+    await settle()
+    expect(host.querySelectorAll('[role="listbox"]')).toHaveLength(0)
+    expect(key('Tab').defaultPrevented).toBe(false)
+    expect(props.body).toBe(':いいね')
+    expect(key('Enter').defaultPrevented).toBe(true)
+    expect(submit).toHaveBeenCalledTimes(1)
+
+    // selectionchange and click also close the list on collapsed caret moves
+    type(':いいね')
+    await settle()
+    expect(host.querySelectorAll('[role="listbox"]')).toHaveLength(1)
+    moveCaret(0, 0, 'selectionchange')
+    await settle()
+    expect(host.querySelectorAll('[role="listbox"]')).toHaveLength(0)
+
+    type(':いいね')
+    await settle()
+    expect(host.querySelectorAll('[role="listbox"]')).toHaveLength(1)
+    moveCaret(0, 0, 'click')
+    await settle()
+    expect(host.querySelectorAll('[role="listbox"]')).toHaveLength(0)
+
+    // Live selection validation before accepting (even if no keyup/selectionchange fired yet)
+    type(':いいね')
+    await settle()
+    expect(host.querySelectorAll('[role="listbox"]')).toHaveLength(1)
+    moveCaret(0, 0)
+    expect(key('Tab').defaultPrevented).toBe(false)
+    await settle()
+    expect(props.body).toBe(':いいね')
+    expect(host.querySelectorAll('[role="listbox"]')).toHaveLength(0)
+
+    // Non-collapsed selection closes the list and does not accept
+    type(':いいね')
+    await settle()
+    moveCaret(0, 4)
+    textarea.dispatchEvent(new MiniDomEvent('select', { bubbles: true }))
+    await settle()
+    expect(host.querySelectorAll('[role="listbox"]')).toHaveLength(0)
+    expect(key('Tab').defaultPrevented).toBe(false)
+    expect(props.body).toBe(':いいね')
+
+    // Switching between Mention and Emoji lists updates aria-controls and aria-activedescendant
+    type('@田 :いい', '@田 :いい'.length)
+    await settle()
+    const emojiList = host.querySelector('[role="listbox"]')!
+    const emojiOption = host.querySelector('[role="option"]')!
+    expect(emojiList.getAttribute('aria-label')).toBe('絵文字の候補')
+    expect(textarea.getAttribute('aria-controls')).toBe(emojiList.id)
+    expect(textarea.getAttribute('aria-activedescendant')).toBe(emojiOption.id)
+
+    moveCaret(2, 2, 'keyup')
+    await settle()
+    const mentionList = host.querySelector('[role="listbox"]')!
+    const mentionOption = host.querySelector('[role="option"]')!
+    expect(host.querySelectorAll('[role="listbox"]')).toHaveLength(1)
+    expect(mentionList.getAttribute('aria-label')).toBe('メンションするメンバー')
+    expect(mentionList.id).not.toBe(emojiList.id)
+    expect(textarea.getAttribute('aria-controls')).toBe(mentionList.id)
+    expect(textarea.getAttribute('aria-activedescendant')).toBe(mentionOption.id)
+
+    moveCaret('@田 :いい'.length, '@田 :いい'.length, 'selectionchange')
+    await settle()
+    const emojiListAgain = host.querySelector('[role="listbox"]')!
+    const emojiOptionAgain = host.querySelector('[role="option"]')!
+    expect(host.querySelectorAll('[role="listbox"]')).toHaveLength(1)
+    expect(emojiListAgain.getAttribute('aria-label')).toBe('絵文字の候補')
+    expect(textarea.getAttribute('aria-controls')).toBe(emojiListAgain.id)
+    expect(textarea.getAttribute('aria-activedescendant')).toBe(emojiOptionAgain.id)
+
+    moveCaret(3, 3, 'click')
+    await settle()
+    expect(host.querySelectorAll('[role="listbox"]')).toHaveLength(0)
+    expect(textarea.getAttribute('aria-controls')).toBeNull()
+    expect(textarea.getAttribute('aria-activedescendant')).toBeNull()
 
     await unmount(instance)
   })
