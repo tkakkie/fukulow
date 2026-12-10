@@ -54,13 +54,14 @@
     resolveSenderName,
     resolveMentionName,
     replyComposerRef = $bindable<HTMLInputElement | HTMLTextAreaElement | null>(null),
-    replyPanelRef = $bindable<{ quoteMessage(message: Message): boolean } | null>(null),
+    replyPanelRef = $bindable<{ quoteMessage(message: Message): boolean; insertMention(memberId: string): boolean } | null>(null),
     onannounce,
     onmentionrequest,
     onopenreplies,
     formatQuote,
     oncopylink,
     onnavigate,
+    onopenprofile,
     onopenreactors,
     onopenreactionpicker,
     onrequestdelete,
@@ -108,13 +109,14 @@
     resolveSenderName?: (senderId: string) => string
     resolveMentionName?: MentionName
     replyComposerRef?: HTMLInputElement | HTMLTextAreaElement | null
-    replyPanelRef?: { quoteMessage(message: Message): boolean } | null
+    replyPanelRef?: { quoteMessage(message: Message): boolean; insertMention(memberId: string): boolean } | null
     onannounce?: (message: string) => void
     onmentionrequest?: () => void
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
     formatQuote?: (channelId: string, message: Message) => string | null
     oncopylink?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onnavigate?: (target: NavigationTarget) => void
+    onopenprofile?: (channelId: string, message: Message, memberId: string, fallbackName: string | undefined, opener: HTMLElement | null) => void
     onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
     onopenreactionpicker?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onrequestdelete?: (channelId: string, message: Message, senderName: string, afterDelete: () => void, opener?: HTMLElement | null) => void
@@ -169,6 +171,7 @@
       {formatQuote}
       {oncopylink}
       {onnavigate}
+      {onopenprofile}
       {onopenreactors}
       {onopenreactionpicker}
       {onrequestdelete}

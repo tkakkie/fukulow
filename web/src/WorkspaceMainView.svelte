@@ -73,7 +73,7 @@
     panelToggleBtn = $bindable<HTMLButtonElement | null>(null),
     composerRef = $bindable<HTMLInputElement | HTMLTextAreaElement | null>(null),
     topicInputRef = $bindable<HTMLInputElement | HTMLTextAreaElement | null>(null),
-    timelineRef = $bindable<{ isPositioning(): boolean; quoteMessage(message: Message): boolean } | null>(null),
+    timelineRef = $bindable<{ isPositioning(): boolean; quoteMessage(message: Message): boolean; insertMention(memberId: string): boolean } | null>(null),
     onsearchinput,
     onsearchsubmit,
     onclosesearch,
@@ -90,6 +90,7 @@
     formatQuote,
     oncopylink,
     onnavigate,
+    onopenprofile,
     onopenreactors,
     onopenreactionpicker,
     onrequestdelete,
@@ -148,7 +149,7 @@
     panelToggleBtn?: HTMLButtonElement | null
     composerRef?: HTMLInputElement | HTMLTextAreaElement | null
     topicInputRef?: HTMLInputElement | HTMLTextAreaElement | null
-    timelineRef?: { isPositioning(): boolean; quoteMessage(message: Message): boolean } | null
+    timelineRef?: { isPositioning(): boolean; quoteMessage(message: Message): boolean; insertMention(memberId: string): boolean } | null
     onsearchinput?: (value: string) => void
     onsearchsubmit?: (value: string) => void
     onclosesearch?: () => void
@@ -165,6 +166,7 @@
     formatQuote?: (channelId: string, message: Message) => string | null
     oncopylink?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onnavigate?: (target: NavigationTarget) => void
+    onopenprofile?: (channelId: string, message: Message, memberId: string, fallbackName: string | undefined, opener: HTMLElement | null) => void
     onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
     onopenreactionpicker?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onrequestdelete?: (channelId: string, message: Message, senderName: string, afterDelete: () => void, opener?: HTMLElement | null) => void
@@ -340,6 +342,7 @@
             {formatQuote}
             {oncopylink}
             {onnavigate}
+            {onopenprofile}
             {onopenreactors}
             {onopenreactionpicker}
             {onrequestdelete}
@@ -385,6 +388,7 @@
             {formatQuote}
             {oncopylink}
             {onnavigate}
+            {onopenprofile}
             {onopenreactors}
             {onopenreactionpicker}
             {onrequestdelete}

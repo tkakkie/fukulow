@@ -5,6 +5,8 @@
   import { MediaQuery } from 'svelte/reactivity'
   import { BREAKPOINT_QUERIES, resolveViewportClass, type ViewportClass } from './breakpoints'
   import type { MentionName } from './mentions'
+  import { shouldCloseOnEscape } from './composer-keys'
+  import { resolveMemberProfile } from './member-profile'
   import { formatQuotedMessage } from './message-quote'
   import { matchesPaletteQuoteView, type PaletteQuoteView } from './message-quote-composer'
   import { senderName } from './authors'
@@ -61,6 +63,7 @@
   import CopyLinkDialog from './ui/CopyLinkDialog.svelte'
   import DeleteMessageDialog from './ui/DeleteMessageDialog.svelte'
   import Dialog from './ui/Dialog.svelte'
+  import MemberProfilePopover from './ui/MemberProfilePopover.svelte'
   import Panel from './ui/Panel.svelte'
   import ReactionPickerDialog from './ui/ReactionPickerDialog.svelte'
   import ReactorListDialog from './ui/ReactorListDialog.svelte'
@@ -256,6 +259,25 @@
   let reactionPickerTarget = $state<{ channelId: string; messageId: string } | null>(null)
   const reactorListState = $derived(session.reactorList?.state ?? null)
 
+  type ProfilePopoverTarget = {
+    readonly token: number
+    readonly organizationId: string
+    readonly channelId: string
+    readonly messageId: string
+    readonly messageTopicId: string | null
+    readonly openTopicId: string | null
+    readonly replyAnchorId: string | null
+    readonly surface: 'main' | 'reply'
+    readonly memberId: string
+    readonly fallbackName?: string
+    readonly anchorEl: HTMLElement | null
+    readonly openerEl: HTMLElement | null
+  }
+  let profilePopover = $state<ProfilePopoverTarget | null>(null)
+  let profilePopoverToken = 0
+  let profilePopoverDmError = $state<string | null>(null)
+  let profilePopoverRef = $state<{ closeWithFocusReturn(): void } | null>(null)
+
   function resolveWorkspaceMessage(channelId: string, messageId: string): Message | null {
     if (selected?.id !== channelId) return null
     const fromTimeline = currentTimeline?.messages.find(m => m.id === messageId)
@@ -335,6 +357,7 @@
     void organizationUnavailable
     session.reactorList?.close()
     reactionPickerTarget = null
+    untrack(() => closeProfilePopover())
     session.messageLink?.dismissCopyDialog()
     session.messageEdit?.onNavigate(selectedChannelId)
     session.messageDelete?.onNavigate(selectedChannelId)
@@ -343,6 +366,27 @@
   $effect(() => {
     void nav.state.revision
     session.messageLink?.dismissCopyDialog()
+  })
+
+  $effect(() => {
+    const popover = profilePopover
+    if (!popover) return
+    if (
+      popover.organizationId !== currentOrganizationId ||
+      organizationUnavailable ||
+      selectedChannelId !== popover.channelId ||
+      (popover.surface === 'main' && (route?.topicId ?? null) !== popover.openTopicId) ||
+      searchOpen ||
+      (popover.surface === 'reply' &&
+        (activeReplyMessageId !== popover.replyAnchorId || Boolean(currentRepliesState?.moveInvalidated)))
+    ) {
+      closeProfilePopover()
+      return
+    }
+    const live = resolveWorkspaceMessage(popover.channelId, popover.messageId)
+    if (!live || live.deleted || (live.topic_id ?? null) !== popover.messageTopicId) {
+      closeProfilePopover()
+    }
   })
 
   $effect(() => {
@@ -376,9 +420,9 @@
   let mainComposerRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
   let mainHeadingRef = $state<HTMLElement | null>(null)
   let mainTopicInputRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
-  let mainTimelineRef = $state<{ isPositioning(): boolean; quoteMessage(message: Message): boolean } | null>(null)
+  let mainTimelineRef = $state<{ isPositioning(): boolean; quoteMessage(message: Message): boolean; insertMention(memberId: string): boolean } | null>(null)
   let replyComposerRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
-  let replyPanelRef = $state<{ quoteMessage(message: Message): boolean } | null>(null)
+  let replyPanelRef = $state<{ quoteMessage(message: Message): boolean; insertMention(memberId: string): boolean } | null>(null)
   let searchInputRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
   let channelListSearchInputRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
   let searchResultsHeadingRef = $state<HTMLElement | null>(null)
@@ -803,6 +847,97 @@
     onCloseDrawer: () => { drawerOpen = false },
   })
 
+  function closeProfilePopover() {
+    if (!profilePopover) return
+    profilePopoverToken += 1
+    profilePopover = null
+    profilePopoverDmError = null
+  }
+
+  function handleOpenProfile(
+    surface: 'main' | 'reply',
+    channelId: string,
+    message: Message,
+    memberId: string,
+    fallbackName: string | undefined,
+    opener: HTMLElement | null,
+  ) {
+    if (!currentOrganizationId || organizationUnavailable || message.deleted) return
+    profilePopoverToken += 1
+    profilePopoverDmError = null
+    profilePopover = {
+      token: profilePopoverToken,
+      organizationId: currentOrganizationId,
+      channelId,
+      messageId: message.id,
+      messageTopicId: message.topic_id ?? null,
+      openTopicId: route?.topicId ?? null,
+      replyAnchorId: surface === 'reply' ? activeReplyMessageId : null,
+      surface,
+      memberId,
+      fallbackName,
+      anchorEl: opener,
+      openerEl: opener,
+    }
+  }
+
+  const profilePopoverData = $derived.by(() => {
+    if (!profilePopover) return null
+    const composer = profilePopover.surface === 'reply' ? replyComposerRef : mainComposerRef
+    const composerDisabled = Boolean(
+      organizationUnavailable ||
+        currentTimeline?.status === 'unavailable' ||
+        sendDisabled ||
+        searchOpen ||
+        composer?.disabled,
+    )
+    return resolveMemberProfile({
+      memberId: profilePopover.memberId,
+      directoryMembers: members?.state.members ?? [],
+      authorIdentities,
+      fallbackName: profilePopover.fallbackName,
+      caller: organization,
+      dmAvailable: Boolean(session.dms) && !organizationUnavailable,
+      composerDisabled,
+    })
+  })
+
+  function handleProfileMention() {
+    const target = profilePopover
+    if (!target) return
+    const memberId = target.memberId
+    const surface = target.surface
+    closeProfilePopover()
+    if (surface === 'reply') {
+      replyPanelRef?.insertMention(memberId)
+    } else {
+      mainTimelineRef?.insertMention(memberId)
+    }
+  }
+
+  async function handleProfileOpenDm() {
+    const target = profilePopover
+    if (!target || !session.dms) return
+    const startToken = target.token
+    const startOrgId = target.organizationId
+    profilePopoverDmError = null
+    await handleOpenDm(target.memberId)
+    if (
+      !profilePopover ||
+      profilePopover.token !== startToken ||
+      currentOrganizationId !== startOrgId ||
+      organizationUnavailable
+    ) {
+      return
+    }
+    const err = session.dms?.state.message ?? ''
+    if (err) {
+      profilePopoverDmError = err
+    } else {
+      closeProfilePopover()
+    }
+  }
+
   function handleOpenDm(member: string, renew = false) {
     return workspace.openDm(
       () => session.dms?.open(member, renew),
@@ -1157,6 +1292,11 @@
     if (typeof document !== 'undefined' && document.querySelector('dialog:modal')) {
       return
     }
+    if (profilePopover && shouldCloseOnEscape(e)) {
+      e.preventDefault()
+      profilePopoverRef?.closeWithFocusReturn()
+      return
+    }
     if (
       dispatchWorkspaceShortcut(
         e,
@@ -1374,6 +1514,8 @@
       {formatQuote}
       oncopylink={handleCopyMessageLink}
       onnavigate={handleNavigateInApp}
+      onopenprofile={(channelId, message, memberId, fallbackName, opener) =>
+        handleOpenProfile('main', channelId, message, memberId, fallbackName, opener)}
       onopenreactors={session.reactorList ? handleOpenReactors : undefined}
       onopenreactionpicker={session.reactions?.writesEnabled ? handleOpenReactionPicker : undefined}
       onrequestdelete={session.messageDelete?.writesEnabled ? handleRequestDelete : undefined}
@@ -1448,6 +1590,8 @@
           {formatQuote}
           oncopylink={handleCopyMessageLink}
           onnavigate={handleNavigateInApp}
+          onopenprofile={(channelId, message, memberId, fallbackName, opener) =>
+            handleOpenProfile('reply', channelId, message, memberId, fallbackName, opener)}
           onopenreactors={session.reactorList ? handleOpenReactors : undefined}
           onopenreactionpicker={session.reactions?.writesEnabled ? handleOpenReactionPicker : undefined}
           onrequestdelete={session.messageDelete?.writesEnabled ? handleRequestDelete : undefined}
@@ -1492,6 +1636,22 @@
     url={copyLinkDialog?.url ?? ''}
     returnFocusFallback={copyLinkDialog?.opener ?? mainComposerRef}
     onclose={() => { session.messageLink?.dismissCopyDialog() }}
+  />
+  <MemberProfilePopover
+    bind:this={profilePopoverRef}
+    open={profilePopover !== null && profilePopoverData !== null}
+    displayName={profilePopoverData?.displayName ?? ''}
+    roleLabel={profilePopoverData?.roleLabel ?? null}
+    canOpenDm={profilePopoverData?.canOpenDm ?? false}
+    canMention={profilePopoverData?.canMention ?? false}
+    dmBusy={dmState?.busy ?? false}
+    dmError={profilePopoverDmError}
+    anchorEl={profilePopover?.anchorEl ?? null}
+    openerEl={profilePopover?.openerEl ?? null}
+    returnFocusFallback={profilePopover?.surface === 'reply' ? (replyComposerRef ?? mainComposerRef) : mainComposerRef}
+    onopendm={() => { void handleProfileOpenDm() }}
+    onmention={handleProfileMention}
+    onclose={closeProfilePopover}
   />
   {#if session.reactorList && reactorListState}
     <ReactorListDialog

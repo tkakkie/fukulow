@@ -515,6 +515,11 @@ export class MiniElement extends MiniNode {
     return this.tagName === 'DIALOG' && this.open && this._modal
   }
 
+  show(): void {
+    this._modal = false
+    this.attrs.set('open', '')
+  }
+
   showModal(): void {
     this._modal = true
     this.attrs.set('open', '')
