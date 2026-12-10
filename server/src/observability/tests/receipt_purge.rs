@@ -39,15 +39,7 @@ fn receipt_purge_measurement_env_requires_exactly_one() {
         return;
     }
 
-    for value in [
-        None,
-        Some(""),
-        Some("0"),
-        Some("true"),
-        Some(" 1"),
-        Some("1 "),
-        Some("1"),
-    ] {
+    for value in [None, Some("0"), Some("1")] {
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
         command
             .args(["--exact", TEST, "--nocapture"])

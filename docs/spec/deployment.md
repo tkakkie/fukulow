@@ -4,21 +4,20 @@ Index and Terms: [docs/spec.md](../spec.md).
 Related: [Setup token](accounts.md#setup).
 
 ## Proxy and sign-in limits
-- Per 60 s, web/native sign-in share 20 failures per IPv4 or IPv6 /64 and 5 per normalized Account email. Password change and revoke-others each allow 3 per Session and 5 per Account (#760). Attempts reserve capacity; success releases it. Each map caps at 10,000 keys.
-- Standalone and the `none` overlay trust no forwarders by default. Opt in with both `FUKULOW_TRUSTED_PROXIES` (comma-separated IPs/CIDRs) and `FUKULOW_CLIENT_IP_HEADER`. Invalid/partial settings stop startup. CIDR prefixes are unsigned decimal without leading zeros; host bits are ignored. Mapped IPv6 peers use IPv4 budgets and match IPv4 or mapped ranges inside `::ffff:0:0/96` only.
-- Only the trusted socket peer may append or overwrite the rightmost IP in one configured header field. Missing, repeated, non-text or invalid rightmost values fall back to the peer; untrusted peers' headers are ignored.
-- `COMPOSE_PROFILES` in `.env` selects `caddy` (example default), `nginx`, `none` or `trial`. Bundled proxies leave app ports unpublished; proxy/app share `edge`, app/migrate/DB share `backend`. `FUKULOW_EDGE_PREFIX` (default `172.30.94`) sets `.0/29`, gateway `.1`, proxy `.2`, app `.3`, dynamic `.4/30`. For overlap pick a free private prefix and recreate. Bundled forwarding fixes trust at `.2` with `X-Forwarded-For`.
+- Web/native Sign in share 60 s failure budgets of 20 per IPv4 or IPv6 /64 and 5 per normalized Account email. Password change and revoke-others each allow 3 per Session and 5 per Account (#760). Attempts reserve capacity until success. Maps cap at 10,000 keys.
+- Standalone and `none` default to no proxy trust. Opt in with both `FUKULOW_TRUSTED_PROXIES` (comma-separated IPs/CIDRs) and `FUKULOW_CLIENT_IP_HEADER` (one HTTP header name). CIDR prefixes are unsigned decimal without leading zeros. Host bits are ignored. Mapped IPv6 peers use IPv4 budgets and match IPv4 or mapped ranges within `::ffff:0:0/96`.
+- Only a trusted socket peer may append or overwrite the rightmost IP in one header field. Missing, repeated, non-text or invalid values fall back to the peer.
+- Set `COMPOSE_PROFILES` in `.env` to `caddy` (example default), `nginx`, `none` or `trial`. Bundled proxies leave app ports unpublished. Proxy/app share `edge`, app/migrate/DB share `backend`. `FUKULOW_EDGE_PREFIX` (default `172.30.94`) sets `.0/29` with gateway `.1`, proxy `.2`, app `.3` and dynamic `.4/30`. For overlap choose a free private prefix and recreate. Bundled trust uses `.2` and `X-Forwarded-For`.
 - Move legacy host probes to the proxy.
-- Set a random `FUKULOW_SETUP_TOKEN` before upgrading. Missing/empty fails Compose interpolation before recreation. It gates setup only and remains required.
 - [Compose security checks](../../scripts/check-compose-security.ts) use disposable resources and ignore deployment `.env`. `CHECK_EDGE_PREFIX` sets the subnet prefix and `CHECK_COMPOSE_IMAGE` reuses an image.
 
 ### External proxy (#810)
 
-Set `COMPOSE_PROFILES=none` and `FUKULOW_DOMAIN` to the public Host (include any nondefault port). Run `docker compose -f compose.yml -f compose.external-proxy.yml up -d`. The overlay publishes `FUKULOW_PUBLISH_ADDR:FUKULOW_PUBLISH_PORT` (default `127.0.0.1:8080`); set wider addresses explicitly, reachable only by the proxy. The app binds `0.0.0.0:FUKULOW_CONTAINER_PORT` (default 8080); `FUKULOW_ADDR` is ignored.
+Set `COMPOSE_PROFILES=none` and `FUKULOW_DOMAIN` to the public Host with any nondefault port. Run `docker compose -f compose.yml -f compose.external-proxy.yml up -d`. The overlay publishes `FUKULOW_PUBLISH_ADDR:FUKULOW_PUBLISH_PORT` (default `127.0.0.1:8080`). Restrict wider addresses to the proxy. The app binds `0.0.0.0:FUKULOW_CONTAINER_PORT` (default 8080), ignoring `FUKULOW_ADDR`.
 
-Terminate verified HTTPS at the proxy, redirect HTTP, enable HSTS and preserve Host and WebSocket Origin. The overlay pins Secure cookies and sets `FUKULOW_ALLOWED_HOST`; the app rejects foreign Host and keeps readiness on container loopback. Cookie WebSocket Origin defaults to the public HTTPS origin. Trust a forwarding header only when the observed socket peer is exclusive to your proxy; a shared Docker gateway may carry other clients.
+Terminate verified HTTPS at the proxy, redirect HTTP, enable HSTS and preserve Host and WebSocket Origin. The overlay pins Secure cookies and `FUKULOW_ALLOWED_HOST`. The app rejects foreign Hosts and keeps readiness on container loopback. Cookie WebSockets default to the public HTTPS Origin. Trust only socket peers exclusive to your proxy. A shared Docker gateway may carry other clients.
 
-Host-side examples: [nginx](../../deploy/external-nginx.conf), [Traefik](../../deploy/external-traefik.yml), [Cloudflare Tunnel](../../deploy/external-cloudflared.yml). [CI](../../scripts/check-external-proxy.ts) tests HTTPS/WSS and forwarding on nginx/Traefik and validates tunnel ingress. Check live Tunnel HTTPS, redirect and authenticated WSS after setting up the zone.
+Examples: [nginx](../../deploy/external-nginx.conf), [Traefik](../../deploy/external-traefik.yml), [Cloudflare Tunnel](../../deploy/external-cloudflared.yml). [CI](../../scripts/check-external-proxy.ts) checks nginx/Traefik HTTPS/WSS and forwarding, plus tunnel ingress. Verify live Tunnel HTTPS, redirect and authenticated WSS after zone setup.
 
 ### Local HTTP trial (#809)
 
@@ -26,11 +25,17 @@ Local evaluation only. Run [init](#releases-808) with `--proxy trial`, then `doc
 
 Standalone: set `FUKULOW_ADDR=127.0.0.1:8080`, `FUKULOW_HTTP_TRIAL=true` and `FUKULOW_COOKIE_SECURE=false`. Unset proxy trust and `FUKULOW_WS_ALLOWED_ORIGINS`. Host must be `localhost`, `127.0.0.1` or `[::1]` with an optional port. Cookie WebSockets require same Origin.
 
+### Startup errors (#809)
+
+Errors name the setting and fix, with secrets and raw DB diagnostics suppressed. Use [init](#releases-808) or set a private random `FUKULOW_SETUP_TOKEN` before upgrading. Compose refuses a missing or empty token. Set `DATABASE_URL` for standalone and `POSTGRES_APP_PASSWORD` for `migrate roles`. Check syntax, credentials and reachability for the named URL. Unset `FUKULOW_RECEIPT_PURGE_DATABASE_URL` to reuse the app pool.
+
+Follow your mode's bind, Host, cookie, Origin and proxy settings. Trial overlay sets `FUKULOW_HTTP_TRIAL_LOOPBACK_PUBLISH`. Pool, limiter, Search, `TOKIO_WORKER_THREADS` and `FUKULOW_MEASUREMENT_SNDBUF` errors give ranges or choices. Use 0 or 1 for `FUKULOW_REVOCATION_MEASUREMENT`, `FUKULOW_REVOCATION_TRACE_EVENTS` and `FUKULOW_RECEIPT_PURGE_MEASUREMENT`. Use a new file in a writable directory for `FUKULOW_REVOCATION_TRACE_PATH`.
+
 ## Database deployment and upgrade (#194 B)
-- Require UTF-8 PostgreSQL 18.6–18.x, Unicode 16.0 and Search writer parity. Compose migrates as owner `fukulow` before app starts as `fukulow_app`. Standalone uses `DATABASE_URL`.
-- Startup checks role, migration history, `statement_timeout=10s` and `jit=off`. Connection parameters take precedence. Use HTTP readiness. Migrations disable statement/transaction timeouts with 5 s lock waits.
+- Require UTF-8 PostgreSQL 18.6–18.x, Unicode 16.0 and Search writer parity. Compose migrates as owner `fukulow` before app starts as `fukulow_app`.
+- Startup checks role, migrations, `statement_timeout=10s` and `jit=off`. Connection parameters take precedence. Migrations disable statement/transaction timeouts with 5 s lock waits.
 - `fukulow_app` is LOGIN without superuser, CREATEDB, CREATEROLE, INHERIT, REPLICATION or BYPASSRLS. It owns nothing and has no memberships. It gets CONNECT, schema USAGE, table DML and sequence USAGE. Exceptions are SELECT/INSERT on the mutation log, SELECT/INSERT and mutable-column UPDATE on Messages, SELECT on migration history and no Organization epoch writes. No CREATE, TEMP, TRUNCATE or trigger changes. Other databases keep PUBLIC privileges. Setup has app-only EXECUTE. RLS scopes runtime to its Organization or read-only Account Membership lookup. Owner handles migrations, backup and generation rotation.
-- Initdb runs `deploy/init-db-roles.sh` on new volumes. Set distinct passwords and URL-safe `POSTGRES_APP_PASSWORD`. With writers stopped, run `docker compose run --rm migrate roles` as superuser to apply password/grants idempotently. Missing role aborts migration before DDL. For upgrades pull the [release](#releases-808) and run `docker compose up -d`. Recreate app on password rotation and preserve the volume.
+- New volumes run `deploy/init-db-roles.sh`. Set distinct passwords and URL-safe `POSTGRES_APP_PASSWORD`. Stop writers, then run `docker compose run --rm migrate roles` as superuser to reapply password and grants. Missing role blocks DDL. Upgrade with the [release](#releases-808) and `docker compose up -d`. Recreate app after password rotation and keep the volume.
 - [Populated-volume upgrade check](../../scripts/check-db-upgrade.ts) · [Restore](#production-recovery-maintainer-operated)
 
 ### Shared Unread positions (#1330)
@@ -93,16 +98,16 @@ To leave bundled: stop writers, back up, restore externally, stop the bundled DB
 - The binary is PID 1, with Docker’s default SIGTERM and a 75 s stop grace (#195). It starts no children and needs no init wrapper.
 
 ### Releases (#808)
-- A ruleset limits `v*` writes. The maintainer tags `vX.Y.Z` or `vX.Y.Z-pre` on `main` after green `ci`, `e2e-compose`, `gitleaks` and `security` push runs. `release.yml` enforces these gates. Retry after CI. Never move tags.
-- Native `linux/amd64` and `linux/arm64` builds skip cache. Push by digest follows platform, non-root, OCI label, license and Compose security checks on each archive. Only publish gets package write and attestation permissions for platform/index SBOM and provenance. A fresh runner verifies attestations and repeats the Compose smoke on the index before releasing digests, migration/config changes and notes.
-- Tags: `X.Y.Z`, plus `X.Y` and `latest` only when no newer release exists in that line or at all (`0.x` until 1.0). Pre-releases publish only `X.Y.Z-pre`. A published version tag is never overwritten.
+- A ruleset limits `v*` writes. After green `ci`, `e2e-compose`, `gitleaks` and `security` push runs, the maintainer tags `vX.Y.Z` or `vX.Y.Z-pre` on `main`. `release.yml` enforces the gates. Retry after CI. Never move version tags.
+- Native amd64/arm64 Linux builds skip cache. Push archives by digest after platform, UID, OCI label, license and Compose security checks. Only publish can write packages and attest platform/index SBOM and provenance. A fresh runner verifies attestations and runs the index Compose smoke before releasing digests, migration/config changes and notes.
+- Publish `X.Y.Z` plus `X.Y` and `latest` if newest in the line and overall, respectively (`0.x` until 1.0). Pre-releases publish only `X.Y.Z-pre`.
 - Upgrade: check out the tag, set `FUKULOW_VERSION=X.Y.Z@sha256:<index>`, then follow the database upgrade above. Rollback limits: [workflow §15](../workflow.md#15-releases).
 - For a new bundled DB, run `docker run --rm --read-only --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work <image> init --version <release-pin>` in the Compose directory. `caddy` (default), `nginx` and `none` require `--domain HOST` and refuse `localhost` and its subdomains regardless of case. `--proxy trial` defaults to `localhost`. The setup token and both DB passwords each use 32 OS-random bytes in lowercase hex.
-- Init publishes a new 0600 `.env` via unnamed Linux staging or a 0600 `.env.init`. After interruption, confirm init has stopped, remove any `.env.init`, and retry only if `.env` is absent.
+- Init publishes a new 0600 `.env` via unnamed Linux staging or 0600 `.env.init`. If interrupted, wait for init to stop, remove `.env.init` if present and retry only if `.env` is absent.
 
 ### Restricted access through SSH (#392; preparation for #285)
 
-SSH is the first restricted-access candidate, pending maintainer deployment. Allow only SSH on public ingress. Close 80/443 on every public IPv4/IPv6 address, including Docker publications that can bypass host firewall rules. Leave app/DB unpublished. Tunnel unchanged TLS to Caddy for `FUKULOW_DOMAIN=<app-domain>` with a valid domain cert and persistent `caddy_data`. Never tunnel directly to app HTTP.
+Pending maintainer deployment, allow only SSH on public ingress. Close 80/443 on all public IPv4/IPv6 addresses, including Docker publications that can bypass host firewalls. Leave app/DB unpublished. Tunnel TLS to Caddy for `FUKULOW_DOMAIN=<app-domain>` with a valid cert and persistent `caddy_data`.
 
 **Loopback-only proxy ports.** Docker’s base `80:80`/`443:443` binds every host address. Keep a private Compose override outside the checkout for both proxies so switching preserves loopback-only access.
 
@@ -116,7 +121,7 @@ services:
       - "127.0.0.1:443:443"
 ```
 
-Use Compose ≥2.24.4 and `!override`. A plain `ports:` list appends base mappings, leaving public 80/443. Pass both files to every Compose and switch command or recreation can republish those ports. Publish loopback 443 only. Closed ports require an approved nginx renewal window. Run the whole check block on the VPS before and after each change.
+Use Compose ≥2.24.4 and `!override` to replace the base mappings with loopback 443. Pass both files to every Compose and switch command. Closed ports require an approved nginx renewal window. Run these VPS checks before and after changes.
 
 ```sh
 # Before switching: both proxies must render loopback-only ports.
@@ -125,7 +130,7 @@ docker compose -f compose.yml -f '<override>' --profile caddy port caddy 443   #
 ss -ltnH '( sport = :80 or sport = :443 )'                                    # expect only 127.0.0.1:443
 ```
 
-The maintainer chooses how to issue and renew certificates.
+The maintainer chooses certificate issuance and renewal.
 
 - DNS-01 keeps 80/443 closed. Use a reviewed, pinned custom Caddy build with a DNS provider module (absent from stock), a private least-privilege DNS API token outside the checkout, and outbound DNS/ACME. Account for DNS propagation and token custody.
 - HTTP-01 (80) or TLS-ALPN-01 (443) needs correct public DNS and a deliberate short public opening. Isolation weakens during the opening. Renew in another approved window before expiry or switch to DNS-01. One opening cannot renew unattended. An opening has two layers, both temporary:
@@ -142,7 +147,7 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8443:127.0.0.1:443 '<ssh-user>@<
 
 Map `<app-domain>` to `127.0.0.1` locally and browse `https://<app-domain>:8443`. Keep `<vps-host>` resolving to the VPS. Preserve TLS verification, SNI and Host with port. If using an Origin allowlist, include `https://<app-domain>:8443`. [Auth decisions](../decisions/auth.md)
 
-In one run with tunnel/app healthy, test each public address from an external non-allowlisted source, bypassing local DNS overrides. Both ports must refuse or time out. DNS failure proves nothing and any TCP success fails the check.
+With tunnel/app healthy, test each public IP from an external non-allowlisted source. Require refusal or timeout on both ports. Any TCP success fails the check.
 
 ```sh
 nc -4 -vz -w 5 '<vps-public-ipv4>' 80
