@@ -177,12 +177,8 @@ impl Scan<'_> {
         let mut pending = vec![ids];
         while let Some(batch) = pending.pop() {
             match batch {
-                [] => {}
-                [id] => {
-                    let observed = self.compare_missing(*id).await;
-                    self.record_missing(*id, observed).await?;
-                }
-                [first, ..] => match observe_missing(self.pool, self.org, batch).await {
+                [] | [_] => self.compare_missing_serial(batch).await?,
+                _ => match observe_missing(self.pool, self.org, batch).await {
                     Ok(observed) => {
                         for (&id, result) in batch.iter().zip(observed) {
                             self.record_missing(id, result).await?;
@@ -193,10 +189,18 @@ impl Scan<'_> {
                         pending.push(right);
                         pending.push(left);
                     }
-                    // A failed batch establishes no observations. Stop at its first ID.
-                    Err(error) => self.record_missing(*first, Err(error)).await?,
+                    // The batch only reads a snapshot that rolls back, so replay is safe.
+                    Err(_) => self.compare_missing_serial(batch).await?,
                 },
             }
+        }
+        Ok(())
+    }
+
+    async fn compare_missing_serial(&mut self, ids: &[Uuid]) -> Result<(), Failure> {
+        for &id in ids {
+            let observed = self.compare_missing(id).await;
+            self.record_missing(id, observed).await?;
         }
         Ok(())
     }
@@ -357,10 +361,7 @@ pub(super) mod tests {
             let ids = scan.read_message_ids(after).await?;
             let Some(last) = ids.last() else { break };
             after = Some(*last);
-            for id in ids {
-                let result = scan.compare_missing(id).await;
-                scan.record_missing(id, result).await?;
-            }
+            scan.compare_missing_serial(&ids).await?;
         }
         Ok(())
     }

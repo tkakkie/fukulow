@@ -132,22 +132,28 @@ async fn batched_missing_matches_serial_across_pages_and_in_repair(pool: PgPool)
     assert_eq!(failures, report.failures);
 }
 
-async fn check_probe_failure(pool: PgPool, fatal: bool) {
-    let f = Fixture::new(pool).await;
-    let mut ids = Vec::new();
-    for _ in 0..8 {
-        let m = f.post(f.channel, "abcd").await;
-        f.remove(&m, "ab").await;
-        ids.push(id(&m));
-    }
-    ids.sort_unstable();
-    let bad = if fatal { ids[0] } else { ids[3] };
-    // Distinct recoverable errors show that the split reaches the single-Message probe.
-    let (batch_code, serial_code) = if fatal {
-        ("08006", "08006")
-    } else {
-        ("57014", "22000")
-    };
+async fn probe_messages(f: &Fixture, count: i64) -> Vec<Uuid> {
+    let seed = f.post(f.channel, "abcd").await;
+    generate_messages(f, id(&seed), count - 1).await;
+    remove_probe_terms(f).await;
+    sqlx::query_scalar("SELECT id FROM messages WHERE organization_id=$1 ORDER BY id")
+        .bind(f.org)
+        .fetch_all(&f.pools.admin)
+        .await
+        .unwrap()
+}
+
+async fn remove_probe_terms(f: &Fixture) {
+    sqlx::query("DELETE FROM message_search_terms WHERE organization_id=$1 AND term='ab'")
+        .bind(f.org)
+        .execute(&f.pools.admin)
+        .await
+        .unwrap();
+}
+
+async fn fail_probe(f: &Fixture, bad: Uuid, batch_code: &str, serial_code: Option<&str>) {
+    let serial_failure =
+        serial_code.map_or(String::new(), |code| format!("RAISE SQLSTATE '{code}';"));
     sqlx::raw_sql(&format!(
         "CREATE FUNCTION public.test_search_probe(msg uuid) RETURNS boolean LANGUAGE plpgsql AS $$
          BEGIN
@@ -155,7 +161,7 @@ async fn check_probe_failure(pool: PgPool, fatal: bool) {
                  IF current_query() LIKE '%GROUP BY key.message_id%' THEN
                      RAISE SQLSTATE '{batch_code}';
                  END IF;
-                 RAISE SQLSTATE '{serial_code}';
+                 {serial_failure}
              END IF;
              RETURN true;
          END $$;
@@ -165,38 +171,122 @@ async fn check_probe_failure(pool: PgPool, fatal: bool) {
     .execute(&f.pools.admin)
     .await
     .unwrap();
-
-    let mut oracle = Report::default();
-    let result = run_serial(&f.pools.app, f.org, &mut oracle, None).await;
-    let batched = verify(&f.pools.app, f.org).await;
-    if fatal {
-        assert_eq!(result, Err(Failure::Connection));
-        assert_eq!(oracle.messages_scanned, 1);
-        assert_eq!(oracle.failures.samples, [(bad, Failure::Connection)]);
-        assert_eq!(
-            batched,
-            Err(VerifyError {
-                reason: Failure::Connection,
-                partial: Some(oracle),
-            })
-        );
-    } else {
-        result.unwrap();
-        assert_eq!(oracle.messages_scanned, 8);
-        assert_eq!(oracle.missing, 7);
-        assert_eq!(oracle.failures.samples, [(bad, Failure::Database)]);
-        assert_eq!(batched, Ok(oracle));
-    }
 }
 
 #[fukulow_test::test]
 async fn batched_missing_splits_recoverable_probe_failure_to_serial_fallback(pool: PgPool) {
-    check_probe_failure(pool, false).await;
+    let f = Fixture::new(pool).await;
+    let ids = probe_messages(&f, 8).await;
+    let bad = ids[3];
+    // Distinct recoverable errors show that the split reaches the single-Message probe.
+    fail_probe(&f, bad, "57014", Some("22000")).await;
+    let mut oracle = Report::default();
+    run_serial(&f.pools.app, f.org, &mut oracle, None)
+        .await
+        .unwrap();
+    assert_eq!(oracle.messages_scanned, 8);
+    assert_eq!(oracle.missing, 7);
+    assert_eq!(oracle.failures.samples, [(bad, Failure::Database)]);
+    assert_eq!(verify(&f.pools.app, f.org).await, Ok(oracle));
+}
+
+async fn check_fatal_probe_failure(pool: PgPool, count: i64, position: usize) {
+    let f = Fixture::new(pool).await;
+    let ids = probe_messages(&f, count).await;
+    let bad = ids[position];
+    fail_probe(&f, bad, "08006", Some("08006")).await;
+
+    let mut oracle = Report::default();
+    let result = run_serial(&f.pools.app, f.org, &mut oracle, None).await;
+    assert_eq!(result, Err(Failure::Connection));
+    assert_eq!(oracle.messages_scanned, position as u64 + 1);
+    assert_eq!(oracle.missing, position as u64);
+    assert_eq!(oracle.failures.total, 1);
+    assert_eq!(oracle.failures.samples, [(bad, Failure::Connection)]);
+    assert_eq!(
+        verify(&f.pools.app, f.org).await,
+        Err(VerifyError {
+            reason: Failure::Connection,
+            partial: Some(oracle),
+        })
+    );
+
+    let mut serial_report = Report::default();
+    let mut serial_changes = Changes::default();
+    let result = run_serial(
+        &f.pools.app,
+        f.org,
+        &mut serial_report,
+        Some(&mut serial_changes),
+    )
+    .await;
+    assert_eq!(result, Err(Failure::Connection));
+    assert_eq!(serial_changes.inserted, position as u64);
+    let restored = |rows: Vec<(Uuid, Uuid, String, String, String)>| {
+        rows.into_iter()
+            .filter(|row| row.2 == "ab")
+            .map(|row| row.1)
+            .collect::<Vec<_>>()
+    };
+    let serial_restored = restored(f.rows().await);
+    assert_eq!(serial_restored, ids[..position]);
+    remove_probe_terms(&f).await;
+
+    assert_eq!(
+        repair(&f.pools.app, f.org).await,
+        Ok(RepairOutcome::Aborted {
+            changes: serial_changes,
+            failures: serial_report.failures,
+            verification: None,
+            reason: Failure::Connection,
+        })
+    );
+    assert_eq!(restored(f.rows().await), serial_restored);
 }
 
 #[fukulow_test::test]
 async fn batched_missing_stops_on_nonrecoverable_probe_failure(pool: PgPool) {
-    check_probe_failure(pool, true).await;
+    check_fatal_probe_failure(pool, 8, 0).await;
+}
+
+#[fukulow_test::test]
+async fn batched_missing_matches_serial_on_fatal_probe_in_page_middle(pool: PgPool) {
+    check_fatal_probe_failure(pool, 8, 3).await;
+}
+
+#[fukulow_test::test]
+async fn batched_missing_matches_serial_on_fatal_probe_at_page_end(pool: PgPool) {
+    check_fatal_probe_failure(
+        pool,
+        storage::MESSAGE_PAGE + 1,
+        storage::MESSAGE_PAGE as usize - 1,
+    )
+    .await;
+}
+
+#[fukulow_test::test]
+async fn batched_missing_matches_serial_on_fatal_probe_in_second_page(pool: PgPool) {
+    check_fatal_probe_failure(
+        pool,
+        storage::MESSAGE_PAGE + 8,
+        storage::MESSAGE_PAGE as usize + 3,
+    )
+    .await;
+}
+
+#[fukulow_test::test]
+async fn batched_missing_uses_serial_results_after_batch_only_fatal_probe(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let ids = probe_messages(&f, 8).await;
+    fail_probe(&f, ids[3], "08006", None).await;
+
+    let mut oracle = Report::default();
+    run_serial(&f.pools.app, f.org, &mut oracle, None)
+        .await
+        .unwrap();
+    assert_eq!(oracle.messages_scanned, 8);
+    assert_eq!(oracle.missing, 8);
+    assert_eq!(verify(&f.pools.app, f.org).await, Ok(oracle));
 }
 
 #[fukulow_test::test]
