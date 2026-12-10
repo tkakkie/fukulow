@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { rehearsalMark } from './dms-formal-rehearsal.ts';
 
@@ -32,7 +32,8 @@ export function markRehearsalOutput(directory: string) {
       const temp = path + '.marking';
       writeFileSync(temp, JSON.stringify(markRehearsal(value), null, 2), { mode: 0o600 });
       renameSync(temp, path);
-    } else if (entry.isFile() && !entry.name.endsWith('.tgz') && entry.name !== 'client-cpu.jsonl') {
+    } else if (entry.isFile() && !entry.name.endsWith('.tgz') &&
+        (entry.name !== 'client-cpu.jsonl' || statSync(path).size === 0)) {
       renameSync(path, path + rawRehearsalSuffix);
     }
   }

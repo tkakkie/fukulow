@@ -64,7 +64,7 @@ for(const fault of ['none','errors','dropped','log','metrics','restart','image',
     }
     writeFileSync(dir+'/'+prefix+'metrics.json',fault==='metrics'?'truncated':points.map(p=>JSON.stringify(p)).join('\n'));
     save(prefix+'summary.json',{...(rehearsal?{label:'UBUNTU-RELATIVE'}:{}),state:{testRunDurationMs:to-epoch},metrics:{dm_errors:{values:{count:fault==='errors'?1:0}},dropped_iterations:{values:{count:dropped}}}});
-        const containerId=shard.toString(16).repeat(64);
+    const containerId=shard.toString(16).repeat(64);
     if(rehearsal)save(prefix+'placement.json',placementFixture('client',containerId));
     save(prefix+'container.json',{id:containerId,image:'k6',startedAt:epoch-1000,createdAt:epoch-2000,restarts:fault==='restart'?1:0,exit:0});
   }

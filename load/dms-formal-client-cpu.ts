@@ -62,7 +62,8 @@ export function busyShare(samples: Sample[], { from, to }: { from: number; to: n
     const a = samples[i - 1], b = samples[i];
     const span = b.wall - a.wall;
     const elapsed = b.mono - a.mono;
-    if (b.tick !== a.tick + 1 || elapsed >= 2 * period || Math.abs(span - elapsed) >= 2) {
+    // Match pool sampling's 100 ms tolerance for clock rounding, slew and scheduling pauses.
+    if (b.tick !== a.tick + 1 || elapsed >= 2 * period || Math.abs(span - elapsed) > 100) {
       throw new Error('Missing CPU sample or unstable wall clock within the rehearsal core');
     }
     if (a.counters?.length !== totals.length || b.counters?.length !== totals.length) throw new Error('Missing client CPU');

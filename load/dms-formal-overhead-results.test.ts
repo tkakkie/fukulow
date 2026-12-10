@@ -8,8 +8,24 @@ import { waitEdges, occupancyEdges } from './dms-formal-pool.ts';
 import { scaledLoad } from './dms-formal-local.ts';
 import { ubuntuGeneratorAddress } from './dms-formal-network.ts';
 import { ubuntuRelative } from './dms-formal-platform.ts';
-import { placementFixture } from './dms-formal-run-fixture.ts';
+import { placementFixture, temporary } from './dms-formal-run-fixture.ts';
+import { rehearsalLabel } from './dms-formal-rehearsal.ts';
 const from=1800000000000,to=from+300000,sha='a'.repeat(40),image='sha256:'+'c'.repeat(64);
+
+for (const marker of [{ formalRehearsal: true }, { label: rehearsalLabel }]) {
+  test('overhead reduction rejects a rehearsal context with ' + Object.keys(marker)[0], async t => {
+    const directory = temporary(t);
+    writeFileSync(directory + '/overhead-context.json', JSON.stringify({
+      ...marker, acceptance: false, window: { from, to }, epoch: from - 600_000,
+    }));
+    const exec = t.mock.fn(async () => ({ code: 0, stdout: '' }));
+    const report = await reportOverheadArm(directory, exec);
+    assert.deepEqual(report.reasons, ['Rehearsal is never comparison evidence']);
+    assert.deepEqual(report.metrics, {});
+    assert.equal(exec.mock.callCount(), 0);
+  });
+}
+
 for(const arm of ['B','C'])
 for(const fault of [...['app','db','generator'].flatMap(role=>['empty','short','directory','symlink','missing','manifest-missing','manifest-incomplete','manifest-bytes'].map(kind=>role+'-'+kind)),'none','app-log','db-log','generator-log','generator-config','generator-restart','resources','coverage','pool_stats','restart','start-time','errors','dropped','snapshot','offered','toolchains','sha','image','class','ubuntu-none','ubuntu-caddy','ubuntu-k6','ubuntu-copy'])test('overhead reduction evidence: '+arm+' '+fault,async t=>{
   const directory=mkdtempSync(tmpdir()+'/overhead-results-');t.after(()=>rmSync(directory,{recursive:true,force:true}));
