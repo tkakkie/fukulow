@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { allowedCpus, parseCpuList, parseCpuSets, pinned } from './cpusets.ts';
-import { groupBy, hwmon, linuxViolations, requirementViolations, parseMeminfo, parseSnapHold, sleepUnits, timerServices, updateUnits, type HostRecord } from './host-record.ts';
+import { groupBy, hwmon, linuxViolations, requirementViolations, parseMeminfo, parseSnapHold, readPowerProfile, sleepUnits, timerServices, updateUnits, type HostRecord } from './host-record.ts';
 
 const off = (unit: string) => ({ unit, enabled: 'disabled', active: 'inactive' });
 const masked = (unit: string) => ({ unit, enabled: 'masked', active: 'inactive' });
@@ -70,6 +70,31 @@ test('host readings are parsed from their sources', () => {
     { MemTotal: 30030000, SwapTotal: 8388604, SwapFree: 8388604 });
   assert.equal(parseSnapHold('timer: 00:00~24:00/4\nhold: forever\nnext: today (but held)\n'), 'forever');
   assert.equal(parseSnapHold('timer: 00:00~24:00/4\n'), 'none');
+});
+
+test('power profile read succeeds on the second attempt', t => {
+  const readOnce = t.mock.fn((): string | null => 'performance');
+  readOnce.mock.mockImplementationOnce(() => null);
+  const wait = t.mock.fn((_ms: number) => {});
+  assert.equal(readPowerProfile(readOnce, wait), 'performance');
+  assert.equal(readOnce.mock.callCount(), 2);
+  assert.deepEqual(wait.mock.calls.map(call => call.arguments), [[1000]]);
+});
+
+test('power profile read returns null after three failures', t => {
+  const readOnce = t.mock.fn(() => null);
+  const wait = t.mock.fn((_ms: number) => {});
+  assert.equal(readPowerProfile(readOnce, wait), null);
+  assert.equal(readOnce.mock.callCount(), 3);
+  assert.deepEqual(wait.mock.calls.map(call => call.arguments), [[1000], [1000]]);
+});
+
+test('power profile read returns a successful reading without retrying', t => {
+  const readOnce = t.mock.fn(() => 'balanced');
+  const wait = t.mock.fn((_ms: number) => {});
+  assert.equal(readPowerProfile(readOnce, wait), 'balanced');
+  assert.equal(readOnce.mock.callCount(), 1);
+  assert.equal(wait.mock.callCount(), 0);
 });
 
 test('CPU sets are parsed, disjoint and on the host', () => {

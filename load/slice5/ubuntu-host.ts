@@ -33,7 +33,8 @@ export function readDockerInfo() {
 export function ubuntuHostProblems(record: HostRecord) {
   const problems = [...linuxViolations(record), ...requirementViolations(record, hostRequirements)];
   if (record.platform !== 'linux' || record.logicalCpus !== cpus796.length) problems.push('Host differs from the registered Ubuntu CPU count');
-  if (record.powerProfile !== 'performance') problems.push('powerprofilesctl is not performance');
+  if (record.powerProfile === null) problems.push('powerprofilesctl is unreadable');
+  else if (record.powerProfile !== 'performance') problems.push('powerprofilesctl is not performance');
   if (JSON.stringify(record.governors?.performance) !== JSON.stringify(cpus796)) problems.push('CPU governors differ from #796');
   return problems;
 }

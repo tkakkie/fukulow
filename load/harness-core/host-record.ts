@@ -40,6 +40,18 @@ const cmd = (file: string, args: string[], allowNonZero = false) => {
   return child.stdout.trim() || null;
 };
 
+export function readPowerProfile(
+  readOnce = () => cmd('powerprofilesctl', ['get']),
+  wait = (ms: number): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); },
+): string | null {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const profile = readOnce();
+    if (profile !== null) return profile;
+    if (attempt < 3) wait(1000);
+  }
+  return null;
+}
+
 // Groups CPUs by a per-CPU sysfs value, for example { performance: [0, 1, ...] }.
 export function groupBy(values: (string | null)[]): Record<string, number[]> | null {
   const groups: Record<string, number[]> = {};
@@ -127,7 +139,7 @@ export function hostRecord(diskPath: string, readDocker = docker): HostRecord {
     boost: linux ? read('/sys/devices/system/cpu/cpufreq/boost') : null,
     // amd-pstate per-policy boost can be off while the global flag is on.
     policyBoost: linux ? groupBy(perCpu('boost')) : null,
-    powerProfile: linux ? cmd('powerprofilesctl', ['get']) : null,
+    powerProfile: linux ? readPowerProfile() : null,
     memoryBytes: totalmem(), meminfoKiB: linux ? parseMeminfo(read('/proc/meminfo') ?? '') : null,
     swappiness: linux ? read('/proc/sys/vm/swappiness') : null, loadAverage: loadavg(),
     ac: linux ? acSupplies() : null, temperaturesC: linux ? hwmon(/^temp\d+_input$/, 1000) : null,
