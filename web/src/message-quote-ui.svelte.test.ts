@@ -449,18 +449,8 @@ describe('Quote UI and regressions (#1553)', () => {
       const moveQuoteOption = findQuoteOption()
       expect(moveQuoteOption).toBeDefined()
 
-      orgANet.socket.onEvent({
-        type: 'message',
-        kind: 'move',
-        seq: 10,
-        version: 10,
-        channel_id: 'ch-a',
-        root_id: msgAId,
-        history_generation: historyGeneration,
-        source_topic_id: null,
-        destination_topic_id: topic2Id,
-        operation_id: 'move-10',
-      })
+      // Update Channel history before delivering Move so the Move-triggered history refresh
+      // keeps msgA resolvable in Channel history with its new topic_id (proving the topic fence fires).
       if (orgANet.pages['ch-a']?.ok) {
         const updatedMessages = orgANet.pages['ch-a'].data.messages.map((m) =>
           m.id === msgAId ? { ...m, topic_id: topic2Id, version: 10 } : m,
@@ -482,11 +472,28 @@ describe('Quote UI and regressions (#1553)', () => {
             .map((message) => ({ kind: 'message' as const, message })),
         })
       }
+      orgANet.socket.onEvent({
+        type: 'message',
+        kind: 'move',
+        seq: 10,
+        version: 10,
+        channel_id: 'ch-a',
+        root_id: msgAId,
+        history_generation: historyGeneration,
+        source_topic_id: null,
+        destination_topic_id: topic2Id,
+        operation_id: 'move-10',
+      })
       await settle()
+      const movedMsgA = auth.session!.sync.channel('ch-a').timeline.messages.find(m => m.id === msgAId)
+      expect(movedMsgA).toBeDefined()
+      expect(movedMsgA?.deleted).toBe(false)
+      expect(movedMsgA?.topic_id).toBe(topic2Id)
       expect(findQuoteOption()).toBeUndefined()
       moveQuoteOption?.click()
       await settle()
       expect(mainComposer().value).toBe('')
+      expect(replyComposer()).toBeNull()
 
       // Close palette before next scenario
       await closePaletteIfOpen()
@@ -557,10 +564,15 @@ describe('Quote UI and regressions (#1553)', () => {
       const orgAQuoteOption = findQuoteOption()
       expect(orgAQuoteOption).toBeDefined()
 
-      // Organization switches while the palette quote is still pending.
+      // Organization switches while the palette quote is still pending, keeping the same Channel id
+      // and resolvable Message in state so only the Organization scope check can stop the quote.
       workspaceProps.selectedOrganizationId = 'org-b'
-      navigation.navigate({ type: 'channel', organizationId: 'org-b', channelId: 'ch-b' })
+      navigation.navigate({ type: 'channel', organizationId: 'org-b', channelId: 'ch-a' })
       flushSync()
+      const stillResolvableA = auth.session!.sync.channel('ch-a').timeline.messages.find(m => m.id === replyRootAId)
+      expect(stillResolvableA).toBeDefined()
+      expect(stillResolvableA?.deleted).toBe(false)
+      expect(navigation.get().target?.channelId).toBe('ch-a')
       expect(findQuoteOption()).toBeUndefined()
       orgAQuoteOption?.click()
       await settle()
@@ -569,6 +581,7 @@ describe('Quote UI and regressions (#1553)', () => {
 
       await unmount(instance)
       instance = null
+      navigation.navigate({ type: 'channel', organizationId: 'org-b', channelId: 'ch-b' })
       await auth.selectOrganization('org-b')
       instance = mountWorkspace()
       const orgBNet = nets.get('org-b')!
