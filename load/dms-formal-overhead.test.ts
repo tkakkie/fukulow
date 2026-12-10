@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { rehearsalMark } from './dms-formal-rehearsal.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { overheadOrder, overheadMetrics, overheadClasses, overheadConditionKeys, judgeOverhead, type OverheadArm } from './dms-formal-overhead.ts';
@@ -99,4 +101,19 @@ test('Ubuntu comparison rejects mixed machines, local labels and SSH arms', () =
       assert.match(rejected.reasons.join(),/Ubuntu CPU placement/);
     }
   }
+});
+
+test('formal comparison decisions serialize identically to fa78348d',()=>{
+  const cases=[arms(),arms(),arms(),arms().slice(0,-1)];
+  cases[1]![1]!.metrics['send.p99']=111;
+  cases[2]![3]!.metrics['app.cpuMean']=111;
+  const bytes=JSON.stringify(cases.map(rows=>judgeOverhead(rows)));
+  assert.equal(createHash('sha256').update(bytes).digest('hex'),'30fe20d01c0db5af62a05c0ccf8af14c90ff28211f372dbfdc99c914a11702d3');
+});
+
+test('a complete six-arm input containing a rehearsal receipt cannot be compared',()=>{
+  const rows=arms();
+  Object.assign(rows[0]!,rehearsalMark);
+  const report=judgeOverhead(rows);
+  assert.deepEqual([report.status,report.acceptance,report.rows],['NOT EVALUATED',false,[]]);
 });

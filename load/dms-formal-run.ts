@@ -1,3 +1,4 @@
+// Coordinates the run lifecycle so preflight, measured attempts and cleanup share one owner.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, copyFileSync, readFileSync, writeFileSync, chmodSync, renameSync, readdirSync, lstatSync, realpathSync, rmdirSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -7,6 +8,10 @@ import { execute, checked, transferImage, CommandFailure, type Executor } from '
 import { requireHeadroom, requireStartHeadroom, HeadroomError, GiB, summaryLimit, type StartSpaceProbe } from './dms-formal-storage.ts';
 import { poolOverheadDesign, judgeOverhead, overheadOrder, type OverheadArm } from './dms-formal-overhead.ts';
 import { ImageSetupError, verifyLocalImages, type LocalImages } from './dms-formal-images.ts';
+import { busyShare, clientCpuBusyPercent, sampleClientCpu } from './dms-formal-client-cpu.ts';
+import { markRehearsal, markRehearsalOutput, rehearsalReceipt, writeRehearsalReceipt } from './dms-formal-rehearsal-artifacts.ts';
+import { rehearsalLabel, rehearsalMark, rehearsalPatch, rehearsalVerdict, requireFormalRehearsal } from './dms-formal-rehearsal.ts';
+import { shortSchedule, shortTiming } from './dms-formal-timing.ts';
 import { prepareImages } from './dms-formal-prepare.ts';
 import { isMixedScenario, scenarioAcceptance } from './dms-formal-scenarios.ts';
 import { scaledLoad, localLimits, localCopy } from './dms-formal-local.ts';
@@ -23,7 +28,7 @@ import { placementConditions, UbuntuPreflightError } from './dms-formal-placemen
 import { PlacementError } from './slice5/ubuntu-placement.ts';
 import { instrumentFormalSeed, seedInstrumentation, type FormalSeedInstrumentation } from './dms-formal-seed-instrumentation.ts';
 export const sshOptions=['-o','BatchMode=yes','-o','ConnectTimeout=10','-o','ServerAliveInterval=15','-o','ServerAliveCountMax=2','-o','StrictHostKeyChecking=yes'];
-export type Runtime = { exec:Executor; transfer:typeof transferImage; on:(signal:'SIGINT'|'SIGTERM',listener:()=>void)=>void; off:(signal:'SIGINT'|'SIGTERM',listener:()=>void)=>void; vmLogDirectory?:string; startSpace?:StartSpaceProbe; readUbuntuMachine?:typeof ubuntuMachine };
+export type Runtime = { exec:Executor; transfer:typeof transferImage; on:(signal:'SIGINT'|'SIGTERM',listener:()=>void)=>void; off:(signal:'SIGINT'|'SIGTERM',listener:()=>void)=>void; vmLogDirectory?:string; startSpace?:StartSpaceProbe; readUbuntuMachine?:typeof ubuntuMachine; sampleClientCpu?:typeof sampleClientCpu };
 const defaultRuntime:Runtime={exec:execute,transfer:transferImage,on:(s,f)=>process.on(s,f),off:(s,f)=>process.off(s,f)};
 export const cleanupReserveMs=10*60*1000;
 export const localCleanupMs=190_000;
@@ -39,26 +44,31 @@ export const collectionEndMs=(deadline:number|undefined,interruptedAtMs:number|u
 // refused or did not answer) exits 4, so it is recorded as failed, never as missing.
 export const dbLogCommand=(container:string)=>`sh -c 'out=$(docker container inspect "$1" 2>&1 >/dev/null) || { case "$out" in *"No such container"*|*"No such object"*) exit 3;; esac; exit 4; }; exec docker logs --timestamps "$1" 2>&1' db-log ${quote(container)}`;
 export const attemptBudgetMs=(mode:'formal'|'smoke')=>mode==='formal'?150*60*1000:30*60*1000;
-export const canStartAttempt=(config:Config,now=Date.now())=>config.deadline===undefined || config.deadline-now>=(config.pilot?(30+(config.pilotSeconds ?? 60)+90+120)*1000:attemptBudgetMs(config.mode))+cleanupReserveMs;
+export const canStartAttempt=(config:Config,now=Date.now())=>config.deadline===undefined || config.deadline-now>=(config.pilot||config.formalRehearsal?shortSchedule(0,config.pilotSeconds ?? 60).until-shortTiming.lead*1000+120_000:attemptBudgetMs(config.mode))+cleanupReserveMs;
 
 export function planRun(config: Config, platform?: NodeJS.Platform) {
   const overhead=config.scenario==='pool-overhead', local=config.target==='local', pilot=config.pilot===true;
   if(local && (config.scenario==='main'||config.scenario==='held200'||(!overhead && config.mode!=='smoke')))throw new Error('Local main/held200 acceptance scenarios are refused');
   const localOs=local?localPlatform(platform):undefined, ubuntu=localOs==='linux';
   if(pilot && (!local||!overhead))throw new Error('Pilot requires local pool-overhead');
+  const formalRehearsal=config.formalRehearsal===true;
+  if(formalRehearsal) {
+    requireFormalRehearsal(config);
+    if(!ubuntu)throw new Error('Formal rehearsal requires Ubuntu client CPU counters and placement');
+  }
   const diagnostic=config.seedDiagnostic===true, baseline=diagnostic && config.seedBaseline===true;
   // A seed diagnostic rehearsal (#920) is the same arm at small size, marked in every record and never pair evidence.
   if(config.seedRehearsal && !diagnostic)throw new Error('Rehearsal requires a seed diagnostic arm');
   const rehearsal=config.seedRehearsal===true, marked=rehearsal?{rehearsal:true}:{};
-  const load=scaledLoad(config.loadScale ?? (diagnostic ? '1/25' : undefined)),label=diagnostic?(ubuntu?ubuntuRelative+' ':'')+(rehearsal?'DIAGNOSTIC REHEARSAL':'DIAGNOSTIC'):local?(ubuntu?ubuntuRelative:macRelative):config.mode==='smoke'?'NON-ACCEPTANCE':'FORMAL';
+  const load=scaledLoad(config.loadScale ?? (diagnostic ? '1/25' : undefined)),label=formalRehearsal?rehearsalLabel:diagnostic?(ubuntu?ubuntuRelative+' ':'')+(rehearsal?'DIAGNOSTIC REHEARSAL':'DIAGNOSTIC'):local?(ubuntu?ubuntuRelative:macRelative):config.mode==='smoke'?'NON-ACCEPTANCE':'FORMAL';
   if(diagnostic)requireSeedDiagnostic(config,load.factor);
   if(!overhead && load.factor!=='1/1')throw new Error('Scale requires pool-overhead');
-  const patchSha256=createHash('sha256').update(readFileSync(resolve(import.meta.dirname,'pool-overhead-baseline.patch'))).digest('hex');
-  if(overhead && (config.mode!=='formal' || config.attempts!==3 || config.reviewedPatchSha256!==patchSha256))throw new Error('Pool overhead requires formal mode, three pairs and the reviewed patch SHA256');
-  const design={...poolOverheadDesign,label,procedure:ubuntu?'UBUNTU-RELATIVE: three pairs B/C, C/B, B/C; identical restored main fixture, scale and recorded resources; 300 s ramp, 300 s warm-up, 300 s judged core; all three roles share one Ubuntu host and its native Docker Engine. Raw logs retained.':local?'MAC-RELATIVE: three pairs B/C, C/B, B/C; identical restored main fixture, scale and recorded resources; 300 s ramp, 300 s warm-up, 300 s judged core; all three roles share the developer Mac and Docker Desktop VM. Raw logs retained.':poolOverheadDesign.procedure};
-  const totalArms=diagnostic?0:pilot?1:overhead?6:config.attempts;
+  const patchSha256=formalRehearsal?rehearsalPatch:createHash('sha256').update(readFileSync(resolve(import.meta.dirname,'pool-overhead-baseline.patch'))).digest('hex');
+  if(overhead && !formalRehearsal && (config.mode!=='formal' || config.attempts!==3 || config.reviewedPatchSha256!==patchSha256))throw new Error('Pool overhead requires formal mode, three pairs and the reviewed patch SHA256');
+  const design=formalRehearsal?{label,procedure:'One B/C pair with the pilot fixture and timing, restoring the snapshot before each arm.'}:{...poolOverheadDesign,label,procedure:ubuntu?'UBUNTU-RELATIVE: three pairs B/C, C/B, B/C; identical restored main fixture, scale and recorded resources; 300 s ramp, 300 s warm-up, 300 s judged core; all three roles share one Ubuntu host and its native Docker Engine. Raw logs retained.':local?'MAC-RELATIVE: three pairs B/C, C/B, B/C; identical restored main fixture, scale and recorded resources; 300 s ramp, 300 s warm-up, 300 s judged core; all three roles share the developer Mac and Docker Desktop VM. Raw logs retained.':poolOverheadDesign.procedure};
+  const totalArms=diagnostic?0:pilot?1:formalRehearsal?2:overhead?6:config.attempts;
   const instrumentSeed=overhead && config.mode==='formal' && !diagnostic;
-  return { overhead, local, localOs, ubuntu, pilot, diagnostic, baseline, rehearsal, marked, load, label, patchSha256, design, totalArms, instrumentSeed };
+  return { overhead, local, localOs, ubuntu, pilot, formalRehearsal, diagnostic, baseline, rehearsal, marked, load, label, patchSha256, design, totalArms, instrumentSeed };
 }
 
 type RunPlan = ReturnType<typeof planRun>;
@@ -67,7 +77,7 @@ function createRunControl(config: Config, runtime: Runtime, plan: RunPlan, id: s
   const { local, diagnostic, marked, label, totalArms } = plan;
   const root=`${plan.localOs?realpathSync(localRunParent(plan.localOs,config.output)):'/tmp'}/${id}`, checkout=resolve(import.meta.dirname,'..');
   const roleRoot=(host:string)=>local?root+'/'+host:root;
-  const json=(name:string,value:unknown)=>{const path=`${config.output}/${name}`,temp=path+'.tmp';writeFileSync(temp,JSON.stringify(Array.isArray(value)?value:{scenario:config.scenario,...value as object,label},null,2),{mode:0o600});renameSync(temp,path);};
+  const json=(name:string,value:unknown)=>{const path=`${config.output}/${name}`,temp=path+'.tmp';writeFileSync(temp,JSON.stringify(plan.formalRehearsal?markRehearsal(Array.isArray(value)?value:{scenario:config.scenario,...value as object}):Array.isArray(value)?value:{scenario:config.scenario,...value as object,label},null,2),{mode:0o600});renameSync(temp,path);};
   const progress = {
     phase: 'initializing',
     operation: 'initializing',
@@ -209,10 +219,11 @@ export function imageArms(images: LocalImages, plan: Pick<RunPlan,'diagnostic'|'
 async function preflight(control: RunControl) {
   const { config, runtime, id, machine, root, checkout, roleRoot, json, hosts, change, checkpoint,
     remote, upload, worker, artifact, setRunSecrets, abort, bounded } = control;
-  const { diagnostic, overhead, baseline, rehearsal, marked, design, label, load, local, pilot, patchSha256, totalArms } = control.plan;
+  const { diagnostic, overhead, baseline, rehearsal, formalRehearsal, marked, design, label, load, local, pilot, patchSha256, totalArms } = control.plan;
   mkdirSync(config.output,{mode:0o700});
+  if(formalRehearsal)writeRehearsalReceipt(config.output);
   if(diagnostic)json('summary.json',{status:'NOT EVALUATED',acceptance:false,attempts:[],...marked});
-  else if(overhead)json('summary.json',{scenario:'pool-overhead',status:'NOT EVALUATED',acceptance:false,design});
+  else if(overhead)json('summary.json',{scenario:'pool-overhead',status:'NOT EVALUATED',acceptance:false,design,...(formalRehearsal?rehearsalVerdict:{})});
   requireHeadroom(config.output,2*GiB);
   const metadata={id,mode:config.mode,label,load,pilot,limits:local?(config.limits ?? localLimits):undefined,sha:config.sha,acceptance:false,...marked};
   json('metadata.json',metadata);
@@ -231,10 +242,10 @@ async function preflight(control: RunControl) {
   const [appAddress,dbAddress]=local?[machine?ubuntuAppAddress:'localhost','db']:await Promise.all([address(config.app),address(config.db)]);
   if(!local && isIP(appAddress))throw new Error('Remote app SSH HostName must be a DNS hostname: HTTPS clients omit TLS SNI for IP addresses, which Caddy strict_sni_host rejects');
   const pin=(file:string,pattern:RegExp)=>{const value=pattern.exec(readFileSync(`${checkout}/${file}`,'utf8'))?.[1];if(!value)throw new Error('Missing repository image pin');return value;};
-  const common={...(machine?{ubuntuMachine:machine}:{}),...(diagnostic?{seedDiagnostic:true}:{}),...(baseline?{seedBaseline:true}:{}),...(rehearsal?{seedRehearsal:true}:{}),...(control.plan.instrumentSeed?{seedInstrumentation:true}:{}),id,overhead,pilot,localImages,pilotSeconds:config.pilotSeconds ?? 60,target:config.target ?? 'ssh',loadScale:load.factor,load,limits:local?(config.limits ?? localLimits):undefined,sourceCheckout:checkout,localRoot:root,label,patchSha256,scenario:overhead||config.scenario==='smoke'?'main':config.scenario,sha:config.sha,mode:config.mode,appAddress,dbAddress,generatorTarget:config.generator,attempts:totalArms,dbPassword:randomBytes(32).toString('hex'),appPassword:randomBytes(32).toString('hex'),setupToken:randomBytes(32).toString('hex'),postgres:pin('load/compose.yml',/image: (postgres:\S+)/),k6:pin('Makefile',/K6_IMAGE := (\S+)/),caddy:pin('compose.yml',/image: (caddy:\S+)/),nodeVersion:readFileSync(`${checkout}/.node-version`,'utf8').trim()};
+  const common={...(formalRehearsal?{formalRehearsal:true}:{}),...(machine?{ubuntuMachine:machine}:{}),...(diagnostic?{seedDiagnostic:true}:{}),...(baseline?{seedBaseline:true}:{}),...(rehearsal?{seedRehearsal:true}:{}),...(control.plan.instrumentSeed?{seedInstrumentation:true}:{}),id,overhead,pilot,localImages,pilotSeconds:config.pilotSeconds ?? 60,target:config.target ?? 'ssh',loadScale:load.factor,load,limits:local?(config.limits ?? localLimits):undefined,sourceCheckout:checkout,localRoot:root,label,patchSha256,scenario:overhead||config.scenario==='smoke'?'main':config.scenario,sha:config.sha,mode:config.mode,appAddress,dbAddress,generatorTarget:config.generator,attempts:totalArms,dbPassword:randomBytes(32).toString('hex'),appPassword:randomBytes(32).toString('hex'),setupToken:randomBytes(32).toString('hex'),postgres:pin('load/compose.yml',/image: (postgres:\S+)/),k6:pin('Makefile',/K6_IMAGE := (\S+)/),caddy:pin('compose.yml',/image: (caddy:\S+)/),nodeVersion:readFileSync(`${checkout}/.node-version`,'utf8').trim()};
   setRunSecrets([common.dbPassword,common.appPassword,common.setupToken]);
   if(!diagnostic)json('private-state.json',{...common,hosts});
-  await checked(runtime.exec,{program:'tar',args:['--exclude=node_modules','-czf',`${config.output}/harness.tgz`,'-C',checkout,'load','web/src','deploy/Caddyfile'],timeout:120000});
+  await checked(runtime.exec,{program:'tar',args:['--exclude=node_modules','-czf',`${config.output}/harness.tgz`,'-C',checkout,'load','web/src','deploy/Caddyfile',...(formalRehearsal?['-C',config.output,rehearsalReceipt]:[])],timeout:120000});
   chmodSync(`${config.output}/harness.tgz`,0o600);
   for(const [index,host] of hosts.entries()) {
     checkpoint();
@@ -397,6 +408,8 @@ async function seedFixture(control: RunControl, secrets: string[]) {
       });
       checkpoint();
       // The collectors must finish while PostgreSQL is still running.
+      if(control.plan.formalRehearsal && progress.seedInstrumentation?.collectionFailures.length)
+        throw new Error('Rehearsal seed instrumentation collection failed');
       if(!control.plan.pilot)await worker(config.db,'snapshot',0,0,90_000_000);
     } else await seed();
   }
@@ -420,13 +433,13 @@ async function seedFixture(control: RunControl, secrets: string[]) {
 
 function recordFixture(control: RunControl, common: Awaited<ReturnType<typeof preflight>>['common'], imageId: string) {
   const { config, id, json, progress } = control;
-  const { label, load, pilot, totalArms, overhead, patchSha256 } = control.plan;
-  json('metadata.json',{id,mode:config.mode,label,load,pilot,limits:common.limits,sha:config.sha,harnessSha256:createHash('sha256').update(readFileSync(`${config.output}/harness.tgz`)).digest('hex'),imageDigest:imageId,scenario:config.scenario,attempts:totalArms,...(overhead?{pairs:pilot?0:3,patchSha256}:{}),imageArms:common.localImages?imageArms(common.localImages,control.plan):undefined,images:{postgres:common.postgres,k6:common.k6,caddy:common.caddy},sampleExtension:pilot?'Pilot only: 15 s ramp, 15 s warm-up, configured short core':overhead?'none; core is minute 10–15':config.mode==='formal'?'Minutes 40-44 supplement the fixed minute-10–40 core to exceed 10,000 aggregate create/renew samples at unchanged rates.':'none',tls:'Per-run Caddy internal CA; generator SSL_CERT_FILE=/ca.crt, Node NODE_EXTRA_CA_CERTS. Verification enabled.',seedInstrumentation:progress.seedInstrumentation,deferredScenarios});
+  const { label, load, pilot, formalRehearsal, totalArms, overhead, patchSha256 } = control.plan;
+  json('metadata.json',{id,mode:config.mode,label,load,pilot,limits:common.limits,sha:config.sha,harnessSha256:createHash('sha256').update(readFileSync(`${config.output}/harness.tgz`)).digest('hex'),imageDigest:imageId,scenario:config.scenario,attempts:totalArms,...(overhead?{pairs:pilot?0:formalRehearsal?1:3,patchSha256}:{}),imageArms:common.localImages?imageArms(common.localImages,control.plan):undefined,images:{postgres:common.postgres,k6:common.k6,caddy:common.caddy},sampleExtension:formalRehearsal?'Rehearsal uses the passing pilot timing':pilot?'Pilot only: 15 s ramp, 15 s warm-up, configured short core':overhead?'none; core is minute 10–15':config.mode==='formal'?'Minutes 40-44 supplement the fixed minute-10–40 core to exceed 10,000 aggregate create/renew samples at unchanged rates.':'none',tls:'Per-run Caddy internal CA; generator SSL_CERT_FILE=/ca.crt, Node NODE_EXTRA_CA_CERTS. Verification enabled.',seedInstrumentation:progress.seedInstrumentation,deferredScenarios});
 }
 
 async function runAttempt(control: RunControl, attempt: number, directory: string, results: unknown[]) {
   const { config, runtime, root, change, worker, artifact, json, checkpoint, progress } = control;
-  const { pilot, overhead } = control.plan;
+  const { pilot, overhead, formalRehearsal } = control.plan;
   change('restore');
   await worker(config.generator,'stop-generators');
   await worker(config.app,'stop-app');
@@ -435,9 +448,13 @@ async function runAttempt(control: RunControl, attempt: number, directory: strin
   await worker(config.app,overhead&&!pilot?'overhead-arm':'start-app');
 
   // Fixed epoch aligns warm-up and the judged core; startup misses fail the generators.
-  const epoch=Date.now()+(pilot?15000:60000), end=epoch+(pilot?(30+(config.pilotSeconds ?? 60)+90)*1000:config.mode==='smoke'?270000:overhead?990000:2790000);
+  const short=pilot||formalRehearsal?shortSchedule(Date.now(),config.pilotSeconds ?? 60):undefined;
+  const epoch=short?.epoch ?? Date.now()+60000;
+  const end=short?.until ?? epoch+(config.mode==='smoke'?270000:overhead?990000:2790000);
   json(`attempt-${attempt}/schedule.json`,{epoch,until:end});
   change('timing');
+  const stopCpu=formalRehearsal?(runtime.sampleClientCpu ?? sampleClientCpu)(directory+'/client-cpu.jsonl'):undefined;
+  let cpuGate: ReturnType<typeof busyShare> | {withinLimit:false; error:string} | undefined;
   const timing=[
     worker(config.app,'observe',attempt,end,end-Date.now()+120000),
     worker(config.db,'observe',attempt,end,end-Date.now()+120000),
@@ -446,8 +463,16 @@ async function runAttempt(control: RunControl, attempt: number, directory: strin
   // A failed placement check can happen while other Ubuntu workers are live.
   // Leave timing immediately so attempt cleanup can stop their groups and containers.
   let timingFailed=false;
-  if(control.plan.ubuntu)await Promise.all(timing);
-  else timingFailed=(await Promise.allSettled(timing)).some(result=>result.status==='rejected');
+  try {
+    if(control.plan.ubuntu)await Promise.all(timing);
+    else timingFailed=(await Promise.allSettled(timing)).some(result=>result.status==='rejected');
+  } finally {
+    if(stopCpu && short) {
+      try { cpuGate=busyShare(stopCpu(),short); }
+      catch(error) { cpuGate={withinLimit:false,error:error instanceof Error?error.message:'Client CPU sampling failed'}; }
+      json(`attempt-${attempt}/client-cpu.json`,{from:short.from,to:short.to,limit:clientCpuBusyPercent/100,...cpuGate});
+    }
+  }
   checkpoint();
 
   change('collect');
@@ -464,7 +489,11 @@ async function runAttempt(control: RunControl, attempt: number, directory: strin
   }
   const report=JSON.parse(readFileSync(`${directory}/judgment.json`,'utf8'));
   if(report.infrastructureFailure)progress.infrastructureFailure=true;
-  results.push({attempt,...report});
+  if(formalRehearsal) {
+    results.push({attempt,...report,...rehearsalMark,...rehearsalVerdict,clientCpu:cpuGate});
+    if(!cpuGate?.withinLimit)throw new Error('Rehearsal client CPU gate failed; see client-cpu.json');
+    if(!report.sustained || progress.infrastructureFailure)throw new Error('Rehearsal arm failed; inspect its receipts');
+  } else results.push({attempt,...report});
   progress.outcome=report.infrastructureFailure?'infrastructure-failed':'evaluated';
 }
 
@@ -481,7 +510,7 @@ async function retainAttempt(control: RunControl, attempt: number) {
 
 async function runAttempts(control: RunControl, results: unknown[]) {
   const { config, json, progress, status } = control;
-  const { totalArms, label, overhead } = control.plan;
+  const { totalArms, label, overhead, formalRehearsal } = control.plan;
   for(progress.attempt=1;progress.attempt<=totalArms;progress.attempt++) {
     const attempt = progress.attempt;
     if(!canStartAttempt(config)) {progress.infrastructureFailure=true;progress.lastError='Insufficient time before deadline for next attempt and cleanup';results.push({attempt,status:'not started',operation:'deadline-admission',acceptance:false});break;}
@@ -492,6 +521,10 @@ async function runAttempts(control: RunControl, results: unknown[]) {
     } catch(error) {
       if(progress.interrupted)throw error;
       progress.infrastructureFailure=true;progress.outcome='infrastructure-failed';progress.lastError=error instanceof Error?error.message:'Attempt infrastructure/evidence failure';status();
+      if(formalRehearsal) {
+        json(`attempt-${attempt}/stop.json`,{...rehearsalVerdict,operation:progress.operation,error:progress.lastError});
+        throw error;
+      }
       const failed={attempt,...judge({},config.mode,config.scenario),label,operation:progress.operation,error:progress.lastError};
       json(`attempt-${attempt}/judgment.json`,failed);
       writeFileSync(`${directory}/judgment.md`,renderJudgment(failed,config.scenario),{mode:0o600});
@@ -500,7 +533,8 @@ async function runAttempts(control: RunControl, results: unknown[]) {
     } finally {
       if(!progress.interrupted)await retainAttempt(control,attempt);
     }
-    json('summary.json',{label,acceptance:false,attempts:results,deferredScenarios});
+    if(formalRehearsal && progress.infrastructureFailure)throw new Error('Rehearsal raw retention failed');
+    json('summary.json',{label,acceptance:false,attempts:results,deferredScenarios,...(formalRehearsal?rehearsalVerdict:{})});
   }
 }
 
@@ -519,7 +553,11 @@ async function retainHostEvidence(control: RunControl) {
 
 function writeRunSummary(control: RunControl, results: unknown[]) {
   const { config, json } = control;
-  const { overhead, pilot, label } = control.plan;
+  const { overhead, pilot, label, formalRehearsal } = control.plan;
+  if(formalRehearsal) {
+    json('summary.json',{...rehearsalVerdict,attempts:results,infrastructureFailure:control.progress.infrastructureFailure});
+    return;
+  }
   const comparison=overhead&&!pilot?judgeOverhead(results as OverheadArm[],control.plan.ubuntu):undefined;
   json('summary.json',{...(comparison?{status:comparison.status,overhead:comparison}:{}),
     ...(control.plan.ubuntu && control.progress.infrastructureFailure?{status:'NOT EVALUATED',infrastructureFailure:true}:{}),
@@ -561,7 +599,7 @@ export async function run(config:Config, runtime:Runtime=defaultRuntime) {
     recordFixture(control,fixture.common,imageId);
     await runAttempts(control,results);
     if(pilot)json('pilot.json',{pilot:true,acceptance:false,...results[0] as object});
-    if(overhead && !pilot)json('overhead-comparison.json',{...judgeOverhead(results as OverheadArm[],control.plan.ubuntu),design,patchSha256,sha:config.sha});
+    if(overhead && !pilot && !plan.formalRehearsal)json('overhead-comparison.json',{...judgeOverhead(results as OverheadArm[],control.plan.ubuntu),design,patchSha256,sha:config.sha});
     await retainHostEvidence(control);
     writeRunSummary(control,results);
   } catch(error) {
@@ -573,7 +611,7 @@ export async function run(config:Config, runtime:Runtime=defaultRuntime) {
       json('failure.json',{label,phase,attempt,lastError,acceptance:false,...(progress.outcome==='setup-failure'?{outcome:progress.outcome}:{}),
         ...(diagnostic?{status:'NOT EVALUATED',seedStop,...marked}:{}),...(plan.ubuntu?{status:'NOT EVALUATED',infrastructureFailure:true}:{})});
       if((phase==='seed' && !diagnostic) || (plan.ubuntu && (!diagnostic || !existsSync(`${config.output}/summary.json`))))
-        json('summary.json',{status:'NOT EVALUATED',acceptance:false,infrastructureFailure:true,attempts:results,phase,reason:lastError,...(overhead?{design}:{})});
+        json('summary.json',{status:'NOT EVALUATED',acceptance:false,infrastructureFailure:true,attempts:results,phase,reason:lastError,...(overhead?{design}:{}),...(plan.formalRehearsal?{...rehearsalVerdict,stopReason:lastError}:{})});
     } catch (recordError) { if(!plan.ubuntu)throw recordError; }
     throw error;
   } finally {
@@ -581,6 +619,9 @@ export async function run(config:Config, runtime:Runtime=defaultRuntime) {
       await finish();
       release?.();
     } catch(error) { if(!plan.ubuntu || !runFailed)throw error; }
+    finally {
+      if(plan.formalRehearsal && existsSync(`${config.output}/${rehearsalReceipt}`))markRehearsalOutput(config.output);
+    }
   }
   return {scenario:config.scenario,acceptance:false,infrastructureFailure:progress.infrastructureFailure||progress.statusWriteFailed,attempts:results};
 }
@@ -605,12 +646,12 @@ export async function runCli(args:string[],startSpace?:StartSpaceProbe) {
       const abort=new AbortController(),stop=()=>abort.abort();
       process.once('SIGINT',stop);process.once('SIGTERM',stop);
       return prepareImages(config,checkout,execute,abort.signal,startSpace).then(pins=>{
-        console.log(JSON.stringify(pins,null,2));
+        console.log(JSON.stringify(config.formalRehearsal?markRehearsal(pins):pins,null,2));
         return 0;
       }).catch(error=>reportError(error,error instanceof Error?error.message:'Image preparation failed'))
         .finally(()=>{process.off('SIGINT',stop);process.off('SIGTERM',stop);});
     }
-    return run(config).then(result=>result.infrastructureFailure?1:config.seedDiagnostic?0:config.pilot?(result.attempts[0] as {sustained?:boolean})?.sustained?0:2:2)
+    return run(config).then(result=>result.infrastructureFailure?1:config.formalRehearsal?0:config.seedDiagnostic?0:config.pilot?(result.attempts[0] as {sustained?:boolean})?.sustained?0:2:2)
       .catch(error=>reportError(error,'DM formal run failed; inspect private status.json and failure.json'));
   }
   catch(error){return reportError(error,error instanceof Error?error.message:'Invalid config');}

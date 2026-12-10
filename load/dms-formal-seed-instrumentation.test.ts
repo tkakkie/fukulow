@@ -5,7 +5,11 @@ import { resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { Config } from './dms-formal-config.ts';
 import { execute } from './dms-formal-exec.ts';
-import { baselinePatchLabel } from './dms-formal-images.ts';
+import { rehearsalLabel, rehearsalPatch, rehearsalSha } from './dms-formal-rehearsal.ts';
+import { writeRehearsalReceipt, rawRehearsalSuffix } from './dms-formal-rehearsal-artifacts.ts';
+import { overheadTiming, rehearsalCoreSeconds, shortSchedule } from './dms-formal-timing.ts';
+import { localLimits } from './dms-formal-local.ts';
+import { baselinePatchLabel, ubuntuHostLabel } from './dms-formal-images.ts';
 import { overheadClasses, overheadConditionKeys, overheadMetrics, overheadOrder } from './dms-formal-overhead.ts';
 import { run, type Runtime } from './dms-formal-run.ts';
 import { checkout, inspectImage, temporary, testImage } from './dms-formal-run-fixture.ts';
@@ -21,16 +25,20 @@ const artifactNames = ['db-samples.txt', 'db-kernel.txt', 'host-samples.jsonl', 
 
 function fixture(t: TestContext, {
   stop = false, interrupt = false, interruptDuringCollection = false, startupFailure = false, collectionFailure = false,
-  pilot = false, smoke = false,
+  pilot = false, smoke = false, rehearsal = false, busy = 70,
 } = {}) {
   const directory = temporary(t), output = directory + '/output', vmLogDirectory = directory + '/vm';
   mkdirSync(vmLogDirectory);
   for (const name of ['console', 'init']) writeFileSync(vmLogDirectory + '/' + name + '.log', '2026-11-30T00:00:00Z kernel: ready\n');
+  const machine = 'a'.repeat(64);
+  const revision = rehearsal ? rehearsalSha : testImage.revision;
+  const reviewDigest = rehearsal ? rehearsalPatch : patchSha256;
   const config: Config = {
-    target: 'local', app: 'app', db: 'db', generator: 'generator', sha: testImage.revision,
+    target: 'local', app: 'app', db: 'db', generator: 'generator', sha: revision,
     imageId: testImage.imageId, baselineImageId: pilot || smoke ? undefined : baseline.imageId,
     output, scenario: smoke ? 'smoke' : 'pool-overhead', mode: smoke ? 'smoke' : 'formal', pilot, attempts: smoke ? 1 : 3,
-    reviewedPatchSha256: patchSha256, ...(pilot ? { pilotSeconds: 30 } : {}),
+    reviewedPatchSha256: reviewDigest, ...(pilot ? { pilotSeconds: 30 } : {}),
+    ...(rehearsal ? { formalRehearsal: true, attempts: 1, loadScale: '1/25', limits: localLimits, pilotSeconds: rehearsalCoreSeconds } : {}),
   };
   const events: string[] = [], rawPaths: string[] = [];
   const listeners = new Map<string, () => void>();
@@ -39,16 +47,32 @@ function fixture(t: TestContext, {
   let dbRaw = '', secret = '', dbRoot = '';
   const self = '--- self 9 (sh) S 1 9 9 0 -1 0 0 0 0 0 1 1 0 0 20';
   const runtime: Runtime = {
-    startSpace:{platform:'darwin',freeBytes:()=>300*GiB},
+    startSpace:{platform:rehearsal?'linux':'darwin',freeBytes:()=>300*GiB,dockerRoot:()=>directory,device:()=>1},
+    readUbuntuMachine:()=>machine,
+    sampleClientCpu: path => {
+      const schedule = JSON.parse(readFileSync(resolve(path,'../schedule.json'),'utf8'));
+      const from = schedule.epoch + 30_000;
+      writeFileSync(path, JSON.stringify({label:rehearsalLabel,acceptance:false})+'\n');
+      return () => Array.from({length:31},(_,i)=>({
+        tick:i,wall:from+i*1000,mono:i*1000,counters:Array.from({length:6},()=>[busy*i,0,0,(100-busy)*i,0,0,0,0]),
+      }));
+    },
     vmLogDirectory, on: (signal, listener) => { listeners.set(signal, listener); }, off: signal => { listeners.delete(signal); }, transfer: async () => {},
     exec: async command => {
       const { program, args, log, signal } = command;
       const text = args.join(' ');
       const ok = (stdout = '') => ({ code: 0, stdout });
+      if(rehearsal && program==='git')return ok(directory+'/.git');
+      if(rehearsal && program==='docker' && args[0]==='context')return ok('unix:///run/docker.sock');
       if (program === 'docker' && args[0] === 'image') {
-        if (args.at(-1) === testImage.imageId) return ok(JSON.stringify(inspectImage()));
-        const [image] = inspectImage(baseline);
-        Object.assign(image.Config.Labels, { [baselinePatchLabel]: patchSha256 });
+        const isCandidate=args.at(-1)===testImage.imageId;
+        events.push(isCandidate?'inspect C':'inspect B');
+        const [image] = inspectImage({ ...(isCandidate?testImage:baseline), revision });
+        if(!isCandidate)Object.assign(image.Config.Labels, { [baselinePatchLabel]: reviewDigest });
+        if(rehearsal) {
+          Object.assign(image.Config.Labels, { [ubuntuHostLabel]: machine });
+          Object.assign(image, { Os:'linux', Architecture:'amd64' });
+        }
         return ok(JSON.stringify([image]));
       }
       if (program === 'docker' && args.includes('fukulow-sampler')) {
@@ -83,6 +107,8 @@ function fixture(t: TestContext, {
         appendFileSync(dbRaw, prefix + 'LOG:  ' + /fukulow-log-end-[a-f0-9]+/.exec(text)![0] + '\n');
         return ok();
       }
+      if (rehearsal && program === 'journalctl')return ok('2026-11-30T00:00:00Z ubuntu kernel: ready');
+      if (rehearsal && program === 'cat')return ok('counters');
       if (program === 'iostat' || program === 'vm_stat') { events.push(program); return ok('counters'); }
       if (program === 'log') {
         events.push('host log');
@@ -91,6 +117,11 @@ function fixture(t: TestContext, {
       if (text.includes('docker logs --timestamps')) return ok();
       if (program === 'tar') {
         const archive = args.indexOf('-czf');
+        if(rehearsal) {
+          if(archive<0)return execute(command);
+          const cwd=args[args.lastIndexOf('-C')+1]!;
+          return execute({...command,args:['-czf',args[archive+1]!,'-C',cwd,'rehearsal.json']});
+        }
         if (archive >= 0) writeFileSync(args[archive + 1]!, 'stub archive');
         else {
           const destination = args.at(-1)!;
@@ -119,7 +150,16 @@ function fixture(t: TestContext, {
         const [, root, operation] = invocation;
         events.push(operation!);
         const save = (name: string, value: unknown) => writeFileSync(root + '/' + name, JSON.stringify(value));
-        if (operation === 'preflight') save('preflight.json', { machine: 'local' });
+        if (operation === 'preflight') {
+          save('preflight.json', { machine: rehearsal ? machine : 'local' });
+          if(rehearsal)writeRehearsalReceipt(root!);
+        }
+        if(rehearsal && operation==='overhead-arm') {
+          const attempt=Number(/'overhead-arm' (\d+)/.exec(text)![1]);
+          events.push('switch '+overheadOrder[attempt-1]);
+        }
+        if(rehearsal && operation==='app')for(const role of ['app','caddy'])save('placement-'+role+'.json',{});
+        if(rehearsal && operation==='database')for(const role of ['db','migrate'])save('placement-'+role+'.json',{});
         if (operation === 'stage-local-images') {
           save('source-toolchains.json', { sha: testImage.revision });
           save('overhead-images.json', {});
@@ -143,12 +183,19 @@ function fixture(t: TestContext, {
           events.push('seed ended');
           return { code: stop || interrupt ? 1 : 0, stdout: '' };
         }
-        if (operation === 'snapshot' && !startupFailure) for (const file of artifactNames) assert.ok(existsSync(output + '/formal/' + file), file);
+        if (operation === 'snapshot' && !startupFailure && !rehearsal) for (const file of artifactNames) assert.ok(existsSync(output + '/formal/' + file), file);
         if (pilot && operation === 'start-app') {
           assert.deepEqual(JSON.parse(readFileSync(output + '/metadata.json', 'utf8')).seedInstrumentation.collectionFailures, []);
           assert.ok(readFileSync(output + '/formal/host.log', 'utf8'));
         }
-        if (operation === 'reduce') writeFileSync(root + '/summary-' + /'reduce' (\d+)/.exec(text)![1] + '.tgz', 'summary');
+        if (operation === 'reduce') {
+          const attempt=Number(/'reduce' (\d+)/.exec(text)![1]), archive=root+'/summary-'+attempt+'.tgz';
+          if(rehearsal) {
+            save('judgment.json',{sustained:true,arm:overheadOrder[attempt-1]});
+            return execute({program:'tar',args:['-czf',archive,'-C',root!,'rehearsal.json','judgment.json']});
+          }
+          writeFileSync(archive,'summary');
+        }
         return ok();
       }
       if (program === 'cp' || args[0]?.endsWith('dms-formal-local.ts') ||
@@ -329,4 +376,54 @@ test('native Ubuntu seed collection uses the system journal and has no Desktop V
   assert.equal(result.hostLog.status,'complete');
   assert.deepEqual(commands,['sh','journalctl']);
   assert.equal(existsSync(path+'/formal/docker-vm'),false);
+});
+
+for(const busy of [70,71])test('formal rehearsal stops between arms unless client CPU passes at '+busy+'%',async t=>{
+  const {config,runtime,events,json,output}=fixture(t,{rehearsal:true,busy});
+  if(busy>70)await assert.rejects(run(config,runtime),/client CPU gate failed/);
+  else assert.equal((await run(config,runtime)).infrastructureFailure,false);
+  assert.deepEqual(events.filter(event=>['inspect C','inspect B','seed','snapshot','restore','switch B','switch C'].includes(event)),
+    ['inspect C','inspect B','seed','snapshot','restore','switch B',...(busy===70?['restore','switch C']:[])]);
+  assert.equal(existsSync(output+'/overhead-comparison.json'),false);
+  const summary=json('summary.json');
+  assert.equal(summary.attempts.length,busy===70?2:1);
+  assert.equal(summary.status,'NOT EVALUATED');
+  assert.equal(summary.reason,'rehearsal');
+  for(const [i,attempt] of summary.attempts.entries()) {
+    assert.equal(attempt.arm,overheadOrder[i]);
+    assert.equal(attempt.clientCpu.withinLimit,busy===70);
+    assert.equal(attempt.clientCpu.mean,busy/100);
+    assert.equal(attempt.label,rehearsalLabel);
+    assert.equal(attempt.acceptance,false);
+    const schedule=json(`attempt-${i+1}/schedule.json`);
+    const expected=shortSchedule(schedule.epoch-15_000,30);
+    assert.equal(schedule.until,expected.until);
+    assert.equal(json(`attempt-${i+1}/client-cpu.json`).from,expected.from);
+    assert.equal(json(`attempt-${i+1}/client-cpu.json`).to,expected.to);
+  }
+  assert.deepEqual(overheadTiming(true,30),{ramp:15,warm:15,core:30,seconds:50});
+  for(const file of readdirSync(output,{recursive:true,encoding:'utf8',withFileTypes:true}).filter(entry=>entry.isFile())) {
+    const path=resolve(file.parentPath,file.name);
+    if(file.name.endsWith('.json')) {
+      const record=JSON.parse(readFileSync(path,'utf8'));
+      assert.equal(record.label,rehearsalLabel,path);
+      assert.equal(record.acceptance,false,path);
+    } else if(file.name.endsWith('.tgz')) {
+      const member=await execute({program:'tar',args:['-xOzf',path,'rehearsal.json']});
+      assert.equal(member.code,0,path);
+      assert.equal(JSON.parse(member.stdout).label,rehearsalLabel,path);
+      assert.equal(JSON.parse(member.stdout).acceptance,false,path);
+    } else if(file.name==='client-cpu.jsonl') {
+      assert.equal(JSON.parse(readFileSync(path,'utf8')).label,rehearsalLabel,path);
+    } else assert.ok(file.name.endsWith(rawRehearsalSuffix),path);
+  }
+  assert.equal(json('cleanup.json').records.length,3);
+});
+
+test('formal rehearsal uses the regular shared start-space floor before image or host setup', async t => {
+  const {config,runtime,events,output}=fixture(t,{rehearsal:true});
+  runtime.startSpace!.freeBytes=()=>299*GiB;
+  await assert.rejects(run(config,runtime),{requiredBytes:300*GiB,observedBytes:299*GiB});
+  assert.deepEqual(events,[]);
+  assert.equal(existsSync(output),false);
 });

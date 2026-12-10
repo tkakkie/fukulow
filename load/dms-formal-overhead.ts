@@ -1,3 +1,4 @@
+import { rehearsalLabel } from './dms-formal-rehearsal.ts';
 import { matchesUbuntuHost, ubuntuRelative } from './dms-formal-platform.ts';
 import { latencyClasses, browsingClasses, type Verdict } from './dms-formal-judgment.ts';
 import { validPlacementConditions } from './dms-formal-placement.ts';
@@ -35,6 +36,8 @@ function regression(baseline:number,candidate:number) {
   return {n:100n*(cn*bd-bn*cd),d:cd*bn,valid:true};
 }
 export function judgeOverhead(arms:OverheadArm[], expectedUbuntu=false) {
+  if(arms.some(arm=>arm.label===rehearsalLabel || arm.conditions?.label===rehearsalLabel || 'formalRehearsal' in arm))
+    return {scenario:'pool-overhead',label:rehearsalLabel,status:'NOT EVALUATED',acceptance:false,reasons:['Rehearsal is never comparison evidence'],rows:[],arms};
   arms=arms.map(a=>({...a,arm:a.arm,metrics:a.metrics ?? {},samples:a.samples ?? {},conditions:a.conditions ?? {},imageDigest:a.imageDigest ?? '',reasons:a.reasons ?? ['Missing arm evidence']}));
   const reasons:string[]=[];
   if(arms.length!==6 || arms.some((a,i)=>a.arm!==overheadOrder[i]))reasons.push('Missing arms or wrong B/C, C/B, B/C order');

@@ -29,7 +29,7 @@ export async function prepareImages(config: Config, checkout: string, exec: Exec
   const build = async (directory: string, role: 'candidate' | 'baseline', target: ImageTarget): Promise<ImagePin> => {
     const source = join(directory, role);
     await checkoutSource(exec, checkout, source, target.revision, true, signal);
-    if (target.patchSha256) await applyBaselinePatch(exec, source, join(checkout, 'load/pool-overhead-baseline.patch'), target.patchSha256, signal);
+    if (target.patchSha256) await applyBaselinePatch(exec, source, join(config.formalRehearsal ? source : checkout, 'load/pool-overhead-baseline.patch'), target.patchSha256, signal);
     const tag = `dm-formal-prebuilt:${randomUUID()}`;
     await docker(prepareBuildArgs(source, tag, target));
     const imageId = await docker(['image', 'inspect', '--format', '{{.Id}}', tag]);
