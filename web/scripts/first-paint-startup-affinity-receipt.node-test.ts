@@ -17,6 +17,7 @@ test('affinity receipt counts checked scope members and threads, excluding proc 
     if (file.endsWith('cpuset.cpus.effective')) return '1,3,5,9,11,13\n'
     if (file.endsWith('cgroup.procs')) return '42\n43\n44\n'
     if (file.endsWith('/49/status')) return missing()
+    if (file.endsWith('/48/status')) return 'Cpus_allowed_list: 1,3,5\n'
     return 'Cpus_allowed_list: 1,3,5,9,11,13\n'
   }
   const list = (file: string) => file.includes('/44/') ? missing() :
@@ -27,5 +28,6 @@ test('affinity receipt counts checked scope members and threads, excluding proc 
   assert.equal(existsSync(path), false)
   recordStartupAffinity(out, 'page-setup', 5, 42, owner, sets796.client, false, undefined, read, list)
   assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { owner, scope: startupCgroup(owner), boundary: 'page-setup',
-    run: 5, worker: process.pid, leader: 42, effectiveCpus: '1,3,5,9,11,13', processCount: 2, threadCount: 3 })
+    run: 5, worker: process.pid, leader: 42, effectiveCpus: '1,3,5,9,11,13', processCount: 2, threadCount: 3,
+    narrowedThreads: [{ pid: 42, thread: 48, cpus: '1,3,5' }] })
 })
