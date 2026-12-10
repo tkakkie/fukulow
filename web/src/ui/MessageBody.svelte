@@ -146,7 +146,13 @@
   }
 
   .ui-message-body__mention--interactive {
-    display: inline;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    vertical-align: baseline;
+    min-width: var(--touch-target);
+    min-height: var(--touch-target);
+    max-width: 100%;
     border: none;
     background: transparent;
     padding: 0;
@@ -155,6 +161,9 @@
     font-weight: var(--font-weight-regular);
     line-height: var(--line-height-message);
     color: var(--link);
+    text-align: left;
+    overflow-wrap: anywhere;
+    word-break: break-word;
     cursor: pointer;
     border-radius: var(--radius-8);
   }

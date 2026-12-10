@@ -329,6 +329,10 @@
   }
 
   .ui-message-row__sender--interactive {
+    align-items: center;
+    min-width: var(--touch-target);
+    min-height: var(--touch-target);
+    max-width: 100%;
     border: none;
     background: transparent;
     padding: 0;

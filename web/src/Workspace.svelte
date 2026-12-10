@@ -355,12 +355,30 @@
     }
   }
 
+  function isAuthorizedPopoverDmHandoff(): boolean {
+    const channelId = s.selectedId
+    if (!channelId || !popoverDmOrigin || !popoverDmOrigin.allowed || !profilePopover) return false
+    if (
+      popoverDmOrigin.token !== profilePopover.token ||
+      popoverDmOrigin.token !== profilePopoverToken ||
+      popoverDmOrigin.organizationId !== currentOrganizationId ||
+      organizationUnavailable
+    ) {
+      return false
+    }
+    return dmState?.selected === channelId || dmState?.recovered === channelId
+  }
+
   $effect(() => {
     void selectedChannelId
     void organizationUnavailable
     session.reactorList?.close()
     reactionPickerTarget = null
-    untrack(() => closeProfilePopover())
+    untrack(() => {
+      if (!isAuthorizedPopoverDmHandoff()) {
+        closeProfilePopover()
+      }
+    })
     session.messageLink?.dismissCopyDialog()
     session.messageEdit?.onNavigate(selectedChannelId)
     session.messageDelete?.onNavigate(selectedChannelId)
@@ -372,17 +390,20 @@
   })
 
   function isProfilePopoverTargetValid(popover: ProfilePopoverTarget): boolean {
+    const dmHandoff = isAuthorizedPopoverDmHandoff()
     if (
       popover.organizationId !== currentOrganizationId ||
       organizationUnavailable ||
-      selectedChannelId !== popover.channelId ||
+      (selectedChannelId !== popover.channelId && !dmHandoff) ||
       (popover.surface === 'main' && (route?.topicId ?? null) !== popover.openTopicId) ||
       searchOpen ||
       (popover.surface === 'reply' &&
-        (activeReplyMessageId !== popover.replyAnchorId || Boolean(currentRepliesState?.moveInvalidated)))
+        ((!dmHandoff && activeReplyMessageId !== popover.replyAnchorId) ||
+          Boolean(currentRepliesState?.moveInvalidated)))
     ) {
       return false
     }
+    if (dmHandoff) return true
     const live = resolveWorkspaceMessage(popover.channelId, popover.messageId)
     return Boolean(live && !live.deleted && (live.topic_id ?? null) === popover.messageTopicId)
   }
@@ -858,6 +879,9 @@
     profilePopoverToken += 1
     profilePopover = null
     profilePopoverDmError = null
+    if (popoverDmOrigin) {
+      popoverDmOrigin.allowed = false
+    }
   }
 
   function handleOpenProfile(
@@ -879,6 +903,9 @@
     }
     profilePopoverToken += 1
     profilePopoverDmError = null
+    if (popoverDmOrigin) {
+      popoverDmOrigin.allowed = false
+    }
     profilePopover = {
       token: profilePopoverToken,
       organizationId: currentOrganizationId,
@@ -962,11 +989,21 @@
       () => startChannels.state.selectedId,
       (id) => {
         if (!dms.state.rows.some(row => row.identity.id === id) || dms.state.recoveryPeer) return
-        if (!origin.allowed || currentOrganizationId !== startOrgId || organizationUnavailable) {
-          if (popoverDmOrigin === origin) popoverDmOrigin = null
+        if (
+          !origin.allowed ||
+          popoverDmOrigin !== origin ||
+          profilePopoverToken !== startToken ||
+          !isProfilePopoverCurrent(startToken, startOrgId) ||
+          currentOrganizationId !== startOrgId ||
+          organizationUnavailable
+        ) {
+          if (popoverDmOrigin === origin) {
+            origin.allowed = false
+            popoverDmOrigin = null
+          }
           return
         }
-        if (popoverDmOrigin === origin) popoverDmOrigin = null
+        popoverDmOrigin = null
         navigated = true
         closeProfilePopover()
         handleSelectChannel(id)
@@ -1005,7 +1042,15 @@
       if (popoverDmOrigin && popoverDmOrigin.organizationId === currentOrganizationId) {
         const origin = popoverDmOrigin
         popoverDmOrigin = null
-        if (!origin.allowed || organizationUnavailable) return
+        if (
+          !origin.allowed ||
+          profilePopoverToken !== origin.token ||
+          !isProfilePopoverCurrent(origin.token, origin.organizationId) ||
+          organizationUnavailable
+        ) {
+          origin.allowed = false
+          return
+        }
         closeProfilePopover()
       }
       handleSelectChannel(id)

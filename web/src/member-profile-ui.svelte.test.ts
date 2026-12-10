@@ -901,4 +901,102 @@ describe('Member profile popover UI and regressions (#1554)', () => {
       membersB.close()
     }
   })
+
+  it('resolves a deactivated Mention target who is not a visible sender via existing author lookup and shows 名前（無効） in the popover', async () => {
+    const orgId = 'org-deact-mention'
+    const chId = 'ch-deact-mention'
+    const selfId = '00000000-0000-4000-8000-000000000071'
+    const senderId = '00000000-0000-4000-8000-000000000072'
+    const deactivatedMentionId = '00000000-0000-4000-8000-000000000073'
+    const msgId = '00000000-0000-4000-8000-000000000771'
+    const hg = record(1, chId).history_generation
+
+    const selfMember: api.Member = { id: selfId, name: 'オーナー', role: 'owner' }
+    const activeSender: api.Member = { id: senderId, name: '現役メンバー', role: 'member' }
+    const msg: api.Message = {
+      ...record(1, chId),
+      id: msgId,
+      sender: senderId,
+      body: `確認 @{member:${deactivatedMentionId}} さん`,
+      mentions: [{ member_id: deactivatedMentionId, name: '退職メンバー' }],
+    }
+
+    const net = fakeNetwork()
+    net.timelines[chId] = ok({
+      authors: { identities: [{ id: senderId, name: '現役メンバー', deactivated: false }] },
+      history_generation: hg,
+      as_of_seq: 1,
+      observed_seq: 1,
+      has_more: false,
+      items: [{ kind: 'message', message: msg, reply_count: 0 }],
+    })
+
+    const lookupCalls: string[][] = []
+    const raw = createSession({
+      selfId,
+      organizationId: orgId,
+      onEnded: () => {},
+      ...net.options(selfId),
+    })
+    const membersCtrl = createMembers(orgId, () => {}, () => {}, {
+      listMembers: async () => ok({ members: [selfMember, activeSender] }),
+      changeRole: async () => ({ ok: false, kind: 'network' }),
+      deactivateMember: async () => ({ ok: false, kind: 'network' }),
+      createInvite: async () => ({ ok: false, kind: 'network' }),
+      lookupAuthors: async (_org, body) => {
+        lookupCalls.push([...body.ids])
+        return ok({
+          identities: body.ids
+            .filter(id => id === deactivatedMentionId)
+            .map(id => ({ id, name: '退職メンバー', deactivated: true })),
+        })
+      },
+      baseUrl: () => 'https://example.test/',
+    }, () => 'owner')
+    await membersCtrl.load()
+
+    net.lists[0].resolve(ok({ history_generation: hg, channels: [channel(chId, 'general')] }))
+    net.socket.onReady()
+    await settle()
+    net.subscribed(chId, 1)
+    await settle()
+
+    const nav = createNavigation(makeBrowser(`/o/${orgId}/c/${chId}`))
+    const wsSession = makeWorkspaceSession(raw, orgId)
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const instance = mount(Workspace, {
+      target: host as unknown as Element,
+      props: {
+        session: wsSession,
+        navigation: nav,
+        members: membersAdapter(membersCtrl),
+        organization: makeOrgIdentity(orgId, '組織DeactMention', selfMember),
+        selectedOrganizationId: orgId,
+      },
+    })
+    try {
+      await settle()
+      flushSync()
+
+      expect(lookupCalls.some(ids => ids.includes(deactivatedMentionId))).toBe(true)
+
+      const mentionBtn = host.querySelector(`[data-message-id="${msgId}"] button.ui-message-body__mention--interactive`)!
+      expect(mentionBtn.textContent).toBe('@退職メンバー')
+      mentionBtn.click()
+      await settle()
+      flushSync()
+
+      const popover = host.querySelector('dialog.ui-profile-popover')!
+      expect(popover.open).toBe(true)
+      expect(popover.querySelector('.ui-profile-popover__name')?.textContent).toBe('退職メンバー（無効）')
+      const buttons = queryAll(popover, 'button').map(b => b.textContent?.trim())
+      expect(buttons).not.toContain('ダイレクトメッセージを開く')
+      expect(buttons).toContain('メンションする')
+    } finally {
+      await unmount(instance)
+      raw.close()
+      membersCtrl.close()
+    }
+  })
 })

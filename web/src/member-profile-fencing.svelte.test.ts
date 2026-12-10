@@ -857,4 +857,165 @@ describe('Member profile popover DM fencing and reactive Composer-disabled state
       membersCtrl.close()
     }
   })
+
+  it('invalidates popover DM origin when closed after canSelect passes before immediate or recovery navigation runs', async () => {
+    vi.useFakeTimers()
+    const orgId = 'org-post-canselect'
+    const chId = 'ch-post-canselect'
+    const selfId = '00000000-0000-4000-8000-000000000061'
+    const peerId = '00000000-0000-4000-8000-000000000062'
+    const mImmId = '00000000-0000-4000-8000-000000000861'
+    const mRecId = '00000000-0000-4000-8000-000000000862'
+    const hg = record(1, chId).history_generation
+
+    const selfMember: api.Member = { id: selfId, name: 'オーナー', role: 'owner' }
+    const peerMember: api.Member = { id: peerId, name: '相手', role: 'member' }
+    const mImm: api.Message = { ...record(1, chId), id: mImmId, sender: peerId, body: '即時競合メッセージ' }
+    const mRec: api.Message = { ...record(2, chId), id: mRecId, sender: peerId, body: '回復競合メッセージ' }
+
+    const net = fakeNetwork()
+    net.timelines[chId] = ok({
+      authors: { identities: [{ id: peerId, name: '相手', deactivated: false }] },
+      history_generation: hg,
+      as_of_seq: 2,
+      observed_seq: 2,
+      has_more: false,
+      items: [
+        { kind: 'message', message: mImm, reply_count: 0 },
+        { kind: 'message', message: mRec, reply_count: 0 },
+      ],
+    })
+
+    let resolvePendingDmOpen: ((r: api.Result<api.Dm>) => void) | null = null
+    let dmListResponse: api.Result<api.DmList> = ok({ history_generation: hg, dms: [], next_cursor: null })
+    const raw = createSession({
+      selfId,
+      organizationId: orgId,
+      onEnded: () => {},
+      ...net.options(selfId),
+      dmsApi: {
+        list: async () => dmListResponse,
+        changes: async () => ok({ dms: [], next_cursor: 'c', caught_up: true }),
+        open: () => new Promise<api.Result<api.Dm>>(resolve => { resolvePendingDmOpen = resolve }),
+      },
+    })
+    const membersCtrl = createMembers(orgId, () => {}, () => {}, {
+      listMembers: async () => ok({ members: [selfMember, peerMember] }),
+      changeRole: async () => ({ ok: false, kind: 'network' }),
+      deactivateMember: async () => ({ ok: false, kind: 'network' }),
+      createInvite: async () => ({ ok: false, kind: 'network' }),
+      lookupAuthors: async () => ok({ identities: [{ id: peerId, name: '相手', deactivated: false }] }),
+      baseUrl: () => 'https://example.test/',
+    }, () => 'owner')
+    await membersCtrl.load()
+
+    net.lists[0].resolve(ok({ history_generation: hg, channels: [channel(chId, 'general')] }))
+    net.socket.onReady()
+    raw.dms.ready()
+    await settle()
+    net.subscribed(chId, 2)
+    await settle()
+
+    const nav = createNavigation(makeBrowser(`/o/${orgId}/c/${chId}`))
+    const wsSession = makeWorkspaceSession(raw, orgId)
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const instance = mount(Workspace, {
+      target: host as unknown as Element,
+      props: {
+        session: wsSession,
+        navigation: nav,
+        members: membersAdapter(membersCtrl),
+        organization: makeOrgIdentity(orgId, '組織PostCanSelect', selfMember),
+        selectedOrganizationId: orgId,
+      },
+    })
+    try {
+      await settle()
+      flushSync()
+
+      const popover = () => host.querySelector('dialog.ui-profile-popover')
+
+      // 1) Immediate path: canSelect passes (origin.allowed = true), then the popover closes
+      // before handleProfileOpenDm's navigation callback executes.
+      host.querySelector(`[data-message-id="${mImmId}"] button.ui-message-row__sender`)!.click()
+      await settle()
+      flushSync()
+      expect(popover()?.open).toBe(true)
+
+      let closedAfterImmediateCanSelect = false
+      const stopImm = raw.dms.subscribe(() => {
+        const state = raw.dms.get()
+        if (!closedAfterImmediateCanSelect && !state.busy && state.selected === 'dm-imm-race') {
+          closedAfterImmediateCanSelect = true
+          // Close the popover via its close button after canSelect passed but before workspace.openDm's callback runs.
+          queryAll(popover()!, 'button').find(b => b.getAttribute('aria-label')?.includes('閉じる'))!.click()
+        }
+      })
+      try {
+        queryAll(popover()!, 'button').find(b => b.textContent?.trim() === 'ダイレクトメッセージを開く')!.click()
+        await settle()
+        resolvePendingDmOpen!(ok(dm('dm-imm-race', { history_generation: hg, peer: { id: peerId, name: '相手', active: true } })))
+        await settle()
+        flushSync()
+      } finally {
+        stopImm()
+      }
+
+      expect(closedAfterImmediateCanSelect).toBe(true)
+      expect(popover()).toBeNull()
+      expect(nav.get().target?.channelId).toBe(chId)
+
+      // Restore channel selection to chId for the recovery subcase.
+      raw.channels.select(chId)
+      await settle()
+      flushSync()
+
+      // 2) Recovery path: canSelect passes (origin.allowed = true), then the popover closes
+      // before the recovery $effect runs.
+      host.querySelector(`[data-message-id="${mRecId}"] button.ui-message-row__sender`)!.click()
+      await settle()
+      flushSync()
+      expect(popover()?.open).toBe(true)
+
+      queryAll(popover()!, 'button').find(b => b.textContent?.trim() === 'ダイレクトメッセージを開く')!.click()
+      await settle()
+      resolvePendingDmOpen!({ ok: false, kind: 'http', status: 500, error: 'internal' })
+      await settle()
+      flushSync()
+      expect(raw.dms.get().recoveryPeer).toBe(peerId)
+      expect(popover()?.open).toBe(true)
+
+      let closedAfterRecoveryCanSelect = false
+      const stopRec = raw.dms.subscribe(() => {
+        const state = raw.dms.get()
+        if (!closedAfterRecoveryCanSelect && state.recovered === 'dm-rec-race') {
+          closedAfterRecoveryCanSelect = true
+          // Close the popover synchronously right after recovered/canSelect ran, before Svelte flushes the recovery $effect.
+          queryAll(popover()!, 'button').find(b => b.getAttribute('aria-label')?.includes('閉じる'))!.click()
+        }
+      })
+      try {
+        dmListResponse = ok({
+          history_generation: hg,
+          dms: [dm('dm-rec-race', { history_generation: hg, peer: { id: peerId, name: '相手', active: true } })],
+          next_cursor: null,
+        })
+        await vi.advanceTimersByTimeAsync(2000)
+        await settle()
+        flushSync()
+      } finally {
+        stopRec()
+      }
+
+      expect(closedAfterRecoveryCanSelect).toBe(true)
+      expect(popover()).toBeNull()
+      expect(nav.get().target?.channelId).toBe(chId)
+    } finally {
+      await unmount(instance)
+      raw.close()
+      membersCtrl.close()
+      vi.useRealTimers()
+    }
+  })
 })
