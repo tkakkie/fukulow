@@ -21,9 +21,17 @@ function slowOnsets(sends: Send[], start: number, duration: number) {
   return slow.flatMap((value, i) => value && !slow[i - 1] ? [start + i * recording.periodMs] : []);
 }
 
+function hasAdjacentTargets(ticks: Tick[]) {
+  let consecutive = 0;
+  for (const [i, tick] of ticks.entries()) {
+    consecutive = ticks[i - 1]?.target === tick.target - recording.periodMs ? consecutive + 1 : 1;
+    if (consecutive >= limits.minSamplesPerBin) return true;
+  }
+  return false;
+}
+
 export function buildBins(sends: Send[], ticks: Tick[], start: number, checkpoints: ReturnType<typeof checkpointPhases>, duration: number) {
   const onsets = slowOnsets(sends, start, duration);
-  const blockerTimes = ticks.filter(t => t.queueing).map(t => t.pgAt);
   const leads = (cause: 'io' | 'cpu') => ticks.filter((tick, i) =>
     tick[cause] && ticks[i - 1]?.target === tick.target - recording.periodMs && !ticks[i - 1][cause]).map(t => t.at);
   const ioLeads = leads('io'), cpuLeads = leads('cpu');
@@ -32,8 +40,9 @@ export function buildBins(sends: Send[], ticks: Tick[], start: number, checkpoin
     const lo = start + age, hi = lo + limits.binMs;
     const measurements = ticks.filter(t => t.at >= lo && t.at < hi);
     const issued = sends.filter(s => s.issued >= lo && s.issued < hi);
-    if (measurements.length < limits.minSamplesPerBin || issued.length < limits.minIssuedPerBin) continue;
+    if (issued.length < limits.minIssuedPerBin || !hasAdjacentTargets(measurements)) continue;
     const timeouts = issued.filter(s => s.outcome === 'timeout');
+    const blockerTimes = measurements.filter(t => t.queueing).map(t => t.pgAt);
     const overlaps = timeouts.filter(s => blockerTimes.some(at => s.issued <= at && at < s.end)).length;
     const starts = onsets.filter(at => at >= lo && at < hi);
     const leadsOnset = (times: number[]) => starts.some(at => times.some(signal => signal < at && signal >= at - limits.leadMs));

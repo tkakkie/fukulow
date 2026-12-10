@@ -47,3 +47,12 @@ test('reconciles refused and non-timeout transport Sends and rejects interrupted
   assert.throws(() => reconcile({...traffic, refused: 2, transportFailures: 1}), /refused Send count/);
   assert.throws(() => reconcile({...traffic, transportFailures: 1}), /other transport failure count/);
 });
+
+test('zero VU points cannot fill a gap between active VU points', () => {
+  const traffic = {attempted: 0, accepted: 0, dropped: 0, timeouts: 0, interrupted: 0, refused: 0, transportFailures: 0};
+  const reconcile = (middleVus: number) => reconcileSends([], [
+    {at, vus: 4}, {at: at + 1500, vus: middleVus}, {at: at + 3000, vus: 4},
+  ], traffic, at, at + 4000, at + 4000);
+  reconcile(4);
+  assert.throws(() => reconcile(0), /missing timed active VUs/);
+});

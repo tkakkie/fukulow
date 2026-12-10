@@ -47,7 +47,7 @@ export function reconcileSends(sends: Send[], points: K6Point[],
     'timed drops differ from k6 summary');
   assert.ok(points.every(point => point.at >= start - recording.baselineMs && point.at <= recordedThrough),
     'k6 metric timestamp outside the recording');
-  const vuTimes = points.filter(point => 'vus' in point && point.at >= start && point.at < arrivalsEnd)
+  const vuTimes = points.filter(point => 'vus' in point && point.vus > 0 && point.at >= start && point.at < arrivalsEnd)
     .map(point => point.at).sort((a, b) => a - b);
   const edges = [start, ...vuTimes, arrivalsEnd];
   assert.ok(vuTimes.length > 0 && edges.slice(1).every((at, i) => at - edges[i] <= 2 * recording.periodMs + recording.maxJitterMs),

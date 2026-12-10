@@ -40,6 +40,14 @@ test('queueing requires blockers within slow request lifetimes and the checkpoin
   assert.equal(buildBins(sends, rows, start, [{...checkpoint, writeStart: start + 4000}], 10)[0].signature.checkpoint, false);
 });
 
+test('blockers in the next bin cannot supply overlap for timed-out Sends in this bin', () => {
+  const nextBinBlockers = ticks([], [0, 1]).slice(2, 4).map(t =>
+    ({...t, at: t.at + 10_000, pgAt: t.pgAt + 10_000, target: t.target + 10_000}));
+  const [bin] = buildBins(sends, [...ticks([], [0, 1]), ...nextBinBlockers], start, [], 20);
+  assert.equal(bin.exposed.queueing, true);
+  assert.equal(bin.signature.queueing, false);
+});
+
 test('one checkpoint observation across a bin edge makes exposure ambiguous', () => {
   const checkpoint = {start: start - 500, writeStart: start - 498, writeEnd: start - 20,
     syncStart: start - 16, syncEnd: start - 2, end: start};
@@ -67,4 +75,10 @@ test('the full slowdown cohort fits inside one checkpoint phase', () => {
 test('discard bins with less than nine adjacent readings or one thousand requests', () => {
   assert.equal(buildBins(sends, ticks([]).slice(0, 10), start, [], 10).length, 0);
   assert.equal(buildBins(sends.slice(0, 999), ticks([]), start, [], 10).length, 0);
+});
+
+test('bin eligibility requires nine consecutive scheduled targets despite observation jitter', () => {
+  const rows = ticks([]).slice(2).map((t, i) => ({...t, at: t.at + i * 5}));
+  assert.equal(buildBins(sends, rows.slice(1), start, [], 10).length, 1);
+  assert.equal(buildBins(sends, rows.filter((_, i) => i !== 4), start, [], 10).length, 0);
 });
