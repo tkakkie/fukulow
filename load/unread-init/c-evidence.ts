@@ -4,7 +4,7 @@ import { enableFrontierTracking } from './frontier-evidence.ts';
 import { accessChannelCount } from './paired-rules.ts';
 import { captureRuntimeRole } from './runtime-role.ts';
 import { assertRoute, frontier, historicalPairs, routeSql, useSnapshot, type CPoint } from './c-fixture.ts';
-import { begin, member, mutation, org, revoke } from './sql.ts';
+import { accessMutation, begin, member, org } from './sql.ts';
 import { positionTables, type RowStats } from './c-accounting.ts';
 
 export function switchState(db: Database, name: string, enabled: boolean) {
@@ -81,8 +81,7 @@ export async function proveInitializerOnClone(db: Database, name: string, p: CPo
   try {
     const role = await captureRuntimeRole(session, 'untimedInitializer', 'pl');
     const before = JSON.parse(db.sql(initializerCounters, name)) as Counters;
-    const sql = p.operation === 'regrant' ? `${revoke}\n${mutation(p)}` : mutation(p);
-    await session.query(`${begin}${sql}; COMMIT; SELECT pg_stat_force_next_flush();`);
+    await session.query(`${begin}${accessMutation(p)}; COMMIT; SELECT pg_stat_force_next_flush();`);
     const after = JSON.parse(db.sql(initializerCounters, name)) as Counters;
     assertInitializer(p, enabled, before, after);
     const route = await captureRoute(session, p, enabled);

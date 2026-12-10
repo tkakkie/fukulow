@@ -1,5 +1,5 @@
 import type { Session } from './database.ts';
-import { begin, org } from './sql.ts';
+import { scopedBegin, org } from './sql.ts';
 
 export const positionTables = ['channel_read_positions', 'topic_read_positions', 'unread_snapshots',
   'unread_snapshot_totals', 'unread_snapshot_own'];
@@ -69,7 +69,7 @@ export async function capturePhase<T>(writer: Session, observer: Session, work: 
   return { result, ...await finish() };
 }
 
-export const setScope = begin.replace("SET LOCAL statement_timeout='850s'; SET LOCAL lock_timeout='840s';", '');
+export const setScope = scopedBegin;
 export const gcChunk = 4096;
 export const gcHoldLimit = 5000;
 export const gcLock = `hashtextextended(${org}::text,142)`;

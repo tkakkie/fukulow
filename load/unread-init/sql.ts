@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs';
 import type { Point } from './model.ts';
 export const org="md5('org')::uuid",member="md5('member-1')::uuid",channel="md5('channel-1')::uuid";
-export const begin=`BEGIN; DO $$ BEGIN PERFORM set_config('fukulow.organization_id',${org}::text,true); END $$; SET LOCAL statement_timeout='850s'; SET LOCAL lock_timeout='840s';`;
+export const scopedBegin = `BEGIN; DO $$ BEGIN PERFORM set_config('fukulow.organization_id',${org}::text,true); END $$; `;
+export const beginWithTimeout = (statementTimeout: '850s' | null = '850s') =>
+  scopedBegin + (statementTimeout ? `SET LOCAL statement_timeout='${statementTimeout}'; ` : '') + "SET LOCAL lock_timeout='840s';";
+export const begin = beginWithTimeout();
 export const barrier=(shared:boolean,channelId=channel)=>`SELECT pg_advisory_xact_lock${shared?'_shared':''}(hashtextextended(${org}::text||'/'||${channelId}::text,135));`;
 export function fixture(point:Point,publicChannels:number) {
   const channels=['join','reactivate'].includes(point.operation)?publicChannels:1;
@@ -32,6 +35,7 @@ export function mutation(p:Point):string {
   }
 }
 export const revoke=`DELETE FROM channel_members WHERE organization_id=${org} AND channel_id=${channel} AND member_id=${member};`;
+export const accessMutation = (p: Point) => p.operation === 'regrant' ? `${revoke}\n${mutation(p)}` : mutation(p);
 export const senderStatement=(channelId=channel,messageId='sender-probe')=>`${barrier(false,channelId)}
 WITH next AS (UPDATE channel_message_sequences SET seq=seq+1 WHERE organization_id=${org} AND channel_id=${channelId} RETURNING seq)
 INSERT INTO messages (organization_id,id,channel_id,seq,sender,client_message_id,body,created_at)

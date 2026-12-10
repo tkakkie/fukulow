@@ -25,7 +25,7 @@ export function requireRuntimeRole(role: RuntimeRole | undefined, session: strin
 }
 
 // Query the backend about to execute the workload, outside its measured window.
-export async function captureRuntimeRole(session: Session, label: string, tracking: FunctionTracking | null = 'none') {
+export async function captureRuntimeRole(session: Pick<Session, 'query'>, label: string, tracking: FunctionTracking | null = 'none') {
   const role: RuntimeRole | undefined = JSON.parse(await session.query(`
 SELECT json_build_object('user',current_user,'bypass',rolbypassrls,'super',rolsuper,
   'owns',(SELECT count(*) FROM pg_class WHERE relowner=r.oid AND relkind IN ('r','p','f')),

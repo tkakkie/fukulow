@@ -8,8 +8,8 @@ import { begin, org } from './sql.ts';
 const eagerPositions = `SELECT channel_id, member_id, topic_id, read_seq, read_ordinal, read_own_ordinal
 FROM topic_read_positions WHERE organization_id=${org}`;
 
-export async function snapshotTopicPositions(reader: Pick<Session, 'query'>, positions = eagerPositions) {
-  await reader.query(`${begin.replace('BEGIN;', 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;')}
+export async function snapshotTopicPositions(reader: Pick<Session, 'query'>, positions = eagerPositions, transaction = begin) {
+  await reader.query(`${transaction.replace('BEGIN;', 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;')}
 DECLARE unread_topic_positions NO SCROLL CURSOR FOR
 SELECT json_build_array(channel_id, member_id, topic_id, read_seq::text, read_ordinal::text, read_own_ordinal::text)
 FROM (${positions}) normalized ORDER BY channel_id, member_id, topic_id;`);
