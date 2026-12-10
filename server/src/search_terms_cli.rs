@@ -3,10 +3,7 @@ use std::ffi::OsString;
 use fukulow_server::messages::search_terms::{
     self, Changes, Failure, Failures, RepairOutcome, Report, VerifyError,
 };
-use sqlx::{
-    ConnectOptions,
-    postgres::{PgConnectOptions, PgPoolOptions},
-};
+use sqlx::{ConnectOptions, postgres::PgPoolOptions};
 use uuid::Uuid;
 
 const USAGE: &str = "Usage: fukulow-server search-terms verify|repair <organization UUID>";
@@ -28,19 +25,19 @@ fn parse(args: &[OsString]) -> Option<(Action, Uuid)> {
     Some((action, Uuid::parse_str(target.to_str()?).ok()?))
 }
 
-#[tokio::main]
 pub(super) async fn execute(args: &[OsString]) -> i32 {
     let Some((action, org)) = parse(args) else {
         eprintln!("{USAGE}");
         return 2;
     };
-    let Ok(url) = super::database_url() else {
-        eprintln!("organization={org} status=error reason=database_url");
-        return 2;
-    };
-    let Ok(options) = url.parse::<PgConnectOptions>() else {
-        eprintln!("organization={org} status=error reason=database_url");
-        return 2;
+    let options = match super::database_url()
+        .and_then(|url| super::database_options(super::DATABASE_URL, &url))
+    {
+        Ok(options) => options,
+        Err(error) => {
+            eprintln!("organization={org} status=error reason=database_url {error}");
+            return 2;
+        }
     };
     let options = options
         .options([
@@ -56,7 +53,9 @@ pub(super) async fn execute(args: &[OsString]) -> i32 {
         .connect_with(options)
         .await
     else {
-        eprintln!("organization={org} status=error reason=database_connection");
+        eprintln!(
+            "organization={org} status=error reason=database_connection; check DATABASE_URL credentials and PostgreSQL availability"
+        );
         return 2;
     };
     let code = match action {

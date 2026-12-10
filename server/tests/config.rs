@@ -70,8 +70,13 @@ fn measured_server_requires_a_new_dedicated_trace_file_in_both_modes() {
         }
         let stderr = startup_stderr(&mut server);
         assert!(stderr.contains("FUKULOW_REVOCATION_TRACE_PATH"), "{stderr}");
+        assert!(
+            stderr.contains("set it to a new file in a writable directory"),
+            "{stderr}"
+        );
         assert!(!stderr.contains("DATABASE_URL"), "{stderr}");
         if with_existing_file {
+            assert!(!stderr.contains(existing.to_str().unwrap()), "{stderr}");
             assert_eq!(std::fs::read_to_string(&existing).unwrap(), "existing logs");
         }
     });
@@ -80,24 +85,20 @@ fn measured_server_requires_a_new_dedicated_trace_file_in_both_modes() {
 
 #[test]
 fn startup_panics_never_echo_payloads_or_secrets() {
-    let stderr = startup_stderr(
-        Command::new(env!("CARGO_BIN_EXE_fukulow-server"))
-            .env_clear()
-            .env(
-                "TOKIO_WORKER_THREADS",
-                "postgres://user:secret-startup-password@localhost/db",
-            )
-            .env("RUST_BACKTRACE", "full"),
-    );
-    for forbidden in [
-        "secret-",
-        "postgres://",
-        "TOKIO_WORKER_THREADS",
-        "panicked",
-        "invalid digit",
-    ] {
-        assert!(!stderr.contains(forbidden), "{stderr}");
+    const CHILD: &str = "FUKULOW_TEST_STARTUP_PANIC_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        fukulow_server::observability::init().unwrap();
+        panic!("postgres://user:secret-startup-password@localhost/db");
     }
+    let output = Command::new(std::env::current_exe().unwrap())
+        .env_clear()
+        .env(CHILD, "1")
+        .env("RUST_BACKTRACE", "full")
+        .args(["--exact", "startup_panics_never_echo_payloads_or_secrets"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
     let event: serde_json::Value = serde_json::from_str(stderr.trim()).unwrap();
     assert_eq!(
         event,
@@ -201,7 +202,7 @@ fn startup_database_diagnostics_never_echo_sensitive_inputs() {
                 Command::new(env!("CARGO_BIN_EXE_fukulow-server"))
                     .env_clear()
                     .args(args)
-                    .env("DATABASE_URL", "secret-invalid-database-url")
+                    .env("DATABASE_URL", "postgres://user:secret-startup-password@localhost/db?sslmode=secret-invalid-mode")
                     .env("FUKULOW_SETUP_TOKEN", "secret-setup-value")
                     .env("POSTGRES_APP_PASSWORD", "secret-role-value"),
             );
@@ -209,6 +210,25 @@ fn startup_database_diagnostics_never_echo_sensitive_inputs() {
             assert!(error.contains("database_failure"), "{error}");
             assert!(error.contains("Database connection failed (diagnostics suppressed); check DATABASE_URL syntax, credentials and PostgreSQL availability"), "{error}");
         },
+    );
+
+    let error = startup_stderr(
+        server_command()
+            .env("DATABASE_URL", "postgres://localhost/unused")
+            .env(
+                "FUKULOW_RECEIPT_PURGE_DATABASE_URL",
+                "postgres://user:secret-purge-password@localhost/db?sslmode=secret-invalid-mode",
+            ),
+    );
+    assert!(error.contains("check FUKULOW_RECEIPT_PURGE_DATABASE_URL syntax, credentials and PostgreSQL availability"), "{error}");
+    assert!(!error.contains("secret-"), "{error}");
+
+    assert_config_error(
+        server_command().env(
+            "DATABASE_URL",
+            "https://user:secret-startup-password@localhost/db",
+        ),
+        "DATABASE_URL is invalid: set a postgres:// or postgresql:// connection URL",
     );
 }
 
@@ -226,9 +246,16 @@ fn roles_command_requires_password_before_connecting_and_rejects_unknown_command
             if let Some(password) = password {
                 command.env("POSTGRES_APP_PASSWORD", password);
             }
+            let problem = if password.is_none() {
+                "missing"
+            } else {
+                "invalid"
+            };
             assert_config_error(
                 &mut command,
-                "POSTGRES_APP_PASSWORD must be set to a nonempty app database password in UTF-8",
+                &format!(
+                    "POSTGRES_APP_PASSWORD is {problem}: set it to a nonempty UTF-8 app database password"
+                ),
             );
         },
     );
@@ -282,9 +309,16 @@ fn startup_requires_setup_token_regardless_of_cookie_security() {
                 assert!(!error.contains("FUKULOW_SETUP_TOKEN"), "{error}");
                 assert!(!error.is_empty());
             } else {
+                let problem = if setup_token.is_none() {
+                    "missing"
+                } else {
+                    "invalid"
+                };
                 assert_eq!(
                     error,
-                    "Error: \"FUKULOW_SETUP_TOKEN must be set to a private, random, nonblank UTF-8 token\"\n"
+                    format!(
+                        "Error: \"FUKULOW_SETUP_TOKEN is {problem}: run `fukulow-server init` for Compose or set a private, random, nonblank UTF-8 token\"\n"
+                    )
                 );
             }
             assert!(!error.contains("setup-token-test-only"));
@@ -316,9 +350,16 @@ fn startup_names_invalid_configuration_without_echoing_values() {
             if let Some(value) = invalid {
                 command.env("DATABASE_URL", value);
             }
+            let problem = if invalid.is_none() {
+                "missing"
+            } else {
+                "invalid"
+            };
             assert_config_error(
                 &mut command,
-                "DATABASE_URL must be set to a PostgreSQL connection URL in UTF-8",
+                &format!(
+                    "DATABASE_URL is {problem}: set a PostgreSQL connection URL in UTF-8 or run `fukulow-server init` for Compose"
+                ),
             );
         });
     }
@@ -330,33 +371,34 @@ fn startup_names_invalid_configuration_without_echoing_values() {
         "FUKULOW_CLIENT_IP_HEADER",
         "FUKULOW_SEND_BURST",
         "FUKULOW_SEND_REFILL_PER_SECOND",
+        "FUKULOW_REACTION_BURST",
+        "FUKULOW_REACTION_REFILL_PER_SECOND",
+        "FUKULOW_ALLOWED_HOST",
+        "FUKULOW_SEARCH_ENGINE",
         "FUKULOW_DB_MAX_CONNECTIONS",
         "FUKULOW_DB_ACQUIRE_TIMEOUT_MS",
+        "FUKULOW_DB_SEND_CONNECTIONS",
+        "FUKULOW_DB_SEND_PREFLIGHT_CONNECTIONS",
+        "FUKULOW_CHANNEL_LIST_CONCURRENCY",
+        "FUKULOW_MEASUREMENT_SNDBUF",
+        "FUKULOW_RECEIPT_PURGE_DATABASE_URL",
     ];
     run_startup_cases(names, |name| {
         assert_config_error(
             server_command()
-                .env("DATABASE_URL", "test-only-invalid-url")
+                .env("DATABASE_URL", "postgres://localhost/unused")
                 .env(name, OsStr::from_bytes(INVALID_UTF8)),
-            &format!("{name} must be valid UTF-8"),
+            &format!("{name} must be valid UTF-8; set it as UTF-8 text or unset it"),
         );
     });
     let diagnostics = [
         (
             "FUKULOW_SETUP_TOKEN",
-            "FUKULOW_SETUP_TOKEN must be set to a private, random, nonblank UTF-8 token",
+            "FUKULOW_SETUP_TOKEN is invalid: run `fukulow-server init` for Compose or set a private, random, nonblank UTF-8 token",
         ),
         (
             "FUKULOW_COOKIE_SECURE",
             "FUKULOW_COOKIE_SECURE must be true or false",
-        ),
-        (
-            "FUKULOW_ALLOWED_HOST",
-            "FUKULOW_ALLOWED_HOST must be valid text",
-        ),
-        (
-            "FUKULOW_SEARCH_ENGINE",
-            "FUKULOW_SEARCH_ENGINE must be disabled or d3r",
         ),
     ];
     run_startup_cases(diagnostics, |(name, diagnostic)| {
@@ -375,6 +417,116 @@ fn startup_names_invalid_configuration_without_echoing_values() {
     );
 }
 
+#[test]
+fn startup_rejects_invalid_runtime_and_measurement_options() {
+    run_startup_cases(
+        [
+            ("TOKIO_WORKER_THREADS", "0"),
+            ("TOKIO_WORKER_THREADS", "1025"),
+            ("TOKIO_WORKER_THREADS", "secret-thread-count"),
+            ("FUKULOW_REVOCATION_MEASUREMENT", "01"),
+            ("FUKULOW_RECEIPT_PURGE_MEASUREMENT", "true"),
+            ("FUKULOW_REVOCATION_TRACE_EVENTS", "00"),
+        ],
+        |(name, value)| {
+            for invalid in [OsStr::new(value), OsStr::from_bytes(INVALID_UTF8)] {
+                let mut command = server_command();
+                if name == "FUKULOW_REVOCATION_TRACE_EVENTS" {
+                    command.env("FUKULOW_REVOCATION_MEASUREMENT", "1");
+                }
+                let stderr = startup_stderr(command.env(name, invalid));
+                let fix = if name == "TOKIO_WORKER_THREADS" {
+                    "must be an integer in 1..=1024; set it to a worker count or unset it"
+                } else {
+                    "must be 0 or 1; correct it or unset it"
+                };
+                assert!(stderr.contains(&format!("{name} {fix}")), "{stderr}");
+                assert!(!stderr.contains("secret-"), "{stderr}");
+                assert!(!stderr.contains("\"event\":\"panic\""), "{stderr}");
+            }
+        },
+    );
+}
+
+#[test]
+fn startup_rejects_invalid_limit_and_search_overrides() {
+    for (name, fix) in [
+        ("FUKULOW_SEND_BURST", "must be an integer from 1 to 1000000"),
+        (
+            "FUKULOW_SEND_REFILL_PER_SECOND",
+            "must be an integer from 1 to 1000000",
+        ),
+        (
+            "FUKULOW_REACTION_BURST",
+            "must be an integer from 1 to 1000000",
+        ),
+        (
+            "FUKULOW_REACTION_REFILL_PER_SECOND",
+            "must be an integer from 1 to 1000000",
+        ),
+        ("FUKULOW_SEARCH_ENGINE", "must be disabled or d3r"),
+    ] {
+        assert_config_error(
+            server_command()
+                .env("DATABASE_URL", "invalid-test-url")
+                .env(name, "secret-invalid-setting"),
+            &format!("{name} {fix}"),
+        );
+    }
+}
+
+#[test]
+fn search_terms_reports_measurement_switch_fix_with_exit_code_two() {
+    for name in [
+        "FUKULOW_REVOCATION_MEASUREMENT",
+        "FUKULOW_RECEIPT_PURGE_MEASUREMENT",
+    ] {
+        for invalid in [
+            OsStr::new("secret-invalid-measurement-switch"),
+            OsStr::from_bytes(INVALID_UTF8),
+        ] {
+            let output = server_command()
+                .args(["search-terms", "verify", &uuid::Uuid::nil().to_string()])
+                .env(name, invalid)
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(output.status.code(), Some(2), "{stderr}");
+            assert!(output.stdout.is_empty());
+            assert_eq!(
+                stderr,
+                format!("{name} must be 0 or 1; correct it or unset it\n")
+            );
+        }
+    }
+}
+
+#[test]
+fn search_terms_reports_database_url_fix_with_exit_code_two() {
+    for (url, fix) in [
+        (
+            None,
+            "DATABASE_URL is missing: set a PostgreSQL connection URL",
+        ),
+        (
+            Some("secret-invalid-database-url"),
+            "check DATABASE_URL syntax, credentials and PostgreSQL availability",
+        ),
+    ] {
+        let mut command = server_command();
+        command.args(["search-terms", "verify", &uuid::Uuid::nil().to_string()]);
+        if let Some(url) = url {
+            command.env("DATABASE_URL", url);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(fix), "{stderr}");
+        assert!(!stderr.contains("secret-"), "{stderr}");
+    }
+}
+
 #[fukulow_test::test]
 async fn startup_names_listener_setting_on_bind_failure(pool: sqlx::PgPool) {
     use sqlx::ConnectOptions;
@@ -387,6 +539,41 @@ async fn startup_names_listener_setting_on_bind_failure(pool: sqlx::PgPool) {
             .env("FUKULOW_ADDR", "secret-config-test-only:invalid-port"),
         "Listener bind failed; set FUKULOW_ADDR to a local host and available port",
     );
+}
+
+#[fukulow_test::test]
+async fn startup_names_receipt_purge_url_for_database_connection_and_role_errors(
+    pool: sqlx::PgPool,
+) {
+    use sqlx::ConnectOptions;
+
+    let test_support::TestPools { admin, app } = test_support::TestPools::new(pool).await;
+    let app_url = app.connect_options().to_url_lossy();
+    let admin_url = admin.connect_options().to_url_lossy();
+    let mut invalid_url = app_url.clone();
+    invalid_url.set_path("/secret-invalid-purge-database");
+    for (url, diagnostic) in [
+        (
+            invalid_url,
+            "check FUKULOW_RECEIPT_PURGE_DATABASE_URL syntax, credentials and PostgreSQL availability",
+        ),
+        (
+            admin_url,
+            "Check FUKULOW_RECEIPT_PURGE_DATABASE_URL: App database role must be a non-superuser",
+        ),
+    ] {
+        let stderr = startup_stderr(
+            server_command()
+                .env("DATABASE_URL", app_url.as_str())
+                .env("FUKULOW_RECEIPT_PURGE_DATABASE_URL", url.as_str()),
+        );
+        assert!(stderr.contains(diagnostic), "{stderr}");
+        assert!(
+            !stderr.contains("secret-invalid-purge-database"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains(url.as_str()), "{stderr}");
+    }
 }
 
 #[fukulow_test::test]
@@ -573,7 +760,7 @@ fn startup_rejects_invalid_pool_configuration_before_database_access() {
                 .env("FUKULOW_DB_MAX_CONNECTIONS", "3")
                 .env("FUKULOW_DB_SEND_CONNECTIONS", send)
                 .env("FUKULOW_DB_SEND_PREFLIGHT_CONNECTIONS", preflight),
-            "FUKULOW_DB_MAX_CONNECTIONS must leave at least one general connection after the send shares",
+            "FUKULOW_DB_MAX_CONNECTIONS must leave at least one general connection; raise it or lower FUKULOW_DB_SEND_CONNECTIONS or FUKULOW_DB_SEND_PREFLIGHT_CONNECTIONS",
         );
     }
 }

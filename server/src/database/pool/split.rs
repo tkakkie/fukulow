@@ -39,7 +39,7 @@ impl PoolSplit {
             .checked_sub(admitted)
             .and_then(|remaining| remaining.checked_sub(preflight))
             .filter(|&remaining| remaining >= 1)
-            .ok_or("FUKULOW_DB_MAX_CONNECTIONS must leave at least one general connection after the send shares")?;
+            .ok_or("FUKULOW_DB_MAX_CONNECTIONS must leave at least one general connection; raise it or lower FUKULOW_DB_SEND_CONNECTIONS or FUKULOW_DB_SEND_PREFLIGHT_CONNECTIONS")?;
         let channel_list_concurrency = match channel_list_concurrency {
             // Explicit values never take the last two general connections (pools of
             // 1 or 2 still allow 1); the default stays at 6 or less.
@@ -49,7 +49,7 @@ impl PoolSplit {
                 .ok()
                 .filter(|value| (1..=general.saturating_sub(2).clamp(1, 32)).contains(value))
                 .ok_or(
-                    "FUKULOW_CHANNEL_LIST_CONCURRENCY must be an integer in 1..=32 that leaves two general connections",
+                    "FUKULOW_CHANNEL_LIST_CONCURRENCY must be an integer in 1..=32 that leaves two general connections; set it to 1 for smaller pools or unset it",
                 )?,
         };
         Ok(Self {

@@ -269,13 +269,13 @@ index f84e83e4..f252647f 100644
      fn drop(&mut self) {
          if self.armed {
 diff --git a/server/src/main.rs b/server/src/main.rs
-index 272be205..b1a9c7f0 100644
+index cbaa2529..ffab1830 100644
 --- a/server/src/main.rs
 +++ b/server/src/main.rs
-@@ -116,10 +116,6 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
-         };
-     fukulow_server::messages::search::validate_writer_metadata(pool).await?;
-     pools.validate_app_roles().await?;
+@@ -160,10 +160,6 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
+         .validate_app_roles()
+         .await
+         .map_err(|error| format!("Check {DATABASE_URL}: {error}"))?;
 -    let pool_metrics = tokio::spawn(fukulow_server::database::report_app_pools_periodically(
 -        pools.clone(),
 -        fukulow_server::observability::watermark_timing_snapshot,
@@ -283,7 +283,7 @@ index 272be205..b1a9c7f0 100644
      fukulow_server::database::validate_migrations(pool).await?;
      fukulow_server::messages::search::validate_writer_parity(pool).await?;
      let listener = tokio::net::TcpListener::bind(&config.addr)
-@@ -173,7 +169,6 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
+@@ -220,7 +216,6 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
          (Some(unread_snapshot_gc), true),
          (Some(reclamation), true),
          (Some(metrics), false),
