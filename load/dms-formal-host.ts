@@ -9,18 +9,19 @@ import { currentGroup, stopRecordedGroups } from './dms-formal-groups.ts';
 import { checked, execute, type Executor } from './dms-formal-exec.ts';
 import { mixedLoad, fixturePairs, type MixedScenario } from './dms-formal-scenarios.ts';
 import { quote } from './dms-formal-config.ts';
-import { statSync, renameSync, chmodSync } from 'node:fs';
+import { statSync, chmodSync } from 'node:fs';
 import { copyVolume, removeCopy } from './dms-formal-copy.ts';
-import { requireHeadroom, HeadroomError, directoryBytes, GiB, summaryLimit, restoreHeadroomBytes } from './dms-formal-storage.ts';
+import { requireHeadroom, HeadroomError, directoryBytes, GiB, restoreHeadroomBytes } from './dms-formal-storage.ts';
 import { captureAppLogs } from './dms-formal-logs.ts';
 import { histogramsSql } from './dms-formal-histograms.ts';
 import { applyBaselinePatch, checkoutSource, toolchainBases } from './dms-formal-source.ts';
 import { localDockerArgs, revisionLabel, type LocalImages } from './dms-formal-images.ts';
 import { overheadOrder } from './dms-formal-overhead.ts';
-import { reportOverheadArm } from './dms-formal-overhead-results.ts';
-import { scaledLoad, localCopy, sha256File, harnessCaddyfile, type LocalLimits } from './dms-formal-local.ts';
-import { reportPilot } from './dms-formal-pilot.ts';
-import { reportAttempt } from './dms-formal-results.ts';
+import { reduceAttempt, retainRaw } from './dms-formal-arm-artifacts.ts';
+import { scaledLoad, localCopy, harnessCaddyfile, type LocalLimits } from './dms-formal-local.ts';
+import { overheadTiming } from './dms-formal-timing.ts';
+import { rehearsalMark } from './dms-formal-rehearsal.ts';
+import { writeRehearsalReceipt } from './dms-formal-rehearsal-artifacts.ts';
 import { failureDetails, restoreSpace, workerLog, writeDiagnostic, type DiagnosticWriter, type ProbeDocker } from './dms-formal-diagnostics.ts';
 import { postgresCommand, seedRehearsal } from './dms-formal-seed-diagnostic.ts';
 import { localPlatform, localHostIdentity, ubuntuMachine, ubuntuRelative, macRelative } from './dms-formal-platform.ts';
@@ -29,7 +30,7 @@ import { localPreflight } from './dms-formal-preflight.ts';
 import { containerCpuArgs } from './harness-core/frequency-container-args.ts';
 import { composePlacement, type Placement } from './slice5/ubuntu-placement.ts';
 import { initPlacementGate, recordPlacement, runUbuntuContainer } from './dms-formal-placement.ts';
-export type HostState = { ubuntuMachine?:string; seedInstrumentation?:true; seedDiagnostic?:boolean; seedBaseline?:boolean; seedRehearsal?:boolean; target?:'local'|'ssh';loadScale?:string;limits:LocalLimits;sourceCheckout?:string;localRoot?:string;pilot?:boolean;pilotSeconds?:number;localImages?:LocalImages;label?:string; overhead?:boolean; patchSha256?:string; id: string; sha: string; role: 'app' | 'db' | 'generator'; mode: 'formal' | 'smoke'; scenario: MixedScenario; appAddress: string; dbAddress: string; dbPassword: string; appPassword: string; setupToken: string; k6: string; postgres: string; caddy: string; nodeVersion: string; generatorTarget:string; attempts:number };
+export type HostState = { ubuntuMachine?:string; seedInstrumentation?:true; seedDiagnostic?:boolean; seedBaseline?:boolean; seedRehearsal?:boolean; target?:'local'|'ssh';loadScale?:string;limits:LocalLimits;sourceCheckout?:string;localRoot?:string;pilot?:boolean;formalRehearsal?:boolean;pilotSeconds?:number;localImages?:LocalImages;label?:string; overhead?:boolean; patchSha256?:string; id: string; sha: string; role: 'app' | 'db' | 'generator'; mode: 'formal' | 'smoke'; scenario: MixedScenario; appAddress: string; dbAddress: string; dbPassword: string; appPassword: string; setupToken: string; k6: string; postgres: string; caddy: string; nodeVersion: string; generatorTarget:string; attempts:number };
 const root = resolve(import.meta.dirname,'../..');
 const statePath = `${root}/state.json`;
 let cleaning = false;
@@ -52,11 +53,11 @@ export const dbPostgresCommand = (s: Pick<HostState,'seedDiagnostic'|'seedBaseli
 export const seedScriptArgs = (s: Pick<HostState,'seedDiagnostic'|'seedBaseline'>, script: string) => instrumentedSeed(s) && script==='dms-formal-seed' ? ['--seed-diagnostic'] : [];
 // The seed size: the formal fixture (10 Organizations, 5,000,000 Messages each), the smoke fixture (1 Organization) and
 // the pilot fixture (10 Organizations) with one Message per DM pair, or the seed diagnostic rehearsal.
-type SeedSizeState = Pick<HostState,'mode'|'pilot'|'seedRehearsal'>;
+type SeedSizeState = Pick<HostState,'mode'|'pilot'|'formalRehearsal'|'seedRehearsal'>;
 export const seedOrganizations = (s: SeedSizeState) => s.seedRehearsal ? seedRehearsal.organizations : s.mode==='smoke' ? 1 : 10;
-export const seedMessagesPerOrganization = (s: SeedSizeState) => s.seedRehearsal ? seedRehearsal.batchesPerOrganization*250*100 : s.mode==='smoke'||s.pilot ? 50000 : 5000000;
+export const seedMessagesPerOrganization = (s: SeedSizeState) => s.seedRehearsal ? seedRehearsal.batchesPerOrganization*250*100 : s.mode==='smoke'||s.pilot||s.formalRehearsal ? 50000 : 5000000;
 // DM_FORMAL_SEED_BATCHES is always set ('' is every batch) so an exported shell value cannot shrink a full-size seed.
-export const seedSizeEnv = (s: SeedSizeState) => ({ DM_FORMAL_SMOKE:s.mode === 'smoke'||s.pilot ? '1' : '0', DM_FORMAL_SEED_ORGS:s.pilot?'10':'', DM_FORMAL_SEED_BATCHES:'',
+export const seedSizeEnv = (s: SeedSizeState) => ({ DM_FORMAL_SMOKE:s.mode === 'smoke'||s.pilot||s.formalRehearsal ? '1' : '0', DM_FORMAL_SEED_ORGS:s.pilot||s.formalRehearsal?'10':'', DM_FORMAL_SEED_BATCHES:'',
   ...(s.seedRehearsal ? { DM_FORMAL_SEED_ORGS:String(seedRehearsal.organizations), DM_FORMAL_SEED_BATCHES:String(seedRehearsal.batchesPerOrganization) } : {}) });
 export { preflightMarks } from './dms-formal-preflight.ts';
 export const buildsBaseline = (s: Pick<HostState,'target'|'overhead'|'pilot'|'seedDiagnostic'>) => s.target!=='local' && !!s.overhead && !s.pilot && !s.seedDiagnostic;
@@ -273,6 +274,13 @@ async function restore(s: HostState, attempt: number) {
   save(`${root}/histograms-before-${attempt}.json`,await sql(s,histogramsSql));
   await sql(s,'SELECT pg_stat_statements_reset();');
 }
+function databaseCpuStat(raw: string) {
+  return Object.fromEntries(['usage_usec', 'nr_throttled', 'throttled_usec'].map(key => {
+    const value = Number(raw.match(new RegExp(`^${key} (\\d+)$`, 'm'))?.[1]);
+    return [key, Number.isSafeInteger(value) ? value : null];
+  }));
+}
+
 async function observe(s: HostState, attempt: number, until: number) {
   const directory = `${root}/attempt-${attempt}`; mkdirSync(directory,{recursive:true,mode:0o700});
   const name = `${s.id}-${s.role}-1`;
@@ -289,7 +297,7 @@ async function observe(s: HostState, attempt: number, until: number) {
         const usage = Number(raw.match(/usage_usec (\d+)/)?.[1]), rss = Number(raw.match(/VmRSS:\s+(\d+)/)?.[1]);
         const identity=s.overhead?await containerIdentity(name):undefined;
         const row = { identity, at:start, intervalMs:previous ? start-previous.at : null, cpu:previous ? (usage-previous.usage)/((start-previous.at)*1000) : null, rssKiB:Number.isFinite(rss) ? rss : null };
-        appendFileSync(`${directory}/resources-${s.role}.jsonl`,JSON.stringify(row)+'\n',{mode:0o600});
+        appendFileSync(`${directory}/resources-${s.role}.jsonl`,JSON.stringify(s.formalRehearsal && s.role==='db'?{...row,cpuStat:databaseCpuStat(raw)}:row)+'\n',{mode:0o600});
         previous = {at:start,usage};
         if(s.role==='db') appendFileSync(`${directory}/db-activity.jsonl`, JSON.stringify({at:start,activity:JSON.parse(await sql(s,"SELECT json_build_object('connections',count(*),'active',count(*) FILTER(WHERE state='active'),'lockWaiters',count(*) FILTER(WHERE wait_event_type='Lock')) FROM pg_stat_activity WHERE usename='fukulow_app';"))})+'\n',{mode:0o600});
       } catch { appendFileSync(`${directory}/resource-errors-${s.role}.jsonl`,JSON.stringify({at:start})+'\n',{mode:0o600}); }
@@ -303,8 +311,7 @@ async function observe(s: HostState, attempt: number, until: number) {
 async function generators(s: HostState, attempt: number, epoch: number) {
   const directory = `${root}/attempt-${attempt}`; mkdirSync(directory,{recursive:true,mode:0o700});
   const smoke = s.mode === 'smoke', orgs = smoke ? 1 : 10, load=scaledLoad(s.loadScale);
-  const ramp=s.pilot?15:300,warm=s.pilot?15:300,core=s.pilot?s.pilotSeconds!:300;
-  const seconds=s.pilot?warm+core+5:605;
+  const { ramp, warm, core, seconds } = overheadTiming(!!(s.pilot || s.formalRehearsal), s.pilotSeconds!);
   const starts = Array<number>(11).fill(epoch);
   save(`${directory}/window-starts.json`,starts);
   requireHeadroom(root,s.mode==='smoke'||s.target==='local'?2*GiB:100*GiB);
@@ -342,7 +349,7 @@ async function generators(s: HostState, attempt: number, epoch: number) {
   } finally {clearInterval(monitor);}
   save(`${directory}/exits.json`,results);
   const arm=s.pilot?'C':overheadOrder[attempt-1];
-  if(s.overhead)save(`${directory}/overhead-context.json`,{target:s.target,label:s.label,...(s.ubuntuMachine?{ubuntuMachine:s.ubuntuMachine}:{}),loadScale:load.factor,load,pilot:s.pilot,arm,sha:s.sha,patchSha256:s.patchSha256,expectedRevision:arm==='B'?s.localImages?.baseline?.revision ?? s.sha:s.sha,expectedImage:s.target==='local'?image(s,arm):JSON.parse(readFileSync(root+'/overhead-images.json','utf8'))[arm],epoch,window:{from:epoch+(ramp+warm)*1000,to:epoch+(ramp+warm+core)*1000},generatorBefore,generatorAfter:await generatorObservation(s),generator:{fixtures:Object.fromEntries(Array.from({length:11},(_,i)=>{const path=i===10?'deep.json':'formal/org-'+i+'.json';return [path,createHash('sha256').update(readFileSync(root+'/'+path)).digest('hex')];})),configurations,host:s.target==='local'?localHostIdentity(localPlatform()):await command('cat',['/etc/machine-id']),node:await command('node',['--version']),docker:await docker(['version','--format','{{json .}}']),k6:await docker(['image','inspect','--format','{{.Id}}',s.k6]),settings:{...load,scenario:'main',ramp,warm,core,seconds},harness:createHash('sha256').update(readFileSync(root+'/harness.tgz')).digest('hex')},toolchains:JSON.parse(readFileSync(root+'/source-toolchains.json','utf8'))});
+  if(s.overhead)save(`${directory}/overhead-context.json`,{target:s.target,label:s.label,...(s.ubuntuMachine?{ubuntuMachine:s.ubuntuMachine}:{}),loadScale:load.factor,load,pilot:s.pilot,...(s.formalRehearsal?rehearsalMark:{}),arm,sha:s.sha,patchSha256:s.patchSha256,expectedRevision:arm==='B'?s.localImages?.baseline?.revision ?? s.sha:s.sha,expectedImage:s.target==='local'?image(s,arm):JSON.parse(readFileSync(root+'/overhead-images.json','utf8'))[arm],epoch,window:{from:epoch+(ramp+warm)*1000,to:epoch+(ramp+warm+core)*1000},generatorBefore,generatorAfter:await generatorObservation(s),generator:{fixtures:Object.fromEntries(Array.from({length:11},(_,i)=>{const path=i===10?'deep.json':'formal/org-'+i+'.json';return [path,createHash('sha256').update(readFileSync(root+'/'+path)).digest('hex')];})),configurations,host:s.target==='local'?localHostIdentity(localPlatform()):await command('cat',['/etc/machine-id']),node:await command('node',['--version']),docker:await docker(['version','--format','{{json .}}']),k6:await docker(['image','inspect','--format','{{.Id}}',s.k6]),settings:{...load,scenario:'main',ramp,warm,core,seconds},harness:createHash('sha256').update(readFileSync(root+'/harness.tgz')).digest('hex')},toolchains:JSON.parse(readFileSync(root+'/source-toolchains.json','utf8'))});
   if(storageFault) {save(`${directory}/storage-failure.json`,{failed:true,operation:'generator-storage-monitor'});throw new Error('Generator storage budget/headroom failed');}
   const drained = { attempted:0, succeeded:0, failed:0 };
   for (const {shard} of results) {
@@ -450,39 +457,6 @@ async function ship(s: HostState, attempt: number) {
   for(const file of readdirSync(directory).filter(file=>!file.startsWith('durable')))await command('scp',['-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',directory+'/'+file,s.generatorTarget+':'+directory+'/'+file],120000);
 }
 
-async function reduce(s: HostState, attempt: number) {
-  const directory=`${root}/attempt-${attempt}`;
-  requireHeadroom(root,directoryBytes(directory)+(s.mode==='smoke'||s.target==='local'?GiB:20*GiB));
-  await command('gzip',['-df',directory+'/durable.jsonl.gz'],900000);
-  if(s.pilot)await reportPilot(directory,s.ubuntuMachine?ubuntuRelative:undefined);else if(s.overhead)await reportOverheadArm(directory,execute,s.label);else {
-    const report=await reportAttempt(directory,s.mode,s.target==='local'?command=>execute({...command,env:{...process.env,DM_FORMAL_TARGET:'local',...(s.ubuntuMachine?{DM_FORMAL_LABEL:ubuntuRelative}:{})}}):execute,s.scenario);
-    if(s.target==='local') {
-      save(directory+'/judgment.json',{...report,label:s.ubuntuMachine?ubuntuRelative:macRelative,acceptance:false});
-      save(directory+'/judgment.md',readFileSync(directory+'/judgment.md','utf8').replace(/^NON-ACCEPTANCE/,s.ubuntuMachine?ubuntuRelative:macRelative));
-    }
-  }
-  rmSync(directory+'/ledger-buckets',{recursive:true,force:true});
-  await command('tar',['-czf',`${root}/raw-${attempt}.tgz.tmp`,'-C',directory,...readdirSync(directory).filter(file=>file!=='extended' && !file.startsWith('organization-'))],1800000);
-  renameSync(`${root}/raw-${attempt}.tgz.tmp`,`${root}/raw-${attempt}.tgz`);
-  const archive=`${root}/raw-${attempt}.tgz`;
-  const hash=await fileHash(s,archive);
-  save(directory+'/manifest.json',{reductionHost:s.generatorTarget,rawPath:archive,rawBytes:statSync(archive).size,sha256:hash.split(' ')[0],retention:s.ubuntuMachine?'Until operator deletes local raw evidence; raw download opt-in':'Until operator deletes VM; raw download opt-in'});
-  await command('tar',['-czf',`${root}/summary-${attempt}.tgz`,'-C',directory,...['judgment.json','judgment.md','manifest.json','combined.json'].filter(file=>existsSync(directory+'/'+file))],120000);
-  if(statSync(`${root}/summary-${attempt}.tgz`).size>summaryLimit)throw new Error('Summary exceeds 32 MiB transfer budget');
-  rmSync(directory,{recursive:true,force:true});
-}
-
-async function retainRaw(s: HostState, attempt: number) {
-  const directory=`${root}/attempt-${attempt}`,archive=`${root}/raw-${attempt}.tgz`;
-  if(existsSync(directory) && !existsSync(archive)) {
-    requireHeadroom(root,directoryBytes(directory)+GiB);
-    await command('tar',['-czf',archive+'.tmp','-C',directory,'.'],1800000);
-    renameSync(archive+'.tmp',archive);
-    save(`${root}/raw-${attempt}-manifest.json`,{rawPath:archive,rawBytes:statSync(archive).size,sha256:(await fileHash(s,archive)).split(' ')[0],incompleteAttempt:true});
-    rmSync(directory,{recursive:true,force:true});
-  }
-}
-
 async function stopGenerators(s: HostState) {
   const ids=(await docker(['ps','-aq','--filter',`label=dm-formal=${s.id}`,...(s.target==='local'?['--filter',`name=${s.id}-k6-`]:[])])).split(/\s+/).filter(Boolean);
   if(ids.length)await docker(['rm','-f',...ids]);
@@ -513,7 +487,9 @@ async function main() {
   const pidFile=`${root}/worker-${process.pid}.pid`;save(pidFile,String(currentGroup()));
   // Keep ownership records after exit for independent cleanup.
   switch(phase) {
-    case 'preflight': console.log(JSON.stringify(await preflight(s))); break;
+    case 'preflight':
+      if(s.formalRehearsal)writeRehearsalReceipt(root);
+      console.log(JSON.stringify(await preflight(s))); break;
     case 'rtt': return checkRtt(s);
     case 'build': return build(s);
     case 'stage-local-images': return stageLocalImages(s);
@@ -527,9 +503,9 @@ async function main() {
     case 'stop-copy': await removeCopy(execute,`${s.id}-copy-${attempt}`); break;
     case 'ship': return ship(s,attempt);
     case 'overhead-arm': return startOverheadArm(s,attempt);
-    case 'reduce': return reduce(s,attempt);
+    case 'reduce': return reduceAttempt(root,s,attempt,s.formalRehearsal?image(s,overheadOrder[attempt-1]):undefined);
     case 'restore': await restore(s,attempt); break;
-    case 'retain-raw': return retainRaw(s,attempt);
+    case 'retain-raw': return retainRaw(root,s,attempt);
     case 'stop-app': await docker(['stop','--time','75',`${s.id}-app-1`]); break;
     case 'start-app': return restartApp(s,attempt);
     case 'observe': await observe(s,attempt,epoch); break;
@@ -586,9 +562,4 @@ async function recordBuildToolchains() {
     versions[kind+'Image']=await docker(['image','inspect','--format','{{.Id}}',pin]);
   }
   save(path,{...record,build:versions});
-}
-
-async function fileHash(s:HostState,path:string) {
-  if(s.target!=='local')return command('sha256sum',[path],600000);
-  return sha256File(path);
 }

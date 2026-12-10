@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {waitEdges,occupancyEdges,parseProductionPoolLine,productionPoolEvidence,type PoolRetention} from './dms-formal-pool.ts';
+import {waitEdges,occupancyEdges,parseProductionPoolLine,pilotPoolReasons,productionPoolEvidence,type PoolRetention} from './dms-formal-pool.ts';
 import {judge} from './dms-formal-judgment.ts';
 const from=Date.parse('2026-11-15T00:00:00Z'),to=from+20000;
 const retained:PoolRetention={complete:true,startedAt:from-1000,endedAt:to+1000};
@@ -92,11 +92,15 @@ test('production pool parser rejects instrumented and malformed lines',async()=>
   assert.match(productionPoolEvidence(['{}'],0,1000,{complete:true,startedAt:0,endedAt:1000}).reasons.join(),/Missing pool_stats/);
 });
 
-test('production v2 and general v3 preserve v1 judgement inputs', () => {
-  const legacy = fixture();
-  const v2: ReturnType<typeof fixture> = legacy.map(row => ({ ...row, fields: { ...row.fields, version: 2,
+function v2Rows(rows: ReturnType<typeof fixture>): ReturnType<typeof fixture> {
+  return rows.map(row => ({ ...row, fields: { ...row.fields, version: 2,
     sample_started_unix_ms: Date.parse(row.timestamp) - 1, checkout_in_use: 8,
     checkout_in_use_peak: 100, acquire_in_flight_peak: 640, peak_counts_valid: true, watermark_bins_json: '[0,32]' } }));
+}
+
+test('production v2 and general v3 preserve v1 judgement inputs', () => {
+  const legacy = fixture();
+  const v2 = v2Rows(legacy);
   const { version: v1Version, ...v1Inputs } = evaluate(legacy);
   const { version: v2Version, ...v2Inputs } = evaluate(v2);
   const v3 = v2.map(row => ({ ...row, fields: { ...row.fields, version: 3, pool: 'general' } }));
@@ -126,4 +130,34 @@ test('production v2 and general v3 preserve v1 judgement inputs', () => {
   }
   v2[4].fields.sample_sequence = 1;
   assert.match(evaluate(v2).reasons.join(), /restart/);
+});
+
+const pilotPools = ['general', 'send_preflight', 'send_admitted'] as const;
+type PilotPool = typeof pilotPools[number];
+function pilotStream(pool: PilotPool, activePool?: PilotPool) {
+  return v2Rows(fixture(pool === activePool ? [1000] : [])).map(row => ({
+    ...row, fields: { ...row.fields, version: 3, pool },
+  }));
+}
+const pilotReasons = (rows: ReturnType<typeof fixture>) =>
+  pilotPoolReasons(rows.map(row => JSON.stringify(row)), from, to, retained);
+
+for (const missing of pilotPools) {
+  test('pilot rejects a missing v3 ' + missing + ' stream', () => {
+    const remaining = pilotPools.filter(pool => pool !== missing);
+    const activePool = remaining[0];
+    assert.deepEqual(pilotReasons(pilotPools.flatMap(pool => pilotStream(pool, activePool))), []);
+    assert.deepEqual(pilotReasons(remaining.flatMap(pool => pilotStream(pool, activePool))),
+      [missing + ': Missing pool_stats lines']);
+  });
+}
+
+test('pilot rejects mixed pool_stats versions across streams', () => {
+  const rows = pilotPools.flatMap(pool => pilotStream(pool, 'send_admitted'));
+  assert.deepEqual(pilotReasons([...rows, ...v2Rows(fixture())]), ['Mixed pool_stats versions']);
+});
+
+test('pilot rejects three complete v3 streams with zero acquisitions', () => {
+  assert.deepEqual(pilotReasons(pilotPools.flatMap(pool => pilotStream(pool))),
+    ['Zero acquisitions in measurement window']);
 });

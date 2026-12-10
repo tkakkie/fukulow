@@ -8,6 +8,7 @@ import { macRelative, matchesUbuntuHost, ubuntuRelative } from './dms-formal-pla
 import { ubuntuGeneratorAddress } from './dms-formal-network.ts';
 import { overheadClasses, type OverheadArm } from './dms-formal-overhead.ts';
 import { placementConditions, servicePlacementConditions } from './dms-formal-placement.ts';
+import { rehearsalLabel } from './dms-formal-rehearsal.ts';
 import { PlacementError } from './slice5/ubuntu-placement.ts';
 
 export function retainedLog(path:string,manifest:{bytes?:number;complete?:boolean}) {
@@ -32,6 +33,7 @@ export async function reportOverheadArm(directory:string,exec:Executor,label='FO
   const read=(name:string)=>JSON.parse(readFileSync(directory+'/'+name,'utf8'));
   try {
     const context=read('overhead-context.json'),{from,to}=context.window,load=scaledLoad(context.loadScale);
+    if(context.formalRehearsal || context.label===rehearsalLabel)throw new Error('Rehearsal is never comparison evidence');
     if(context.pilot)throw new Error('Pilot is never comparison evidence');
     const ubuntu=context.label===ubuntuRelative;
     if((label===ubuntuRelative || ubuntu || context.ubuntuMachine!==undefined) && (!ubuntu || label!==context.label || context.target!=='local'))
