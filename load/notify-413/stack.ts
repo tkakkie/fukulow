@@ -21,8 +21,19 @@ export function stack(kit: string, dir: string, pin: string, project: string, wo
   const site = '{$FUKULOW_DOMAIN:localhost} {\n';
   const position = source.lastIndexOf(site);
   if (position < 0) throw new Error('Production Caddy site not found');
-  writeFileSync(caddy, source.slice(0, position + site.length) + '\tlog {\n\t\toutput stdout\n\t\tformat json\n\t}\n' +
-    source.slice(position + site.length));
+  const accessLog = [
+    '\tlog {',
+    '\t\toutput stdout',
+    '\t\tformat filter {',
+    '\t\t\twrap json',
+    '\t\t\trequest>headers>Cookie delete',
+    '\t\t\trequest>headers>Authorization delete',
+    '\t\t\tresp_headers delete',
+    '\t\t}',
+    '\t}',
+    '',
+  ].join('\n');
+  writeFileSync(caddy, source.slice(0, position + site.length) + accessLog + source.slice(position + site.length));
   const setupToken = randomBytes(32).toString('hex');
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, DOCKER_HOST: process.env.DOCKER_HOST, DOCKER_CONTEXT: process.env.DOCKER_CONTEXT,
     FUKULOW_VERSION: 'notify413', FUKULOW_DOMAIN: 'localhost', FUKULOW_SETUP_TOKEN: setupToken,

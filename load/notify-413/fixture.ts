@@ -38,7 +38,7 @@ export async function fixture(stack: Stack, direct: string, block: Block) {
   const channels = Array.from({ length: publicCount }, (_, i) => id(`channel/${i}`));
   const burstChannel = block.cell === 'burst' ? channels[burstChannelIndex] : undefined;
   const rows = members.map(({ member, email, token }, i) =>
-    `(${sqlUuid(member)},'${email}','Fixture Member ${i}',sha256(convert_to('${token}','UTF8')))`);
+    `(${sqlUuid(member)},'${email}','Fixture Member ${i}',decode('${createHash('sha256').update(token).digest('hex')}','hex'))`);
   stack.sql(`BEGIN;
     CREATE TEMP TABLE notify_members AS SELECT * FROM (VALUES ${rows.join(',')}) AS t(id,email,name,token_hash);
     INSERT INTO accounts(id,email,password_hash)

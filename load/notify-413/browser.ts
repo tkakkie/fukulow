@@ -34,11 +34,13 @@ export async function setupPages(browser: Browser, kit: string, origin: string, 
     const context = await browser.newContext({ ignoreHTTPSErrors: true, permissions: ['notifications'],
       viewport: { width: 1280, height: 900 } });
     contexts.push(context);
+    // Playwright request errors can include cookies and Session tags in their call logs.
     const signedIn = await context.request.post(origin + '/api/v1/session', {
       data: { email: member.email, password: member.password }, timeout: 15_000,
-    });
+    }).catch(() => { throw new Error('Member sign-in request failed'); });
     if (!signedIn.ok()) throw new Error(`Member sign-in returned ${signedIn.status()}`);
-    const me = await context.request.get(`${origin}/api/v1/orgs/${fixture.org}/me`, { timeout: 15_000 });
+    const me = await context.request.get(`${origin}/api/v1/orgs/${fixture.org}/me`, { timeout: 15_000 })
+      .catch(() => { throw new Error('Member identity request failed'); });
     const identity = me.ok() ? await me.json() as { member?: { id: string; role: string } } : undefined;
     if (identity?.member?.id !== member.member || identity.member.role !== 'member') throw new Error('Distinct Member sign-in did not verify');
 

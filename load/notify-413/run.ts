@@ -65,7 +65,7 @@ if (import.meta.main) {
       boundary.guard();
       projects.add(project);
       try {
-        const evidence = await measureBlock({ block, stack: runtime, kit, dir, owner, chromium,
+        const evidence = await measureBlock({ block, stack: runtime, kit, owner, chromium,
           signal: stop.signal, guard: boundary.guard, record: row => add(join(dir, 'writer.jsonl'), row) });
         add(raw, evidence);
         if (evidence.crashes || evidence.problems.length || evidence.onSchedule * 100 < evidence.planned * 99) {

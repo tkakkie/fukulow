@@ -30,6 +30,7 @@ const chain = parseQueue(JSON.stringify({
     gate: [process.execPath, 'load/harness-core/boot-796.ts', 'check', '--measurement-user', userInfo().username],
     command: startupCommand([process.execPath, 'load/notify-413/run.ts', mode, kit, out, goFile], name, 'linux'),
     env: { NOTIFY413_SCOPE: name, NOTIFY413_GO_SHA256: sha256(readFileSync(goFile)), DBUS_SESSION_BUS_ADDRESS: 'disabled:',
+      DEBUG: '', PWDEBUG: '', NODE_DEBUG: '',
       PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH ?? join(kit, 'browsers') },
   }],
 }));

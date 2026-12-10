@@ -1,5 +1,3 @@
-import { rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { bounded } from '../startup-1367-diag/browser-deadline.ts';
 import type { browserHost } from './browser-driver.ts';
@@ -34,20 +32,16 @@ export function networkWidths(page: Page): Width[] {
   });
 }
 
-export async function measureBlock(options: { block: Block; stack: Stack; kit: string; dir: string; owner: string; signal: AbortSignal;
+export async function measureBlock(options: { block: Block; stack: Stack; kit: string; owner: string; signal: AbortSignal;
   chromium: Awaited<ReturnType<typeof browserHost>>; guard: () => void; record: (data: object) => void }): Promise<BlockEvidence> {
-  const { block, stack, kit, dir, owner, signal, chromium, guard, record } = options;
+  const { block, stack, kit, owner, signal, chromium, guard, record } = options;
   const { origin, direct, cgroup } = stack.start();
   signal.throwIfAborted();
   const seeded = await fixture(stack, direct, block);
-  const writersPath = join(dir, 'writer-private.json');
-  writeFileSync(writersPath, JSON.stringify(seeded.bot), { mode: 0o600, flag: 'wx' });
-  const bot = writer(kit, direct, writersPath, signal);
+  const bot = writer(kit, direct, JSON.stringify(seeded.bot), signal);
   try {
     await bot.ready();
     record({ writerPlacement: bot.verify(owner) });
-    // The writer only opens the fixture at launch.
-    rmSync(writersPath);
     const browser = await setupPages(chromium.browser, kit, origin, seeded, block, signal);
     try {
       await chromium.affinity?.('page-setup', block.ordinal);
@@ -105,8 +99,5 @@ export async function measureBlock(options: { block: Block; stack: Stack; kit: s
         server: { cpuSeconds: cpu, durationMs, access: access.access, statements: sql },
       };
     } finally { await browser.close(); }
-  } finally {
-    try { await bot.close(); }
-    finally { rmSync(writersPath, { force: true }); }
-  }
+  } finally { await bot.close(); }
 }
