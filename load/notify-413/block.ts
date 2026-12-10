@@ -2,7 +2,9 @@ import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { bounded } from '../startup-1367-diag/browser-deadline.ts';
-import { setupPages, type browserHost } from './browser.ts';
+import type { browserHost } from './browser-driver.ts';
+import { setupPages } from './browser.ts';
+import { burstPathProblems } from './burst-path.ts';
 import { committedCreates } from './creates.ts';
 import type { BlockEvidence, Page, Width } from './evidence.ts';
 import { fixture } from './fixture.ts';
@@ -78,6 +80,7 @@ export async function measureBlock(options: { block: Block; stack: Stack; kit: s
       const access = accessLogs(stack.accessLog(start - 30_000), pages, start);
       const result = committedCreates(stack.sql, seeded);
       const problems = [...browser.problems, ...access.problems, ...result.problems];
+      if (block.cell === 'burst') problems.push(...burstPathProblems(block, start, seeded.open, seeded.burstChannel, result.creates, pages));
       const counted = new Set<number>();
       const sendMs: number[] = [];
       let onSchedule = 0;
@@ -95,7 +98,7 @@ export async function measureBlock(options: { block: Block; stack: Stack; kit: s
       }
       if (counted.size !== seeded.schedule.length) problems.push('Missing native writer receipts');
       record({ sends: bot.receipts, committed: result.committed, org: seeded.org,
-        watch: seeded.open, channels: seeded.channels, pageMembers: seeded.pages.map(page => page.member) });
+        watch: seeded.open, burstChannel: seeded.burstChannel, channels: seeded.channels, pageMembers: seeded.pages.map(page => page.member) });
       return {
         block, start, planned: seeded.schedule.length, onSchedule, sendMs, creates: result.creates, pages,
         crashes: browser.crashes(), problems, gates: { cooldown: true, pinning: true, hostBusy: true },

@@ -6,8 +6,9 @@ import { verifyContainer } from '../slice5/ubuntu-placement.ts';
 import { placementGateCommand, placementGateFile, placementGateMount } from '../slice5/placement-gate.ts';
 import { command } from './process.ts';
 import { cgroupParent, checkComposePlacement, checkLiveQuota, serviceCpus, services, type Service } from './placement.ts';
+import { appTag } from './plan.ts';
 
-export const workloadKey = 'io.fukulow.notify413';
+export const workloadLabel = 'io.fukulow.notify413';
 
 export function stack(kit: string, dir: string, pin: string, project: string, workload: string, record: (row: object) => void) {
   const runtime = join(kit, 'runtime');
@@ -30,7 +31,7 @@ export function stack(kit: string, dir: string, pin: string, project: string, wo
     'compose', '--env-file', '/dev/null', '--project-directory', runtime, '--project-name', project, '--profile', 'caddy',
     '-f', base, '-f', override, ...args,
   ], { env, input, timeout }).trim();
-  const image = 'fukulow-notify-413:0527dbf2';
+  const image = appTag;
   const runArgs = ['up', '-d', '--no-build', '--pull', 'never'];
   const wait = ['--wait', '--wait-timeout', '120'];
   const id = (service: Service) => dc(['ps', '--all', '-q', service]);

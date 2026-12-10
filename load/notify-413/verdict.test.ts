@@ -19,12 +19,26 @@ const measurement = (block: ReturnType<typeof plan>[number]): BlockEvidence => {
 };
 const data = () => plan('smoke').map(measurement);
 const judge = (blocks: BlockEvidence[]) => verdict('smoke', blocks);
+const observedReads = [{ id: '1', page: 0, channel: 'C', status: 200, ms: 1 }, { id: '2', page: 0, status: 200, ms: 1 }];
 
 test('accepts complete AB coverage and an eligible Create with one legitimate dispatch', () => {
   const rows = data();
   rows[1].creates.push(create);
   rows[1].pages[0].notices.push(notice);
+  rows[1].server.access.push(...observedReads);
   assert.equal(judge(rows).status, 'PASS');
+});
+
+test('an eligible ON cell fails criterion 3 or 6 when its corresponding route has no reads', () => {
+  for (const [index, criterion] of ([3, 6] as const).entries()) {
+    const rows = data();
+    rows[1].creates.push(create);
+    rows[1].pages[0].notices.push(notice);
+    rows[1].server.access.push(observedReads[1 - index]);
+    const outcome = judge(rows);
+    assert.equal(outcome.status, 'FAIL');
+    assert.equal(outcome.cells[0].checks[criterion], false);
+  }
 });
 
 test('criterion 1 rejects two in-flight or queued requests independently', () => {
@@ -81,13 +95,17 @@ test('criterion 5 marks each invalidity INVALID and accepts exactly 99 percent',
   for (const change of mutate) {
     const rows = data();
     change(rows[3]);
-    assert.equal(judge(rows).status, 'INVALID');
+    const result = judge(rows);
+    assert.equal(result.status, 'INVALID');
+    assert.deepEqual(result.cells, []);
   }
   const rows = data();
   rows[3].onSchedule = 198;
   assert.equal(judge(rows).status, 'PASS');
   rows.pop();
-  assert.equal(judge(rows).status, 'INVALID');
+  const result = judge(rows);
+  assert.equal(result.status, 'INVALID');
+  assert.deepEqual(result.cells, []);
 });
 
 test('criterion 6 rejects each client aggregation and server load violation', () => {
@@ -117,6 +135,7 @@ test('criterion 6 rejects each client aggregation and server load violation', ()
 test('criterion 7 counts a same-page has_more tail as allowed, even in steady', () => {
   const rows = data();
   rows[1].creates.push(create);
+  rows[1].server.access.push(...observedReads);
   rows[1].pages[0].reads.push({ ...makeRead('C'), hasMore: true, floor: 52, skipped: { last: 50, floor: 52 } });
   const outcome = judge(rows);
   assert.equal(outcome.status, 'PASS');

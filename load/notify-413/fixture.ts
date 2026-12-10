@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { seed, slots, writers, type Block } from './plan.ts';
+import { burstChannelIndex, openChannelIndex, seed, slots, writers, type Block } from './plan.ts';
 import type { Stack } from './stack.ts';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -36,6 +36,7 @@ export async function fixture(stack: Stack, direct: string, block: Block) {
   const pages = members.slice(writers);
   const publicCount = block.channels - Number(block.cell === 'steady');
   const channels = Array.from({ length: publicCount }, (_, i) => id(`channel/${i}`));
+  const burstChannel = block.cell === 'burst' ? channels[burstChannelIndex] : undefined;
   const rows = members.map(({ member, email, token }, i) =>
     `(${sqlUuid(member)},'${email}','Fixture Member ${i}',sha256(convert_to('${token}','UTF8')))`);
   stack.sql(`BEGIN;
@@ -47,6 +48,9 @@ export async function fixture(stack: Stack, direct: string, block: Block) {
     INSERT INTO account_sessions(account_id,token_hash) SELECT id,token_hash FROM notify_members;
     INSERT INTO channels(organization_id,id,name,visibility) VALUES ${channels.map((channel, i) =>
       `(${scope},${sqlUuid(channel)},'fixture-${String(i).padStart(2, '0')}','public')`).join(',')};
+    ${burstChannel ? `INSERT INTO channel_members(organization_id,channel_id,member_id,membership_revision)
+      SELECT u.organization_id,${sqlUuid(burstChannel)},u.id,u.membership_revision
+      FROM users u JOIN notify_members m ON m.id=u.id WHERE u.organization_id=${scope};` : ''}
     COMMIT;`);
   if (block.cell === 'steady') {
     for (const [index, page] of pages.entries()) {
@@ -69,7 +73,7 @@ export async function fixture(stack: Stack, direct: string, block: Block) {
   });
   const pageFixtures = pages.map(({ member, email }, index) => ({ member, email, password,
     channels: [...channels.slice(0, publicCount), ...(block.cell === 'steady' ? [channels[publicCount + index]] : [])] }));
-  return { org, open: channels[0], channels, pages: pageFixtures, schedule,
+  return { org, open: channels[openChannelIndex], burstChannel, channels, pages: pageFixtures, schedule,
     bot: { organization: org, generation, lanes: lanes.filter(lane => lane.slots.length) } };
 }
 export type Fixture = Awaited<ReturnType<typeof fixture>>;

@@ -52,7 +52,7 @@ export function verdict(mode: Mode, blocks: BlockEvidence[], runProblems: string
   const expected = plan(mode);
   const errors = [...runProblems];
   if (blocks.length !== expected.length) errors.push('Missing or extra blocks');
-  const rows = blocks.map((row, i) => {
+  blocks.forEach((row, i) => {
     const { block } = row;
     const problems = [...row.problems];
     if (JSON.stringify(block) !== JSON.stringify(expected[i])) problems.push('Block differs from the registered sequence');
@@ -64,23 +64,31 @@ export function verdict(mode: Mode, blocks: BlockEvidence[], runProblems: string
     if (!Number.isFinite(row.server.cpuSeconds) || row.server.cpuSeconds < 0 || !Number.isFinite(row.server.durationMs) ||
         row.server.durationMs < block.durationMs || row.sendMs.length < row.onSchedule) problems.push('Incomplete server or send evidence');
     errors.push(...problems.map(problem => `${block.cell}/${block.ordinal} ${problem}`));
-    return { block, delivery: delivery(row.creates, row.pages, block.arm === 'ON'),
-      pages: row.pages.map(page => ({ id: page.id, bounds: pageBounds(page), reads: readCounts(row, page) })) };
   });
+  if (errors.length) return { status: 'INVALID', criterion5: false, errors, cells: [], blocks: [] };
+
+  const rows = blocks.map(row => ({
+    block: row.block, delivery: delivery(row.creates, row.pages, row.block.arm === 'ON'),
+    pages: row.pages.map(page => ({ id: page.id, bounds: pageBounds(page), reads: readCounts(row, page) })),
+  }));
   const checks = cells.map(cell => {
     const selected = rows.filter(row => row.block.cell === cell);
     const pages = selected.flatMap(row => row.pages);
-    const off = summarizeArm(blocks.filter(row => row.block.cell === cell), 'OFF');
-    const on = summarizeArm(blocks.filter(row => row.block.cell === cell), 'ON');
+    const cellBlocks = blocks.filter(row => row.block.cell === cell);
+    const off = summarizeArm(cellBlocks, 'OFF');
+    const on = summarizeArm(cellBlocks, 'ON');
+    const eligible = cellBlocks.some(row => row.block.arm === 'ON' &&
+      row.creates.some(create => create.eligible.some(id => id !== create.sender && row.pages.some(page => page.id === id))));
     const omissions = selected.reduce((sum, row) => sum + row.delivery.allowed, 0);
     const bounded = (width: { inFlight: number; queued: number }) => width.inFlight <= 1 && width.queued <= 1;
     const checks = {
       1: pages.every(page => Object.values(page.bounds.channels).every(bounded)),
       2: pages.every(page => page.reads.bursts.every(burst => burst.events <= burst.eventLimit)),
-      3: ratio(on.sendP95, off.sendP95, 1.05) && ratio(on.sendP99, off.sendP99, 1.10) &&
+      3: (!eligible || on.events.requests > 0) && ratio(on.sendP95, off.sendP95, 1.05) && ratio(on.sendP99, off.sendP99, 1.10) &&
         [off.events, on.events].every(read => limit(read.p95Ms, 250) && read.http5xx === 0 && read.http429 === 0),
       4: selected.every(row => row.delivery.pass),
-      6: selected.every(row => row.pages.every(page => bounded(page.bounds.me) && page.reads.bursts.every(burst => burst.me <= 2))) &&
+      6: (!eligible || on.me.requests > 0) &&
+        selected.every(row => row.pages.every(page => bounded(page.bounds.me) && page.reads.bursts.every(burst => burst.me <= 2))) &&
         (['OFF', 'ON'] as const).every(arm => {
           const pageTotals = new Map<string, { me: number; batches: number }>();
           for (const row of selected.filter(row => row.block.arm === arm)) for (const page of row.pages) {
@@ -96,6 +104,6 @@ export function verdict(mode: Mode, blocks: BlockEvidence[], runProblems: string
     };
     return { cell, checks, off, on, omissions, expectedZeroOmissions: cell !== 'burst' };
   });
-  return { status: errors.length ? 'INVALID' : checks.every(row => Object.values(row.checks).every(Boolean)) ? 'PASS' : 'FAIL',
-    criterion5: errors.length === 0, errors, cells: checks, blocks: rows };
+  return { status: checks.every(row => Object.values(row.checks).every(Boolean)) ? 'PASS' : 'FAIL',
+    criterion5: true, errors, cells: checks, blocks: rows };
 }

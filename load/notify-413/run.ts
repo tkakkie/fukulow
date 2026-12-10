@@ -4,7 +4,7 @@ import { outsideCheckout } from '../harness-core/checkout.ts';
 import { sha256, readSealed } from '../harness-core/sealed-jsonl.ts';
 import { createBrowserOutput } from '../startup-1367-diag/browser-host.ts';
 import { bounded } from '../startup-1367-diag/browser-deadline.ts';
-import { browserHost } from './browser.ts';
+import { browserHost } from './browser-driver.ts';
 import { measureBlock } from './block.ts';
 import type { BlockEvidence } from './evidence.ts';
 import { host } from './host.ts';
@@ -12,7 +12,7 @@ import { readKit } from './kit.ts';
 import { args, readGo } from './options.ts';
 import { appCommit, label, plan, seed } from './plan.ts';
 import { root } from './process.ts';
-import { stack, workloadKey } from './stack.ts';
+import { stack, workloadLabel } from './stack.ts';
 import { verdict } from './verdict.ts';
 import { artifactHashes } from './seal.ts';
 
@@ -45,7 +45,7 @@ if (import.meta.main) {
   try {
     const pin = readKit(kit);
     record({ pin, node: process.versions.node });
-    boundary = await host(`${workloadKey}=${owner}`, projects, out, stop.signal, record);
+    boundary = await host(`${workloadLabel}=${owner}`, projects, out, stop.signal, record);
     boundary.snapshot();
     phase = 'Chromium setup';
     unconfirmed = true;
@@ -60,7 +60,7 @@ if (import.meta.main) {
       const dir = join(out, `${block.cell}-${block.ordinal}-${block.arm.toLowerCase()}`);
       mkdirSync(dir);
       const project = `notify413-${boundary.claim.session.slice(0, 8)}-${block.cell}-${block.ordinal}`;
-      const runtime = stack(kit, dir, pin.image, project, `${workloadKey}=${owner}`,
+      const runtime = stack(kit, dir, pin.image, project, `${workloadLabel}=${owner}`,
         row => record({ block, ...row }));
       boundary.guard();
       projects.add(project);

@@ -1,4 +1,5 @@
 import type { Create, Page } from './evidence.ts';
+import { pageSize } from './plan.ts';
 
 export function delivery(creates: Create[], pages: Page[], enabled: boolean) {
   const expected = new Map(creates.map(create => [JSON.stringify([create.org, create.channel, create.seq]), create]));
@@ -8,8 +9,9 @@ export function delivery(creates: Create[], pages: Page[], enabled: boolean) {
     const skips = new Map<string, { last: number; floor: number }[]>();
     for (const read of page.reads) {
       if (!read.skipped) continue;
-      if (read.hasMore !== true || read.events !== 50 || !read.channel || read.skipped.last !== read.last || read.skipped.floor !== read.floor ||
-          !(read.skipped.floor > read.skipped.last)) {
+      if (read.hasMore !== true || read.events !== pageSize || !read.channel || read.last === undefined ||
+          read.floor == null || !(read.skipped.last >= read.last && read.skipped.floor <= read.floor &&
+          read.skipped.floor > read.skipped.last)) {
         invalidSkip++;
         continue;
       }

@@ -92,9 +92,16 @@ export function browserSpy(pageIndex: number) {
       if (!id) throw new Error('Observer missed expected fetch');
       return id;
     },
-    floor(id: string, floor: number, skipThrough?: number, last?: number) {
+    notificationRead(channel: string) {
+      const id = observer.latest(channel);
+      getRead(id).notification = true;
+      return id;
+    },
+    floor(id: string, floor: number) { getRead(id).floor = floor; },
+    accepted(id: string, floor: number, beforeSkip: number, skipThrough?: number) {
       const read = getRead(id);
-      if (skipThrough !== undefined && last !== undefined && skipThrough > last) read.skipped = { last, floor: skipThrough };
+      read.accepted = true;
+      if (skipThrough !== undefined && skipThrough > beforeSkip) read.skipped = { last: beforeSkip, floor: skipThrough };
       read.floor = floor;
     },
     gate(id: string, candidates: number) {
@@ -112,9 +119,7 @@ export function browserSpy(pageIndex: number) {
       hidden: document.visibilityState === 'hidden' && document.hidden, granted: Notification.permission === 'granted' }),
   };
   Object.assign(globalThis, { __notify413: observer });
+  return observer;
 }
 
-export type Spy = {
-  snapshot(): { reads: Read[]; notices: Notice[]; widths: Width[]; baselines: [string, { floor: number; read: number }][];
-    batches: Batch[]; errors: string[]; hidden: boolean; granted: boolean };
-};
+export type Spy = ReturnType<typeof browserSpy>;

@@ -5,12 +5,15 @@ export type Notice = { at: number; tag: string | null; data: { organizationId?: 
 export type Read = {
   id: string; at: number; end: number | null; status: number | null;
   channel?: string; after?: number; last?: number; hasMore?: boolean; floor?: number | null; events?: number;
+  notification?: boolean; accepted?: boolean;
   skipped?: { last: number; floor: number }; gated?: number;
 };
 export type Width = { channel?: string; inFlight: number; queued: number };
 export type Batch = { id: string; candidates: number; dispatched: number };
+export type BurstSocket = { activity: number[]; subscribed: boolean; creates: number };
 export type Page = {
   id: string; channels: string[]; reads: Read[]; widths: Width[]; notices: Notice[]; batches: Batch[];
+  burstSocket?: BurstSocket;
 };
 export type Access = { id: string; page: number; channel?: string; status: number; ms: number; at?: number; end?: number; gated?: number };
 export type Statement = { queryid: string; query: string; calls: number; total_exec_time: number };

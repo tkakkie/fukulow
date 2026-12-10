@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cells, plan, slots } from './plan.ts';
+import { burstChannelIndex, cells, openChannelIndex, plan, slots } from './plan.ts';
 
 test('formal plan runs the registered cells, block sizes and ABAB interleave', () => {
   for (const cell of cells) {
@@ -17,10 +17,11 @@ test('formal plan runs the registered cells, block sizes and ABAB interleave', (
     } else if (cell === 'burst') {
       assert.equal(block.bursts, 6);
       assert.equal(sends.length, 1200);
+      assert.notEqual(burstChannelIndex, openChannelIndex);
       sends.forEach((slot, i) => {
         assert.equal(slot.atMs, Math.floor(i / 200) * 60_000 + i % 200 * 5);
         assert.equal(slot.kind, 'mention');
-        assert.equal(slot.channel, 0);
+        assert.equal(slot.channel, burstChannelIndex);
       });
     } else {
       assert.equal(block.durationMs, 300_000);

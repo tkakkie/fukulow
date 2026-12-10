@@ -42,7 +42,7 @@ export function instrument(root: string) {
   ]);
   edit(root, 'web/src/notification-delivery.ts', [
     ['type EventPage = { events: NotificationEvent[]; skipThrough?: number }',
-      'type EventPage = { events: NotificationEvent[]; skipThrough?: number; traceId: string; last: number }'],
+      'type EventPage = { events: NotificationEvent[]; skipThrough?: number; traceId: string }'],
     ['    const positions = new WasmNotificationPositions(row.as_of_seq)',
       `    const positions = new WasmNotificationPositions(row.as_of_seq)
     ${trace}.baseline(id, row.as_of_seq, row.read_seq)`],
@@ -51,16 +51,15 @@ export function instrument(root: string) {
     ['        const result = await options.readEvents(id, { after_seq: after, history_generation: history, limit: PAGE_SIZE },\n          signal, () => current() && lifetime === issued && !signal.aborted)',
       `        const pending = options.readEvents(id, { after_seq: after, history_generation: history, limit: PAGE_SIZE },
           signal, () => current() && lifetime === issued && !signal.aborted)
-        const traceId = ${trace}.latest(id)
+        const traceId = ${trace}.notificationRead(id)
         const result = await pending
         if (active && lifetime === issued && !signal.aborted) ${trace}.floor(traceId, positions.floor())`],
     ['skipThrough: page.has_more ? Math.max(watermark, last) : undefined',
-      'skipThrough: page.has_more ? Math.max(watermark, last) : undefined, traceId, last'],
+      'skipThrough: page.has_more ? Math.max(watermark, last) : undefined, traceId'],
     ['        if (page.skipThrough !== undefined) positions.advance(page.skipThrough)',
       `        const beforeSkip = positions.floor()
         if (page.skipThrough !== undefined) positions.advance(page.skipThrough)
-        const floor = positions.floor()
-        ${trace}.floor(page.traceId, floor, floor > beforeSkip ? floor : undefined, page.last)`],
+        ${trace}.accepted(page.traceId, positions.floor(), beforeSkip, page.skipThrough)`],
   ]);
   edit(root, 'web/src/notification-session.ts', [
     ['  const sessionCheck = createActivityTarget<(() => void)[]>({',

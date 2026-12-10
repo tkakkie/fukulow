@@ -1,26 +1,12 @@
-import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { startupChromium } from '../../web/scripts/first-paint-startup-chromium.ts';
 import { bounded } from '../startup-1367-diag/browser-deadline.ts';
+import type { Browser } from './browser-driver.ts';
 import { browserSpy, type Spy } from './browser-spy.ts';
+import type { BurstSocket } from './evidence.ts';
 import type { Fixture } from './fixture.ts';
 import type { Block } from './plan.ts';
-import { root } from './process.ts';
-
-type Playwright = typeof import('../../web/node_modules/@playwright/test/index.js');
-const webRequire = createRequire(join(root, 'web/package.json'));
-
-export async function browserHost(output: string, owner: string, invalid: (error: unknown) => Promise<void>) {
-  const { chromium } = webRequire('@playwright/test') as Playwright;
-  const launcher = startupChromium(output, { owner, directory: output }, invalid);
-  const browser = await chromium.launch({ ...launcher.options, args: [launcher.marker] });
-  try { await launcher.verifyAffinity?.('after-launch'); }
-  catch (error) { await browser.close(); throw error; }
-  return { browser, affinity: launcher.verifyAffinity, close: () => launcher.close(browser) };
-}
-type Browser = Awaited<ReturnType<typeof browserHost>>['browser'];
 
 const mime: Record<string, string> = { js: 'application/javascript', css: 'text/css', wasm: 'application/wasm',
   svg: 'image/svg+xml', woff2: 'font/woff2', png: 'image/png' };
@@ -32,6 +18,7 @@ export async function setupPages(browser: Browser, kit: string, origin: string, 
   browser.on('disconnected', onDisconnect);
   const contexts: Awaited<ReturnType<Browser['newContext']>>[] = [];
   const pages: Awaited<ReturnType<(typeof contexts)[number]['newPage']>>[] = [];
+  const burstSockets: BurstSocket[] = [];
   const problems: string[] = [];
   const index = readFileSync(join(kit, 'observer/index.html'));
   const assets = new Map<string, Buffer>();
@@ -52,7 +39,7 @@ export async function setupPages(browser: Browser, kit: string, origin: string, 
     });
     if (!signedIn.ok()) throw new Error(`Member sign-in returned ${signedIn.status()}`);
     const me = await context.request.get(`${origin}/api/v1/orgs/${fixture.org}/me`, { timeout: 15_000 });
-    const identity = me.ok() ? await me.json() : undefined;
+    const identity = me.ok() ? await me.json() as { member?: { id: string; role: string } } : undefined;
     if (identity?.member?.id !== member.member || identity.member.role !== 'member') throw new Error('Distinct Member sign-in did not verify');
 
     await context.addInitScript(browserSpy, pageIndex);
@@ -71,6 +58,8 @@ export async function setupPages(browser: Browser, kit: string, origin: string, 
     });
     const page = await context.newPage();
     pages[pageIndex] = page;
+    const burstSocket: BurstSocket = { activity: [], subscribed: false, creates: 0 };
+    burstSockets[pageIndex] = burstSocket;
     page.on('crash', () => { crashes++; });
     page.on('close', () => { if (!closing) crashes++; });
     page.on('pageerror', () => { problems.push(`Page ${pageIndex} uncaught script error`); });
@@ -83,6 +72,10 @@ export async function setupPages(browser: Browser, kit: string, origin: string, 
           const frame = JSON.parse(String(payload));
           if (frame.type === 'subscribed' && frame.channel_id === fixture.open) subscribed = true;
           if (frame.type === 'activity_ready') ready = true;
+          if (!fixture.burstChannel) return;
+          if (frame.type === 'channel_activity' && frame.channel_id === fixture.burstChannel) burstSocket.activity.push(frame.seq);
+          if (frame.type === 'subscribed' && frame.channel_id === fixture.burstChannel) burstSocket.subscribed = true;
+          if (frame.type === 'message' && frame.kind === 'create' && frame.message?.channel_id === fixture.burstChannel) burstSocket.creates++;
         } catch { problems.push(`Page ${pageIndex} unreadable WebSocket frame`); }
       });
     });
@@ -132,7 +125,8 @@ export async function setupPages(browser: Browser, kit: string, origin: string, 
         }
         return { id: fixture.pages[i].member, channels: fixture.pages[i].channels, reads, widths: captured.widths,
           notices: captured.notices.filter(notice => notice.at >= start),
-          batches: captured.batches.filter(batch => ids.has(batch.id)) };
+          batches: captured.batches.filter(batch => ids.has(batch.id)),
+          ...(fixture.burstChannel && { burstSocket: burstSockets[i] }) };
       }));
     },
   };

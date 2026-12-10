@@ -1,4 +1,5 @@
-export const appCommit = '0527dbf2bce4f47f375214dfefb34bc2bf3cd4b7';
+export const appCommit = '5ffc2b20fe737fac66afffe12be7c393e1d57a49';
+export const appTag = `fukulow-notify-413:${appCommit.slice(0, 8)}`;
 export const seed = 'notify-413-v1';
 export const label = 'REHEARSAL / NOT EVIDENCE';
 export const cells = ['steady', 'burst', 'fan-out'] as const;
@@ -20,12 +21,14 @@ export type Slot = { atMs: number; writer: number; channel: number; kind: 'dm' |
 export const writers = 200;
 export const burstIntervalMs = 60_000;
 export const pageSize = 50;
+export const openChannelIndex = 0;
+export const burstChannelIndex = 1;
 
 export function slots(block: Block): Slot[] {
   if (block.cell === 'burst') {
     return Array.from({ length: block.bursts * 200 }, (_, i) => ({
       atMs: Math.floor(i / 200) * burstIntervalMs + (i % 200) * 5, writer: i % 200,
-      channel: 0, kind: 'mention', burst: Math.floor(i / 200),
+      channel: burstChannelIndex, kind: 'mention', burst: Math.floor(i / 200),
     }));
   }
   if (block.cell === 'fan-out') {

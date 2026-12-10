@@ -11,7 +11,7 @@ import { cooldown, diskGiB, requireHost } from './host.ts';
 import { readKit } from './kit.ts';
 import { args, readGo } from './options.ts';
 import { root } from './process.ts';
-import { workloadKey } from './stack.ts';
+import { workloadLabel } from './stack.ts';
 
 const [mode, kit, out, goFile, hostBusy, ...extra] = process.argv.slice(2);
 if (!hostBusy || !isUbuntuHostBusy(hostBusy) || extra.length) throw new Error('queue.ts <mode> <kit> <new-output> <go.json> <runs/HOST-BUSY>');
@@ -26,7 +26,7 @@ const chainDir = join(kit, 'chain-' + mode);
 const chain = parseQueue(JSON.stringify({
   name, chainDir, hostBusy, jobs: [{
     name, issue: 413, go, worktree: root, commit: pin.harness, out, minFreeGiB: diskGiB,
-    workloadLabel: workloadKey, requireHost, cooldown, thermalSampleSeconds: 5,
+    workloadLabel, requireHost, cooldown, thermalSampleSeconds: 5,
     gate: [process.execPath, 'load/harness-core/boot-796.ts', 'check', '--measurement-user', userInfo().username],
     command: startupCommand([process.execPath, 'load/notify-413/run.ts', mode, kit, out, goFile], name, 'linux'),
     env: { NOTIFY413_SCOPE: name, NOTIFY413_GO_SHA256: sha256(readFileSync(goFile)), DBUS_SESSION_BUS_ADDRESS: 'disabled:',

@@ -4,12 +4,11 @@ import { assertPinned } from '../harness-core/host.ts';
 import { harnessHashes } from '../harness-core/provenance.ts';
 import { sha256 } from '../harness-core/sealed-jsonl.ts';
 import { imageId } from '../first-paint-1487/image-environment.ts';
-import { appCommit, plan, seed } from './plan.ts';
+import { appCommit, appTag, plan, seed } from './plan.ts';
 import { archive, command, git, root } from './process.ts';
 import { instrument, prepareBot } from './instrument.ts';
 
-const appTag = 'fukulow-notify-413:0527dbf2';
-const observerTag = 'fukulow-notify-413:observer-0527dbf2';
+const observerTag = `fukulow-notify-413:observer-${appCommit.slice(0, 8)}`;
 const revisionLabel = 'org.opencontainers.image.revision';
 const file = (name: string) => readFileSync(join(import.meta.dirname, name), 'utf8');
 const hashes = (dir: string) => harnessHashes(readdirSync(dir, { recursive: true, encoding: 'utf8' })
