@@ -99,8 +99,10 @@ On Ubuntu the supervisor creates a run-specific systemd scope in
 `fukulow796.slice` with the #796 client CPUs. The kernel constrains every
 process in the scope, including short-lived helpers. The browser worker
 verifies thread affinity after Chromium launch, at page setup, after each
-capture, and before closing Chromium. The worker appends successful checks to
-each cell's `chromium-affinity.jsonl` at these boundaries. During scored
+capture, and before closing Chromium. The scope and process leaders must match
+the client CPUs exactly. Other threads may use a non-empty subset. The worker
+appends successful checks and narrowed threads to each cell's
+`chromium-affinity.jsonl` at these boundaries. During scored
 windows the five-second monitor checks host conditions only. A failed affinity check marks the
 matrix `INVALID`. macOS uses process group teardown.
 

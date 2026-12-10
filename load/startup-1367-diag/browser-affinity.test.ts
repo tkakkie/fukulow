@@ -31,12 +31,27 @@ test('matching browser affinity includes every owned child and thread', () => {
   ])
 })
 
-for (const target of [10, 21, 30, 40]) {
+for (const target of [10, 30, 40]) {
   test(`the guard rejects an affinity mismatch on thread ${target}`, () => {
     assert.throws(() => verifyChromiumAffinity(10, 'test', cpus, readers((_pid, thread) => thread === target ? '1,3' : '1,3,5')),
-      new RegExp(`thread ${target}: expected 1,3,5, got 1,3`))
+      new RegExp(`PID ${target} thread ${target}: expected 1,3,5, got 1,3`))
   })
 }
+
+test('the guard reports a non-leader thread narrowed to a subset', () => {
+  assert.deepEqual(verifyChromiumAffinity(10, 'test', cpus, readers((_pid, thread) => thread === 21 ? '3,1' : '1,3,5')),
+    [{ pid: 20, thread: 21, cpus: '1,3' }])
+})
+
+test('the guard rejects an affinity mismatch on thread 21', () => {
+  assert.throws(() => verifyChromiumAffinity(10, 'test', cpus, readers((_pid, thread) => thread === 21 ? '1,6' : '1,3,5')),
+    /PID 20 thread 21: expected a non-empty subset of 1,3,5, got 1,6/)
+})
+
+test('the guard rejects an empty non-leader affinity', () => {
+  assert.throws(() => verifyChromiumAffinity(10, 'test', cpus, readers((_pid, thread) => thread === 21 ? '' : '1,3,5')),
+    /PID 20 thread 21: expected a non-empty subset of 1,3,5, got \(empty\)/)
+})
 
 test('the guard rejects an unreadable affinity or missing browser and tolerates an exited child', () => {
   const io = readers()

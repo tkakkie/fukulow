@@ -16,7 +16,7 @@ export function recordStartupAffinity(output: string, boundary: AffinityBoundary
   const processes = new Set<string>()
   let threadCount = 0
   let effectiveCpus = ''
-  verify(leader, owner, cpus, {
+  const narrowedThreads = verify(leader, owner, cpus, {
     list,
     read(path) {
       const value = path === cpusetPath && inject ? '0\n' : read(path)
@@ -32,6 +32,6 @@ export function recordStartupAffinity(output: string, boundary: AffinityBoundary
   if (!processes.has(String(leader)) || !effectiveCpus) throw new Error('Incomplete Chromium affinity scan')
   appendFileSync(join(output, affinityReceiptFile), JSON.stringify({
     owner, scope, boundary, run, worker: process.pid, leader, effectiveCpus,
-    processCount: processes.size, threadCount,
+    processCount: processes.size, threadCount, narrowedThreads,
   }) + '\n')
 }
