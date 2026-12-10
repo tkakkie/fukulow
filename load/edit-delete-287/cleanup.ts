@@ -8,9 +8,13 @@ export function ownedProject(owner: string, run = docker) {
   if (!/^[a-f0-9-]{36}$/.test(owner)) throw new Error('Invalid project owner');
   const label = `${projectLabel}=${owner}`;
   const ids = (kind: typeof kinds[number]) => run([kind, 'ls', '-q',
-    ...(kind === 'container' ? ['-a'] : []), '--filter', `label=${label}`]).split('\n').filter(Boolean);
+    ...(kind === 'container' ? ['-a', '--no-trunc'] : []), '--filter', `label=${label}`]).split('\n').filter(Boolean);
   return {
     label, ids,
+    foreignRunningContainers() {
+      const owned = new Set(ids('container'));
+      return run(['ps', '--no-trunc', '-q']).split('\n').filter(id => id && !owned.has(id));
+    },
     assertEmpty() {
       if (kinds.some(kind => ids(kind).length)) throw new Error(`Project resources remain for ${label}`);
     },
