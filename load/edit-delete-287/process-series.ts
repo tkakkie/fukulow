@@ -7,6 +7,8 @@ import { waitUntil } from './wait-until.ts';
 
 export type Tick = {scheduled: number; started: number; finished: number; values: number[] | null};
 type Probe = () => Promise<number[]>;
+export const peakSampleMs = 100;
+export const processSampleMs = 1000;
 
 export function counter(text: string, name: string, unit = '') {
   const found = text.split('\n').map(line => line.trim().split(/\s+/)).find(([label]) => label === name);

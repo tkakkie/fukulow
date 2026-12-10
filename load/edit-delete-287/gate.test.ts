@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { sha256 } from '../harness-core/sealed-jsonl.ts';
 import { readEvidence, rehearsalLabel, requireFormalApproval } from './gate.ts';
 import { correctnessBlocks, judge, type Round } from './judge.ts';
@@ -73,4 +77,30 @@ test('G7 fails on InvalidEditedAt in sealed response samples even when the saved
   for (const key of ['dbStateMatches', 'responseEditedAtMismatch', 'editedAtMismatch'] as const) {
     assert.equal(g7({checks: {...checks, 'G6-mixed': {...passed, [key]: undefined}}}), 'NOT EVALUATED', key);
   }
+});
+
+test('the gate report is identical with absent, huge or corrupt swap data', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ed287-gate-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const passed = {loggedOnce: true, stateMatches: true, searchConsistent: true, dbStateMatches: true,
+    responseEditedAtMismatch: false, editedAtMismatch: false};
+  const checks = Object.fromEntries(correctnessBlocks.map(block => [block, passed]));
+  const raw = JSON.stringify({round: 1, checks}) + '\n';
+  writeFileSync(join(dir, 'raw.jsonl'), raw);
+  writeFileSync(join(dir, 'provenance.jsonl'), provenance);
+  const gate = fileURLToPath(new URL('./gate.ts', import.meta.url));
+  const report = () => execFileSync(process.execPath, [gate, dir], {encoding: 'utf8'});
+  const digests = {rawSha256: sha256(raw)};
+  writeFileSync(join(dir, 'seal.json'), makeSeal(digests));
+  const baseline = report();
+  assert.equal(JSON.parse(baseline).rounds[0].gates.G7, 'PASS');
+  const huge = JSON.stringify({label: 'RECORD ONLY', host: {pswpoutDeltaPages: {value: Number.MAX_SAFE_INTEGER}},
+    app: {swapCurrentBytes: {value: Number.MAX_SAFE_INTEGER}}}) + '\n';
+  writeFileSync(join(dir, 'seal.json'), makeSeal({...digests, swapSha256: sha256(huge)}));
+  for (const swap of [huge, 'corrupt JSONL']) {
+    writeFileSync(join(dir, 'swap.jsonl'), swap);
+    assert.equal(report(), baseline);
+  }
+  rmSync(join(dir, 'swap.jsonl'));
+  assert.equal(report(), baseline);
 });

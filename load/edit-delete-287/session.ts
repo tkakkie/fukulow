@@ -12,6 +12,7 @@ import { stackLimits, withStack } from './stack.ts';
 import { scale } from './workload.ts';
 import { rehearsalLabel } from './gate.ts';
 import type { Pins } from './pins.ts';
+import { openSwapLog } from './swap-series.ts';
 
 export const smokeLabel = 'MAC FUNCTIONAL SMOKE / NOT EVIDENCE';
 
@@ -26,6 +27,7 @@ export async function runSession(options: {out: string; scratch: string; signal:
   const raw = join(out, 'raw.jsonl'), provenance = join(out, 'provenance.jsonl');
   writeFileSync(raw, '', {flag: 'wx'});
   writeFileSync(provenance, '', {flag: 'wx'});
+  const swap = await openSwapLog(out);
   const record = (row: object) => appendFileSync(provenance, JSON.stringify(row) + '\n');
   const host = (phase: 'before' | 'after') => {
     const reading = hostRecord(out);
@@ -51,7 +53,7 @@ export async function runSession(options: {out: string; scratch: string; signal:
           WHERE name IN ('autovacuum','full_page_writes','max_connections','checkpoint_timeout','max_wal_size','synchronous_commit')`))});
       await snapshot();
       await runRounds({mode, smoke: pins.smoke, profile, stack, fixture, restore, signal, record,
-        guard: async () => guard(), save: row => appendFileSync(raw, JSON.stringify(row) + '\n')});
+        guard: async () => guard(), save: row => appendFileSync(raw, JSON.stringify(row) + '\n'), saveSwap: swap.save});
     });
     signal.throwIfAborted();
     await guard();
@@ -61,6 +63,6 @@ export async function runSession(options: {out: string; scratch: string; signal:
   } finally {
     writeFileSync(join(out, 'seal.json'), JSON.stringify({mode: pins.smoke ? 'smoke' : mode, label, complete,
       pins: {harness: pins.harness, app: pins.app, db: pins.db}, rawSha256: sha256(readFileSync(raw)),
-      provenanceSha256: sha256(readFileSync(provenance))}, null, 2) + '\n', {flag: 'wx'});
+      provenanceSha256: sha256(readFileSync(provenance)), ...await swap.seal()}, null, 2) + '\n', {flag: 'wx'});
   }
 }

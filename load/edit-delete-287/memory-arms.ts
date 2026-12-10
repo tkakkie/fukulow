@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { checkedTicks, collectTicks, processProbe } from './process-series.ts';
+import { checkedTicks, collectTicks, peakSampleMs, processProbe, processSampleMs } from './process-series.ts';
 import { elapsedWall, logs, throughput } from './diagnostics.ts';
 import { enclosingCuts, poolCuts, poolResources } from './pool.ts';
 import { fixed, sender, type Context } from './write-load.ts';
@@ -20,7 +20,7 @@ export async function peakArm(context: Context, profile: Scale, kind: 'maximum' 
   const accepted: Accepted[] = [];
   const zero = performance.now() + 100;
   let end = Infinity;
-  const sampling = collectTicks(zero + 100, 100, () => end, signal, probe.anon);
+  const sampling = collectTicks(zero + peakSampleMs, peakSampleMs, () => end, signal, probe.anon);
   void sampling.catch(() => {});
   try {
     await delay(Math.ceil(zero - performance.now()), undefined, {signal});
@@ -41,7 +41,7 @@ export async function peakArm(context: Context, profile: Scale, kind: 'maximum' 
   }
   const ticks = await sampling;
   const totalMs = end - zero;
-  const anonBytes = checkedTicks(ticks, zero + 100, 100, Math.floor(totalMs / 100), 1)?.map(row => row[0]);
+  const anonBytes = checkedTicks(ticks, zero + peakSampleMs, peakSampleMs, Math.floor(totalMs / peakSampleMs), 1)?.map(row => row[0]);
   await delay(1150, undefined, {signal});
   const pool = poolCuts(logs(stack.app, wall(zero) - 2000));
   const latencyMs = outcomes.map(row => row.elapsedMs);
@@ -59,11 +59,11 @@ export async function steadyArm(context: Context, profile: Scale, native: boolea
   const zero = performance.now() + 100;
   const start = zero + warmupSeconds * 1000;
   const end = start + measuredSeconds * 1000;
-  const sampler = collectTicks(zero + 1000, 1000, () => end, signal, probe.rss);
+  const sampler = collectTicks(zero + processSampleMs, processSampleMs, () => end, signal, probe.rss);
   const job = fixed(context, send, steadySlots(profile), 'maximum',
     Object.fromEntries(lanes.map(lane => [lane.operation, lane.rate])), end - zero, zero);
   const [ticks, result] = await together(sampler, job);
-  const rss = checkedTicks(ticks.slice(warmupSeconds), start + 1000, 1000, measuredSeconds, 1)?.map(row => row[0]);
+  const rss = checkedTicks(ticks.slice(warmupSeconds), start + processSampleMs, processSampleMs, measuredSeconds, 1)?.map(row => row[0]);
   await delay(1150, undefined, {signal});
   const pool = poolCuts(logs(stack.app, wall(zero) - 2000));
   const requests = result.requests;
