@@ -63,8 +63,7 @@ pub(super) async fn readable_identities(
     ids: &[Uuid],
 ) -> Result<AuthorIdentities, ApiError> {
     let organization = auth.identity.organization.organization_id;
-    let channels = channels::visible_list(&mut *tx, auth, None).await?;
-    let channels: Vec<_> = channels.into_iter().map(|channel| channel.id).collect();
+    let channels = channels::visible_ids(&mut *tx, auth).await?;
     #[cfg(test)]
     super::tests::authors::pause(organization).await;
     let authors: Vec<Uuid> = sqlx::query_scalar(
