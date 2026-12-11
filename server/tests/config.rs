@@ -92,6 +92,32 @@ fn startup_requires_a_private_attachment_directory() {
 }
 
 #[test]
+fn enabled_attachment_upload_caps_validate_before_database_access() {
+    let directory = std::env::temp_dir();
+    for (setting, value, max) in [
+        ("FUKULOW_ATTACHMENT_FILE_BYTES", "94371841", "94371840"),
+        ("FUKULOW_ATTACHMENT_MEMBER_CONCURRENT", "0", "32"),
+        ("FUKULOW_ATTACHMENT_PROCESS_PER_MINUTE", "invalid", "4000"),
+    ] {
+        assert_config_error(
+            server_command()
+                .env("FUKULOW_ATTACHMENTS", "fs")
+                .env("FUKULOW_ATTACHMENTS_DIR", &directory)
+                .env(setting, value),
+            &format!("{setting} must be an integer in 1..={max}"),
+        );
+    }
+    assert!(
+        startup_stderr(
+            server_command()
+                .env("FUKULOW_ATTACHMENTS", "disabled")
+                .env("FUKULOW_ATTACHMENT_FILE_BYTES", "invalid"),
+        )
+        .contains("DATABASE_URL is missing")
+    );
+}
+
+#[test]
 fn startup_rejects_invalid_measurement_send_buffers_before_database_access() {
     run_startup_cases(
         ["", "0", "-1", "+1", "1.5", "2147483648", "secret-buffer"],

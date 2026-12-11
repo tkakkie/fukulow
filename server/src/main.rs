@@ -125,7 +125,7 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         }
         _ => return Err(USAGE.into()),
     }
-    let _blobs = attachment_config::open().await?;
+    let attachment_uploads = attachment_config::open().await?;
     let config = ServerConfig::from_env()?;
     if !config.cookie_secure {
         tracing::warn!(target: "fukulow", event = "http_trial", "Local HTTP trial uses non-Secure cookies. Do not use in production.");
@@ -201,8 +201,15 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         pool.clone(),
         cancelled(),
     ));
+    let attachment_sweep = attachment_uploads.as_ref().map(|uploads| {
+        let uploads = uploads.clone();
+        let pool = pool.clone();
+        let stop = cancelled();
+        tokio::spawn(async move { uploads.sweep_periodically(&pool, stop).await })
+    });
     let revocation_holds_sampler = fukulow_server::spawn_revocation_holds_sampler();
     let mut state = AppState::new(pools, config.setup_token, config.send_limit);
+    state.attachment_uploads = attachment_uploads;
     state.shutdown = shutdown;
     state.cookie_secure = config.cookie_secure;
     state.sign_in_throttle = config.sign_in_throttle;
@@ -223,6 +230,7 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
     let background_tasks = [
         (revocation_holds_sampler, false),
         (Some(invite_cleanup), true),
+        (attachment_sweep, true),
         (Some(receipt_expiry), true),
         (Some(unread_snapshot_gc), true),
         (Some(reclamation), true),
