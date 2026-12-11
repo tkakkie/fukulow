@@ -162,7 +162,7 @@ export function createSession(options: SessionOptions) {
       channelAccess.grant(id)
       options.initialTimeline?.discard(id)
       dms?.access(id); unread.activityAccess(id); topics.activityAccess(id); channels.refreshOpen()
-      if (savedMessages.isActivated()) savedMessages.onChannelListChanged()
+      if (savedMessages.isActivated()) savedMessages.onChannelListChanged([id])
     },
     reconcile: () => {
       unread.activityReconcile()
@@ -503,15 +503,27 @@ export function createSession(options: SessionOptions) {
     onAccess: reportAccess,
   })
   let lastAuthorizedChannelKey: string | null = null
+  let lastAuthorizedChannels: Map<string, { name: string; archived: boolean }> | null = null
   const stopAuthorizedList = channels.authorizedList.subscribe(() => {
     const auth = channels.authorizedList.get()
     if (auth.current) {
       listFreshVersion++
       const key = JSON.stringify(auth.channels.map(c => [c.id, c.name, c.visibility, c.archived]))
       if (key !== lastAuthorizedChannelKey) {
-        const hadPrevious = lastAuthorizedChannelKey !== null
+        const prev = lastAuthorizedChannels
+        const next = new Map(auth.channels.map(c => [c.id, { name: c.name, archived: c.archived }]))
         lastAuthorizedChannelKey = key
-        if (hadPrevious && savedMessages.isActivated()) savedMessages.onChannelListChanged()
+        lastAuthorizedChannels = next
+        if (prev !== null && savedMessages.isActivated()) {
+          const changedIds: string[] = []
+          for (const [id, entry] of prev) {
+            const current = next.get(id)
+            if (!current || current.name !== entry.name || current.archived !== entry.archived) {
+              changedIds.push(id)
+            }
+          }
+          savedMessages.onChannelListChanged(changedIds)
+        }
       }
     }
     topics.refreshPending()

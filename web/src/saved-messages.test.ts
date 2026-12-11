@@ -840,6 +840,273 @@ describe('createSavedMessages controller', () => {
     expect(ctrl.get().resolvedChannelNames.get('ch-archived')).toBe('archived-renamed')
     expect(ctrl.get().resolvedTopicNames.get('ch-archived:t-1')).toBe('topic-renamed')
   })
+
+  it('makes 0 extra context lookups on an unrelated Channel list change with 50 saved items in distinct archived Channels', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] })
+    let socket!: import('./realtime').RealtimeHandlers
+    const historyGen = '00000000-0000-4000-8000-000000000515'
+    const emptyCapabilities: Channel['capabilities'] = {
+      can_add_members: { allowed: false },
+      can_archive: { allowed: false },
+      can_leave: { allowed: false },
+      can_manage_managers: { allowed: false },
+      can_remove_members: { allowed: false },
+      can_rename: { allowed: false },
+    }
+    const archivedChannelIds = Array.from({ length: 50 }, (_, i) => `ch-arch-${i + 1}`)
+    const archivedTopics = archivedChannelIds.map((channelId, i) => ({ channelId, topicId: `t-${i + 1}` }))
+    const savedItems = archivedChannelIds.map((channelId, i) => ({
+      ...makeSavedItem(`m-${i + 1}`, channelId),
+      message: makeMessage(`m-${i + 1}`, channelId, { topic_id: `t-${i + 1}` }),
+    }))
+    let activeChannels: Channel[] = [
+      { id: 'ch-active', name: 'general', kind: 'channel', visibility: 'public', archived: false, capabilities: emptyCapabilities },
+    ]
+    const getChannel = vi.fn(async (id: string) => ok<Channel>({
+      id,
+      name: `archived-${id}`,
+      kind: 'channel',
+      visibility: 'public',
+      archived: true,
+      capabilities: emptyCapabilities,
+    }))
+    const getTopicSummary = vi.fn(async (channelId: string, topicId: string) => ok<TopicSummaryResponse>({
+      history_generation: historyGen,
+      as_of_seq: 1,
+      observed_seq: 1,
+      topic: {
+        id: topicId,
+        name: `topic-${topicId}`,
+        first_seq: 1,
+        last_seq: 1,
+        message_count: 1,
+        read_seq: 0,
+        unread_count: 0,
+        mention_unread_count: 0,
+        latest_message: makeMessage(`m-${topicId}`, channelId, { topic_id: topicId }),
+      },
+    }))
+    const savedApi = makeFakeApi({
+      listIds: vi.fn(async () => ok({ message_ids: savedItems.map(it => it.message.id), unavailable_count: 0 })),
+      list: vi.fn(async () => ok({ items: savedItems, next_cursor: null, unavailable_count: 0 })),
+    })
+
+    const session = createSession({
+      organizationId: 'org-1',
+      selfId: 'me',
+      onEnded() {},
+      savedMessagesApi: savedApi,
+      channelsApi: {
+        listChannels: async () => ok({ history_generation: historyGen, channels: activeChannels }),
+        createChannel: async () => ({ ok: false, kind: 'network' }),
+        getChannel,
+      },
+      unreadApi: {
+        listChannels: async () => ok({ history_generation: historyGen, channels: [] }),
+        getTopicSummary: async () => ({ ok: false, kind: 'network' }),
+        markRead: async () => ({ ok: false, kind: 'network' }),
+      },
+      topicsApi: {
+        getTopicSummary,
+        listTimeline: async () => ok({ authors: { identities: [] }, history_generation: historyGen, as_of_seq: 0, observed_seq: 0, has_more: false, items: [] }),
+        listTopics: async () => ok({ history_generation: historyGen, as_of_seq: 0, observed_seq: 0, has_more: false, topics: [] }),
+        listTopicMessages: async () => ok({ history_generation: historyGen, as_of_seq: 0, observed_seq: 0, messages: [], has_more: false }),
+      },
+      sync: {
+        connect(h) { socket = h; return { send() {}, close() {} } },
+        random: () => 0.5,
+        api: {
+          listChannelEvents: async () => ({ ok: false, kind: 'network' }),
+          listMessages: async () => ok({ history_generation: historyGen, as_of_seq: 0, observed_seq: 0, messages: [], has_more: false }),
+          sendMessage: async () => ({ ok: false, kind: 'network' }),
+        },
+      },
+    })
+
+    try {
+      socket.onReady()
+      await vi.advanceTimersByTimeAsync(200)
+      await flushMicrotasks()
+
+      session.savedMessages.openView()
+      await vi.advanceTimersByTimeAsync(20)
+      await flushMicrotasks()
+
+      session.savedMessages.resolveMissingContext(archivedChannelIds, archivedTopics)
+      await flushMicrotasks()
+      expect(getChannel).toHaveBeenCalledTimes(50)
+      expect(getTopicSummary).toHaveBeenCalledTimes(50)
+      expect(session.savedMessages.get().resolvedChannelNames.size).toBe(50)
+      expect(session.savedMessages.get().resolvedTopicNames.size).toBe(50)
+
+      // Unrelated active Channel list change (rename active channel + add new active channel)
+      activeChannels = [
+        { id: 'ch-active', name: 'general-renamed', kind: 'channel', visibility: 'public', archived: false, capabilities: emptyCapabilities },
+        { id: 'ch-new', name: 'announcements', kind: 'channel', visibility: 'public', archived: false, capabilities: emptyCapabilities },
+      ]
+      socket.onEvent({ type: 'channel_list_changed' })
+      await vi.advanceTimersByTimeAsync(250)
+      await flushMicrotasks()
+
+      session.savedMessages.resolveMissingContext(archivedChannelIds, archivedTopics)
+      await flushMicrotasks()
+      expect(getChannel).toHaveBeenCalledTimes(50)
+      expect(getTopicSummary).toHaveBeenCalledTimes(50)
+      expect(session.savedMessages.get().resolvedChannelNames.size).toBe(50)
+      expect(session.savedMessages.get().resolvedTopicNames.size).toBe(50)
+    } finally {
+      session.close()
+    }
+  })
+
+  it('re-looks up a renamed or newly archived Channel exactly once without re-querying unrelated archived Channels', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] })
+    let socket!: import('./realtime').RealtimeHandlers
+    const historyGen = '00000000-0000-4000-8000-000000000515'
+    const emptyCapabilities: Channel['capabilities'] = {
+      can_add_members: { allowed: false },
+      can_archive: { allowed: false },
+      can_leave: { allowed: false },
+      can_manage_managers: { allowed: false },
+      can_remove_members: { allowed: false },
+      can_rename: { allowed: false },
+    }
+    const channelNames = new Map<string, { name: string; archived: boolean }>([
+      ['ch-rename', { name: 'rename-old', archived: false }],
+      ['ch-archive', { name: 'archive-old', archived: false }],
+      ['ch-other', { name: 'other-archived', archived: true }],
+    ])
+    let activeChannels: Channel[] = [
+      { id: 'ch-rename', name: 'rename-old', kind: 'channel', visibility: 'public', archived: false, capabilities: emptyCapabilities },
+      { id: 'ch-archive', name: 'archive-old', kind: 'channel', visibility: 'public', archived: false, capabilities: emptyCapabilities },
+    ]
+    const getChannel = vi.fn(async (id: string) => {
+      const entry = channelNames.get(id) ?? { name: id, archived: true }
+      return ok<Channel>({
+        id,
+        name: entry.name,
+        kind: 'channel',
+        visibility: 'public',
+        archived: entry.archived,
+        capabilities: emptyCapabilities,
+      })
+    })
+    const getTopicSummary = vi.fn(async (channelId: string, topicId: string) => ok<TopicSummaryResponse>({
+      history_generation: historyGen,
+      as_of_seq: 1,
+      observed_seq: 1,
+      topic: {
+        id: topicId,
+        name: `topic-${channelId}`,
+        first_seq: 1,
+        last_seq: 1,
+        message_count: 1,
+        read_seq: 0,
+        unread_count: 0,
+        mention_unread_count: 0,
+        latest_message: makeMessage(`m-${channelId}`, channelId, { topic_id: topicId }),
+      },
+    }))
+    const allIds = ['ch-rename', 'ch-archive', 'ch-other']
+    const allTopics = allIds.map(channelId => ({ channelId, topicId: `t-${channelId}` }))
+    const savedApi = makeFakeApi({
+      listIds: vi.fn(async () => ok({ message_ids: ['m-1', 'm-2', 'm-3'], unavailable_count: 0 })),
+      list: vi.fn(async () => ok({
+        items: allIds.map((channelId, i) => ({
+          ...makeSavedItem(`m-${i + 1}`, channelId),
+          message: makeMessage(`m-${i + 1}`, channelId, { topic_id: `t-${channelId}` }),
+        })),
+        next_cursor: null,
+        unavailable_count: 0,
+      })),
+    })
+
+    const session = createSession({
+      organizationId: 'org-1',
+      selfId: 'me',
+      onEnded() {},
+      savedMessagesApi: savedApi,
+      channelsApi: {
+        listChannels: async () => ok({ history_generation: historyGen, channels: activeChannels }),
+        createChannel: async () => ({ ok: false, kind: 'network' }),
+        getChannel,
+      },
+      unreadApi: {
+        listChannels: async () => ok({ history_generation: historyGen, channels: [] }),
+        getTopicSummary: async () => ({ ok: false, kind: 'network' }),
+        markRead: async () => ({ ok: false, kind: 'network' }),
+      },
+      topicsApi: {
+        getTopicSummary,
+        listTimeline: async () => ok({ authors: { identities: [] }, history_generation: historyGen, as_of_seq: 0, observed_seq: 0, has_more: false, items: [] }),
+        listTopics: async () => ok({ history_generation: historyGen, as_of_seq: 0, observed_seq: 0, has_more: false, topics: [] }),
+        listTopicMessages: async () => ok({ history_generation: historyGen, as_of_seq: 0, observed_seq: 0, messages: [], has_more: false }),
+      },
+      sync: {
+        connect(h) { socket = h; return { send() {}, close() {} } },
+        random: () => 0.5,
+        api: {
+          listChannelEvents: async () => ({ ok: false, kind: 'network' }),
+          listMessages: async () => ok({ history_generation: historyGen, as_of_seq: 0, observed_seq: 0, messages: [], has_more: false }),
+          sendMessage: async () => ({ ok: false, kind: 'network' }),
+        },
+      },
+    })
+
+    try {
+      socket.onReady()
+      await vi.advanceTimersByTimeAsync(200)
+      await flushMicrotasks()
+
+      session.savedMessages.openView()
+      await vi.advanceTimersByTimeAsync(20)
+      await flushMicrotasks()
+
+      session.savedMessages.resolveMissingContext(allIds, allTopics)
+      await flushMicrotasks()
+      expect(getChannel).toHaveBeenCalledTimes(3)
+      expect(getTopicSummary).toHaveBeenCalledTimes(3)
+
+      // 1) Rename ch-rename: only ch-rename (and its topic) is dropped and looked up again once.
+      channelNames.set('ch-rename', { name: 'rename-new', archived: false })
+      activeChannels = [
+        { id: 'ch-rename', name: 'rename-new', kind: 'channel', visibility: 'public', archived: false, capabilities: emptyCapabilities },
+        { id: 'ch-archive', name: 'archive-old', kind: 'channel', visibility: 'public', archived: false, capabilities: emptyCapabilities },
+      ]
+      socket.onEvent({ type: 'channel_list_changed' })
+      await vi.advanceTimersByTimeAsync(250)
+      await flushMicrotasks()
+
+      session.savedMessages.resolveMissingContext(allIds, allTopics)
+      await flushMicrotasks()
+      expect(getChannel).toHaveBeenCalledTimes(4)
+      expect(getChannel.mock.calls[3]?.[0]).toBe('ch-rename')
+      expect(getTopicSummary).toHaveBeenCalledTimes(4)
+      expect(getTopicSummary.mock.calls[3]?.[0]).toBe('ch-rename')
+      expect(session.savedMessages.get().resolvedChannelNames.get('ch-rename')).toBe('rename-new')
+      expect(session.savedMessages.get().resolvedChannelNames.get('ch-other')).toBe('other-archived')
+
+      // 2) Newly archive ch-archive (disappears from active list): only ch-archive (and its topic) is looked up again once.
+      channelNames.set('ch-archive', { name: 'archive-final', archived: true })
+      activeChannels = [
+        { id: 'ch-rename', name: 'rename-new', kind: 'channel', visibility: 'public', archived: false, capabilities: emptyCapabilities },
+      ]
+      socket.onEvent({ type: 'channel_list_changed' })
+      await vi.advanceTimersByTimeAsync(250)
+      await flushMicrotasks()
+
+      session.savedMessages.resolveMissingContext(allIds, allTopics)
+      await flushMicrotasks()
+      expect(getChannel).toHaveBeenCalledTimes(5)
+      expect(getChannel.mock.calls[4]?.[0]).toBe('ch-archive')
+      expect(getTopicSummary).toHaveBeenCalledTimes(5)
+      expect(getTopicSummary.mock.calls[4]?.[0]).toBe('ch-archive')
+      expect(session.savedMessages.get().resolvedChannelNames.get('ch-archive')).toBe('archive-final')
+      expect(session.savedMessages.get().resolvedChannelNames.get('ch-other')).toBe('other-archived')
+    } finally {
+      session.close()
+    }
+  })
 })
 
 describe('Saved Messages keymap, URL, and palette', () => {
