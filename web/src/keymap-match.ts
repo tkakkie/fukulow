@@ -208,6 +208,9 @@ export function matchMessageRowShortcut(
   if (event.target !== undefined && event.currentTarget !== undefined && event.target !== event.currentTarget) {
     return null
   }
+  if (isTextField(event.target)) {
+    return null
+  }
   return matchShortcutInScope('message-row', event, {
     platform: 'other',
     messageWritesEnabled: options.messageWritesEnabled,

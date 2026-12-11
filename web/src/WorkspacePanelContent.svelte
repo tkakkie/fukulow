@@ -2,6 +2,7 @@
   import type { Channel, DmDiscovery, Member, Message, ReactionEmoji } from './api'
   import type { MessageEditAdapter } from './message-edit.svelte'
   import type { ReactionsAdapter } from './reactions.svelte'
+  import type { SavedMessagesAdapter } from './saved-messages.svelte'
   import type { TimelineSearchVisit } from './timeline-send'
   import type { channelMembersAdapter } from './channel-members.svelte'
   import ChannelMembers from './ChannelMembers.svelte'
@@ -30,6 +31,7 @@
     currentUnread = null,
     reactions = null,
     messageEdit = null,
+    savedMessages = null,
     canDeleteAny = false,
     dmSendDisabled = false,
     channelMemberModel,
@@ -86,6 +88,7 @@
     currentUnread?: UnreadAdapter | null
     reactions?: ReactionsAdapter | null
     messageEdit?: MessageEditAdapter | null
+    savedMessages?: SavedMessagesAdapter | null
     canDeleteAny?: boolean
     dmSendDisabled?: boolean
     channelMemberModel?: ReturnType<typeof channelMembersAdapter>
@@ -146,6 +149,7 @@
       topics={currentTopics}
       {reactions}
       {messageEdit}
+      {savedMessages}
       {canDeleteAny}
       {dmSendDisabled}
       {moveChain}

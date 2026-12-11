@@ -10,7 +10,7 @@
   import { formatQuotedMessage } from './message-quote'
   import { matchesPaletteQuoteView, type PaletteQuoteView } from './message-quote-composer'
   import { senderName } from './authors'
-  import type { Channel, ChannelVisibility, DmDiscovery, Identity, Message, ReactionEmoji } from './api'
+  import type { Channel, ChannelVisibility, DmDiscovery, Identity, Message, ReactionEmoji, SavedMessage } from './api'
   import type { ChannelCreationBlocked } from './channel-creation'
   import Logo from './Logo.svelte'
   import type { Organization } from './api-schema.d.ts'
@@ -453,6 +453,7 @@
   let searchInputRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
   let channelListSearchInputRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
   let searchResultsHeadingRef = $state<HTMLElement | null>(null)
+  let savedHeadingRef = $state<HTMLElement | null>(null)
   let panelToggleBtn = $state<HTMLButtonElement | null>(null)
   let paletteBtnRef = $state<HTMLButtonElement | null>(null)
   let panelHeadingRef = $state<HTMLElement | null>(null)
@@ -463,6 +464,9 @@
 
   const searchState = $derived(workspaceSearch.state)
   const searchOpen = $derived(workspaceSearch.open)
+  const savedOpen = $derived(
+    Boolean(route?.organizationId === currentOrganizationId && route?.saved && !organizationUnavailable && !searchOpen),
+  )
   const effectiveMobileLevel = $derived(awaitingDmIdentity ? 'view' : resolveMobileLevel(route, () => searchOpen))
   const mainViewSelected = $derived(
     !isPhone || effectiveMobileLevel === 'view',
@@ -579,7 +583,7 @@
   )
   const firstDisplayReached = $derived.by(() => {
     if (organizationUnavailable) return false
-    if (searchOpen) return true
+    if (searchOpen || savedOpen) return true
     if (selected && currentChannel) {
       if (route?.topicId && currentTopics) {
         const topicStatus = session.navigationTargets?.state.topic.status ?? 'idle'
@@ -611,7 +615,29 @@
     }
   })
   $effect(() => {
-    if (firstDisplayReached) members?.scheduleActivate()
+    if (firstDisplayReached) {
+      members?.scheduleActivate()
+      session.savedMessages?.loadAfterFirstPaint()
+    }
+  })
+
+  let lastSavedOpenSession: SessionModel | null = null
+  let lastSavedOpenState = false
+  $effect(() => {
+    const currentSession = session
+    const isOpen = savedOpen
+    if (lastSavedOpenSession !== currentSession) {
+      lastSavedOpenSession = currentSession
+      lastSavedOpenState = false
+    }
+    if (isOpen === lastSavedOpenState) return
+    lastSavedOpenState = isOpen
+    if (isOpen) {
+      currentSession.savedMessages?.openView()
+      onannounce?.('保存済み')
+    } else {
+      currentSession.savedMessages?.closeView()
+    }
   })
 
   function resolveSender(senderId: string): string {
@@ -748,7 +774,7 @@
         return
       }
       if (state.focus === 'list') focusIfVisible(channelListHeadingRef)
-      else if (state.focus === 'heading') focusTarget(panelHeadingRef)
+      else if (state.focus === 'heading') focusTarget(savedOpen ? savedHeadingRef : panelHeadingRef)
       else if (state.focus === 'reply-composer') {
         if (!focusTarget(replyComposerRef ?? document.querySelector<HTMLElement>('#panel-content textarea'))) {
           focusTarget(panelHeadingRef)
@@ -1152,6 +1178,8 @@
       if (focusIfVisible(searchInputRef) || focusIfVisible(searchResultsHeadingRef)) {
         return true
       }
+    } else if (savedOpen) {
+      if (focusIfVisible(savedHeadingRef)) return true
     } else if (focusIfVisible(mainComposerRef) || focusIfVisible(mainHeadingRef)) {
       return true
     }
@@ -1260,6 +1288,33 @@
     nav.openUrl(target)
   }
 
+  function handleOpenSaved() {
+    if (!currentOrganizationId || organizationUnavailable) return
+    drawerOpen = false
+    workspaceSearch.model?.close()
+    const pushed = nav.navigate({ type: 'saved', organizationId: currentOrganizationId })
+    if (pushed === false && savedOpen) {
+      session.savedMessages?.openView()
+      void tick().then(() => { focusTarget(savedHeadingRef) })
+    }
+  }
+
+  function handleOpenSavedItem(item: SavedMessage) {
+    if (!currentOrganizationId || organizationUnavailable) return
+    drawerOpen = false
+    workspaceSearch.model?.close()
+    nav.openUrl({
+      organizationId: currentOrganizationId,
+      channelId: item.message.channel_id,
+      topicId: item.message.topic_id ?? null,
+      panel: null,
+      messageLink: {
+        messageId: item.message.id,
+        createdSeq: item.message.created_seq,
+      },
+    })
+  }
+
   function openPalette(opener: FocusableTarget | null) {
     let focused: PaletteFocusedMessage | null = null
     if (selected && currentOrganizationId && typeof document !== 'undefined') {
@@ -1344,6 +1399,7 @@
       dmRows: dmState?.rows,
       channelUnreadCounts: captureChannelUnreadCounts(),
       topicUnreadCounts: selectedChannelUnreadState?.topics,
+      canOpenSaved: Boolean(currentOrganizationId && !organizationUnavailable && session.savedMessages),
       canTogglePanel: canTogglePanel(),
       canCopyMessageLink: Boolean(paletteFocusedMessage && currentOrganizationId && !organizationUnavailable),
       canQuoteMessage: canQuotePaletteTarget(paletteFocusedMessage),
@@ -1355,6 +1411,7 @@
   const commandActions: WorkspaceCommandActions = {
     openPalette: () => openPalette(null),
     closePalette,
+    openSaved: handleOpenSaved,
     openShortcuts: () => { shortcutListOpen = true },
     copyMessageLink: () => {
       const target = paletteFocusedMessage
@@ -1475,6 +1532,17 @@
       >
         ⌕
       </Button>
+      {#if session.savedMessages}
+        <Button
+          variant="icon"
+          ariaLabel="保存済み"
+          ariaCurrent={savedOpen ? 'page' : undefined}
+          disabled={organizationUnavailable || !currentOrganizationId}
+          onclick={handleOpenSaved}
+        >
+          ★
+        </Button>
+      {/if}
     </div>
 
     <div class="rail__bottom">
@@ -1569,6 +1637,8 @@
       {currentUnread}
       reactions={session.reactions ?? null}
       messageEdit={session.messageEdit ?? null}
+      savedMessages={session.savedMessages ?? null}
+      {savedOpen}
       {canDeleteAny}
       {dmSendDisabled}
       activeTopicId={route?.topicId ?? null}
@@ -1595,9 +1665,11 @@
       members={members?.state.members ?? []}
       resolveSenderName={resolveSender}
       resolveSearchContext={workspaceSearch.resolveContext}
+      resolveSavedContext={workspaceSearch.resolveContext}
       {resolveMentionName}
       bind:searchInputRef={searchInputRef}
       bind:searchResultsHeadingRef={searchResultsHeadingRef}
+      bind:savedHeadingRef={savedHeadingRef}
       bind:mainHeadingRef={mainHeadingRef}
       bind:panelToggleBtn={panelToggleBtn}
       bind:composerRef={mainComposerRef}
@@ -1607,6 +1679,7 @@
       onsearchsubmit={(value) => handleSubmitSearch(value, 'main')}
       onclosesearch={handleCloseSearch}
       onopensearchresult={(target) => workspaceSearch.openSearchResult(target)}
+      onopensaveditem={handleOpenSavedItem}
       onloadmoresearch={() => workspaceSearch.loadMore()}
       onretrysearch={() => workspaceSearch.retry()}
       onbacktochannels={() => {
@@ -1669,6 +1742,7 @@
           {currentUnread}
           reactions={session.reactions ?? null}
           messageEdit={session.messageEdit ?? null}
+          savedMessages={session.savedMessages ?? null}
           {canDeleteAny}
           {dmSendDisabled}
           {channelMemberModel}

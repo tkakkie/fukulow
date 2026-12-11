@@ -10,6 +10,7 @@
   import { applyMentionToComposer } from './member-profile-composer'
   import { applyQuoteToComposer } from './message-quote-composer'
   import type { ReactionsAdapter } from './reactions.svelte'
+  import type { SavedMessagesAdapter } from './saved-messages.svelte'
   import { resolvePostDeleteFocusId } from './reply-anchor'
   import { resolveRovingMessageId } from './composer-keys'
   import Composer from './Composer.svelte'
@@ -44,6 +45,7 @@
     topics = null,
     reactions = null,
     messageEdit = null,
+    savedMessages = null,
     canDeleteAny = false,
     dmSendDisabled = false,
     moveChain,
@@ -86,6 +88,7 @@
     topics?: TopicsAdapter | null
     reactions?: ReactionsAdapter | null
     messageEdit?: MessageEditAdapter | null
+    savedMessages?: SavedMessagesAdapter | null
     canDeleteAny?: boolean
     dmSendDisabled?: boolean
     moveChain?: (channel: string, anchor: string, destination: MoveDestination) => Promise<MoveResult>
@@ -703,6 +706,8 @@
             reactionAddDisabled={rowAddDisabled}
             reactionRemoveDisabled={rowRemoveDisabled}
             reactionError={!m.deleted && reactions ? reactions.errorFor(channelId, m.id) : null}
+            saved={!m.deleted && savedMessages ? savedMessages.isSaved(m.id) : false}
+            saveDisabled={targetUnavailable || (savedMessages ? savedMessages.isPending(m.id) : false)}
             focusable={!m.deleted}
             rovingTabindex={!m.deleted && rovingRowId === m.id ? 0 : -1}
             onopenreplies={!m.deleted && onopenreplies && !targetUnavailable
@@ -713,6 +718,9 @@
               : undefined}
             oncopylink={!m.deleted && oncopylink
               ? (opener) => oncopylink(channelId, m, opener)
+              : undefined}
+            ontogglesave={!m.deleted && savedMessages && !targetUnavailable
+              ? () => { void savedMessages.toggleSave(channelId, m.id) }
               : undefined}
             {onnavigate}
             onopenprofile={!m.deleted && onopenprofile

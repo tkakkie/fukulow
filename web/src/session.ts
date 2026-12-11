@@ -22,6 +22,7 @@ import { createReactorList, type ReactorListApi } from './reactor-list'
 import { repliesApi, type RepliesApi } from './replies'
 import { createReplyCounts, type ReplyCountsApi } from './reply-counts'
 import { createReplySync } from './reply-sync'
+import { createSavedMessages, type SavedMessagesApi } from './saved-messages'
 import { createSections, sectionsApi, type SectionsApi } from './sections'
 import { timelineApi, type SyncOptions } from './sync'
 import { createTopicSync } from './topic-sync'
@@ -80,6 +81,7 @@ export type SessionOptions = {
   unreadApi?: UnreadApi
   dmsApi?: DmsApi
   sectionsApi?: SectionsApi
+  savedMessagesApi?: SavedMessagesApi
   initialRole?: api.Role
   initialCanCreateChannels?: boolean
   onIdentity?: (identity: api.Identity) => void
@@ -137,6 +139,7 @@ export function createSession(options: SessionOptions) {
       activityReady = true
       dms?.ready()
       sections.ready()
+      if (savedMessages.isActivated()) savedMessages.ready()
     },
     read: notice => {
       if (notice.topic_id !== null) topics.activityTopicRead(notice.channel_id, notice.topic_id, notice.read_seq)
@@ -147,6 +150,7 @@ export function createSession(options: SessionOptions) {
       channelAccess.revoke(id)
       options.initialTimeline?.discard(id)
       sections.hideChannel(id); dms?.access(id, true); channels.revoke(id); unread.activityRevoke(id)
+      savedMessages.onChannelRevoked(id)
       for (const listener of [...channelRevokeListeners]) listener(id)
       const channel = sync.get().channels[id]
       if (channel?.watched && !channel.subscription && channel.cursor === null && channel.state !== 'unavailable') {
@@ -158,6 +162,7 @@ export function createSession(options: SessionOptions) {
       channelAccess.grant(id)
       options.initialTimeline?.discard(id)
       dms?.access(id); unread.activityAccess(id); topics.activityAccess(id); channels.refreshOpen()
+      if (savedMessages.isActivated()) savedMessages.onChannelListChanged()
     },
     reconcile: () => unread.activityReconcile(),
     random: options.sync?.random,
@@ -478,8 +483,23 @@ export function createSession(options: SessionOptions) {
     return state.openChannel?.id === id && !state.openChannelPending && state.openChannel.visibility === 'public'
   }
   isKnownOrdinary = id => !closed && !unavailable && isVerifiedNonGuest() && hasFreshAccess(id) && channels.isOrdinary(id) && !isDm(id) && knownPublicChannel(id)
+  const savedMessages = createSavedMessages({
+    organizationId,
+    api: options.savedMessagesApi,
+    onAccess: reportAccess,
+  })
+  let lastAuthorizedChannelKey = ''
   const stopAuthorizedList = channels.authorizedList.subscribe(() => {
-    if (channels.authorizedList.get().current) listFreshVersion++
+    const auth = channels.authorizedList.get()
+    if (auth.current) {
+      listFreshVersion++
+      const key = auth.channels.map(c => c.id).join(',')
+      if (key !== lastAuthorizedChannelKey) {
+        const hadPrevious = lastAuthorizedChannelKey !== ''
+        lastAuthorizedChannelKey = key
+        if (hadPrevious && savedMessages.isActivated()) savedMessages.onChannelListChanged()
+      }
+    }
     topics.refreshPending()
   })
   const channelCreation = createChannelCreation(options.initialCanCreateChannels ?? false, channels.create)
@@ -514,6 +534,7 @@ export function createSession(options: SessionOptions) {
     channelCreation.close()
     activity.close(); capabilities.close()
     reactions.close(); reactorList.close()
+    savedMessages.markUnavailable()
     channels.close()
     sections.close()
     dms?.close()
@@ -570,6 +591,14 @@ export function createSession(options: SessionOptions) {
       channels.resetHistory()
       reactions.resetHistory()
       reactorList.close()
+      if (savedMessages.isActivated()) savedMessages.resetHistory()
+    }
+    if (records) {
+      for (const list of records.values()) {
+        for (const m of list) {
+          if (m.deleted) savedMessages.onMessageDeleted(m.id)
+        }
+      }
     }
     if (!state.connected) activity.disconnected()
     if (state.organization === 'unavailable') { retireOrganization(); return }
@@ -684,7 +713,7 @@ export function createSession(options: SessionOptions) {
   void channels.ensure()
   sections.hold()
   return {
-    sync, topics, replies, moveChain, reactions, reactorList, messageEdit, messageDelete, replyCounts, unread, channels, channelCreation, sections, dms, navigationTargets, messageLink, searchAnchor, searchSource,
+    sync, topics, replies, moveChain, reactions, reactorList, messageEdit, messageDelete, savedMessages, replyCounts, unread, channels, channelCreation, sections, dms, navigationTargets, messageLink, searchAnchor, searchSource,
     memberListAccess,
     onChannelRevoked(listener: (channelId: string) => void) {
       channelRevokeListeners.add(listener)
@@ -725,6 +754,7 @@ export function createSession(options: SessionOptions) {
       navigationTargets.close(); messageLink.close(); replyCounts.close()
       reactions.close(); reactorList.destroy()
       messageEdit.close(); messageDelete.close()
+      savedMessages.close()
       stopSearchBudget(); searchAnchor.close()
       stopFollowing(); stopSync(); stopAuthorizedList(); stopMemberAccess(); stopMemberChannelAccess()
       for (const { controller } of [...memberControllers.values()]) controller.close()
