@@ -23,6 +23,7 @@ mod edit_delete_reads;
 mod edit_delete_replay;
 mod edit_delete_schema;
 mod edit_writes;
+mod fifo;
 pub(super) mod history;
 mod mentions;
 mod move_topic;

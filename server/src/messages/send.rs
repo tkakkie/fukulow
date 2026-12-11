@@ -134,7 +134,7 @@ pub async fn send_message(
     #[cfg(test)]
     limiter::charged(input.client_message_id).await;
     let admission = state.message_delivery.admission();
-    let waiter = match admission.reserve_send(organization_id, channel_id) {
+    let mut waiter = match admission.reserve_send(organization_id, channel_id) {
         Ok(waiter) => waiter,
         Err(refusal) => {
             // Identical waiters share this refusal rather than each paying again.
@@ -143,7 +143,7 @@ pub async fn send_message(
         }
     };
     // Finish persistence even if the HTTP caller disconnects; notification is detached.
-    let work = state.message_delivery.work.enter();
+    let work = state.message_delivery.handoff_writer(&mut waiter);
     let execution = async move {
         let _work = work;
         lead.executing();

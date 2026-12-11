@@ -181,6 +181,7 @@ Use a valid signed-in Member’s cookie jar (0600, outside checkout) and a base6
 - Per (Organization, Member), `FUKULOW_SEND_BURST` and `FUKULOW_SEND_REFILL_PER_SECOND` default to 10 and 1. The separate `FUKULOW_REACTION_BURST` and `FUKULOW_REACTION_REFILL_PER_SECOND` default to 20 and 2. Each accepts 1..=1,000,000. Restart to apply. Buckets start full.
 - Compose treats empty send settings as unset. Standalone and Reaction settings reject empty values. Keep production send defaults. CI can raise them for tests.
 - Reaction writes are available only in server tests until client convergence ships (#629).
+- Standalone `FUKULOW_SEND_GROUP_COMMIT=fifo` opts into local FIFO verification (default `off`).
 
 ## HTTP availability
 - `/api/v1/health` is liveness only (plain `ok`, no DB/worker check), subject to shutdown below. Internal `GET /api/v1/ready` returns 200 plain `ok` after DB `SELECT 1` and bounded cleanup succeed, provided the fallback supervisor has not observed an abnormal exit. Unstarted is normal. The latch does not detect a hung worker or an exit the supervisor has yet to observe.

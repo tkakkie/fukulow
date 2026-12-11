@@ -124,8 +124,8 @@ pub(super) async fn execute(
     super::tests::history::pause(operation.operation_id, "edit_preflight").await;
     let delivery = &state.message_delivery;
     delivery.send_limiter.charge((org, request.member.0))?;
-    let waiter = delivery.admission().reserve_send(org, channel)?;
-    let work = delivery.work.enter();
+    let mut waiter = delivery.admission().reserve_send(org, channel)?;
+    let work = delivery.handoff_writer(&mut waiter);
     tokio::spawn(async move {
         let _work = work;
         let delivery = &state.message_delivery;

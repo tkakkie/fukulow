@@ -3,8 +3,9 @@ mod notification;
 mod publication;
 mod registry;
 
-use super::admission::Admission;
+use super::admission::{Admission, SendWaiter};
 use super::failure::Failures;
+use super::fifo::Dispatcher;
 use crate::channels;
 use notification::{MAX_PENDING_NOTIFICATIONS, OrganizationReservations};
 use registry::ChannelRegistry;
@@ -35,6 +36,7 @@ pub struct Delivery {
     pending_notifications: Arc<Semaphore>,
     organization_notifications: OrganizationReservations,
     admission: Arc<Admission>,
+    send_fifo: Option<Arc<Dispatcher>>,
     failures: Failures,
     pub(super) reaction_limiter: super::limiter::ReactionLimiter,
     pub(super) send_limiter: super::limiter::SendLimiter,
@@ -63,6 +65,29 @@ impl Delivery {
         self.reaction_limiter = super::limiter::ReactionLimiter::new(limit);
     }
 
+    pub fn enable_send_fifo(&mut self) {
+        self.send_fifo.get_or_insert_with(Default::default);
+    }
+
+    pub fn spawn_send_fifo_sampler(&self) -> Option<tokio::task::JoinHandle<()>> {
+        self.send_fifo
+            .as_ref()
+            .map(|fifo| tokio::spawn(fifo.clone().report_periodically()))
+    }
+
+    pub(super) fn handoff_writer(&self, waiter: &mut SendWaiter) -> crate::shutdown::Guard {
+        let work = self.work.enter();
+        if let Some(fifo) = &self.send_fifo {
+            waiter.enqueue(fifo);
+        }
+        work
+    }
+
+    #[cfg(test)]
+    pub(super) fn fifo_depth(&self) -> usize {
+        self.send_fifo.as_ref().unwrap().depth()
+    }
+
     fn with_admission(admission: Arc<Admission>, limit: super::SendLimit) -> Self {
         Self {
             channel_access: Default::default(),
@@ -72,6 +97,7 @@ impl Delivery {
             pending_notifications: Arc::new(Semaphore::new(MAX_PENDING_NOTIFICATIONS)),
             organization_notifications: Default::default(),
             admission,
+            send_fifo: None,
             failures: Default::default(),
             reaction_limiter: super::limiter::ReactionLimiter::new(Default::default()),
             send_limiter: super::limiter::SendLimiter::new(limit),

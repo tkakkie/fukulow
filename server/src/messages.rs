@@ -32,6 +32,7 @@ pub use error::MessageError;
 #[cfg(test)]
 use error::dm_error;
 mod failure;
+mod fifo;
 mod guards;
 use guards::{check_visibility, reject_dm_topics, reject_dm_topics_scoped};
 pub(crate) use guards::{require_visible, require_visible_scoped};

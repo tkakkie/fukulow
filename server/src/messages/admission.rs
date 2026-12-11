@@ -1,4 +1,4 @@
-use super::MessageError;
+use super::{MessageError, fifo};
 use crate::observability::{
     Admission as Rejection, admission,
     watermark_timing::{Caller, Outcome, Scope, Timer},
@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 type ChannelKey = (Uuid, Uuid);
 const ADMISSION_WAIT: Duration = Duration::from_secs(1);
-const SEND_ADMISSION_WAIT: Duration = Duration::from_secs(30);
+pub(super) const SEND_ADMISSION_WAIT: Duration = Duration::from_secs(30);
 pub(super) const CHANNEL_QUEUE_CAP: usize = 256;
 pub(super) const GLOBAL_QUEUE_CAP: usize = 2_048;
 pub(super) const WORK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -51,14 +51,27 @@ struct Queued {
 pub(super) struct SendWaiter {
     admission: Arc<Admission>,
     key: ChannelKey,
+    fifo: Option<fifo::Ticket>,
 }
 
 impl SendWaiter {
+    pub(super) fn enqueue(&mut self, dispatcher: &Arc<fifo::Dispatcher>) {
+        self.fifo = Some(dispatcher.enqueue(self.key));
+    }
+
     pub(super) async fn acquire(self) -> Result<SendPermit, MessageError> {
         self.enter_channel().await?.admit().await
     }
 
-    pub(super) async fn enter_channel(self) -> Result<SendLane, MessageError> {
+    pub(super) async fn enter_channel(mut self) -> Result<SendLane, MessageError> {
+        if let Some(ticket) = &mut self.fifo {
+            ticket.enter().await?;
+            return Ok(SendLane {
+                permit: None,
+                deadline: ticket.deadline(),
+                queued: self,
+            });
+        }
         // Wait outside the pool for as long as the former pool acquire budget.
         let deadline = Instant::now() + SEND_ADMISSION_WAIT;
         let mut permit = self.admission.channel_permit(self.key);
@@ -67,17 +80,17 @@ impl SendWaiter {
             .await
             .map_err(|_| MessageError::AdmissionRejected)?;
         Ok(SendLane {
-            permit,
+            permit: Some(permit),
             deadline,
-            _queued: self,
+            queued: self,
         })
     }
 }
 
 pub(super) struct SendLane {
-    permit: Permit,
+    permit: Option<Permit>,
     deadline: Instant,
-    _queued: SendWaiter,
+    queued: SendWaiter,
 }
 
 impl SendLane {
@@ -85,8 +98,24 @@ impl SendLane {
         self.deadline
     }
 
+    pub(super) fn is_ordered(&self) -> bool {
+        self.queued.fifo.is_some()
+    }
+
     pub(super) async fn admit(mut self) -> Result<SendPermit, MessageError> {
-        self.permit
+        // FIFO owns the Channel during preparation without taking its semaphore.
+        let mut permit = match self.permit.take() {
+            Some(permit) => permit,
+            None => {
+                let mut permit = self.queued.admission.channel_permit(self.queued.key);
+                permit
+                    .acquire_channel(None, self.deadline)
+                    .await
+                    .map_err(|_| MessageError::AdmissionRejected)?;
+                permit
+            }
+        };
+        permit
             .acquire_global(None, self.deadline)
             .await
             .map_err(|_| MessageError::AdmissionRejected)?;
@@ -95,12 +124,16 @@ impl SendLane {
             return Err(MessageError::AdmissionRejected);
         }
         // The queue reservation ends here, while both execution slots stay held.
-        Ok(SendPermit(self.permit))
+        Ok(SendPermit {
+            permit,
+            _turn: self.queued.fifo.take(),
+        })
     }
 }
 
 impl Drop for SendWaiter {
     fn drop(&mut self) {
+        drop(self.fifo.take());
         let mut queued = lock_ignoring_poison(&self.admission.queued);
         queued.total -= 1;
         if let Some(count) = queued.channels.get_mut(&self.key) {
@@ -125,10 +158,14 @@ struct Permit {
     global: Option<OwnedSemaphorePermit>,
 }
 
-pub(super) struct SendPermit(Permit);
+pub(super) struct SendPermit {
+    permit: Permit,
+    // Release the physical permits before the next FIFO head can run.
+    _turn: Option<fifo::Ticket>,
+}
 
 pub(super) struct CheckedOutSendPermit {
-    _permit: Permit,
+    _permit: SendPermit,
 }
 
 impl SendPermit {
@@ -136,11 +173,11 @@ impl SendPermit {
         self,
     ) -> Result<(crate::database::Checkout, CheckedOutSendPermit), sqlx::Error> {
         let connection = crate::database::acquire_from(
-            &self.0.admission.send_admitted,
+            &self.permit.admission.send_admitted,
             crate::database::PoolKind::SendAdmitted,
         )
         .await?;
-        Ok((connection, CheckedOutSendPermit { _permit: self.0 }))
+        Ok((connection, CheckedOutSendPermit { _permit: self }))
     }
 }
 
@@ -237,6 +274,7 @@ impl Admission {
         Ok(SendWaiter {
             admission: self.clone(),
             key,
+            fifo: None,
         })
     }
 
