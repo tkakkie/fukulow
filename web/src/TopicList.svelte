@@ -36,7 +36,7 @@
 
   const topicState = $derived(topics.state)
   const uState = $derived(unread ? unread.state : null)
-  const isUnavailable = $derived(unavailable || topicState.unavailable)
+  const isUnavailable = $derived(unavailable || revoked || topicState.unavailable)
   const orderedTopics = $derived([...topicState.topics].reverse())
   const hasOlderPages = $derived(topicState.list.asOfSeq !== undefined && topicState.list.hasMore)
   let filterQuery = $state('')
@@ -65,7 +65,7 @@
   })
 
   $effect(() => {
-    if (isUnavailable || revoked) {
+    if (isUnavailable) {
       filterQuery = ''
     }
   })

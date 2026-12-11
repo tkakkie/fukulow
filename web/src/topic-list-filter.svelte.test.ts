@@ -407,7 +407,7 @@ describe('TopicList filter in the right panel', () => {
     sessionModel.close()
   })
 
-  it('resets the filter when Organization changes or unavailable toggles without unmounting TopicList', async () => {
+  it('resets the filter and hides rows when Organization changes, unavailable or revoked toggles without unmounting TopicList', async () => {
     const m1 = { ...record(1, 'c1'), id: 'm-1', sender: 'other', body: '本文', topic_id: 't-1' }
     const makeTopicsAdapter = (): TopicsAdapter =>
       ({
@@ -441,6 +441,7 @@ describe('TopicList filter in the right panel', () => {
       organizationId: 'org-1',
       channelId: 'c1',
       unavailable: false,
+      revoked: false,
       onselecttopic: vi.fn(),
     })
 
@@ -471,6 +472,19 @@ describe('TopicList filter in the right panel', () => {
     expect(host.textContent).toContain('このチャンネルは利用できません。')
 
     props.unavailable = false
+    flushSync()
+    expect(filterInputIn(host)?.value).toBe('')
+    expect(topicButtonsIn(host)).toHaveLength(1)
+
+    // Revocation alone hides retained rows at once, even while the Topics snapshot is still available
+    setInputValue(filterInputIn(host)!, '仕様')
+    props.revoked = true
+    flushSync()
+    expect(filterInputIn(host)).toBeUndefined()
+    expect(topicButtonsIn(host)).toHaveLength(0)
+    expect(host.textContent).toContain('このチャンネルは利用できません。')
+
+    props.revoked = false
     flushSync()
     expect(filterInputIn(host)?.value).toBe('')
     expect(topicButtonsIn(host)).toHaveLength(1)
