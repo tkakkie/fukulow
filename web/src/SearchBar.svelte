@@ -50,19 +50,18 @@
 
 <form class="search-bar" role="search" aria-label="メッセージを検索" onsubmit={handleSubmit}>
   {#if conversationKind && onscopechange}
-    <label class="search-bar__scope">
-      検索範囲
-      <select
-        {disabled}
-        value={scopeState?.scope ? 'conversation' : 'organization'}
-        onchange={(event) => onscopechange(event.currentTarget.value === 'conversation')}
-      >
-        <option value="organization">組織全体</option>
-        <option value="conversation" disabled={!scopeState?.conversation}>
-          {conversationKind === 'dm' ? 'このダイレクトメッセージ' : 'このチャンネル'}
-        </option>
-      </select>
-    </label>
+    <select
+      class="search-bar__scope"
+      aria-label="検索範囲"
+      {disabled}
+      value={scopeState?.scope ? 'conversation' : 'organization'}
+      onchange={(event) => onscopechange(event.currentTarget.value === 'conversation')}
+    >
+      <option value="organization">組織全体</option>
+      <option value="conversation" disabled={!scopeState?.conversation}>
+        {conversationKind === 'dm' ? 'このダイレクトメッセージ' : 'このチャンネル'}
+      </option>
+    </select>
   {/if}
   <div class="search-bar__field">
     <Input
@@ -83,7 +82,6 @@
 <style>
   .search-bar {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-8);
     min-width: 0;
@@ -97,18 +95,9 @@
   }
 
   .search-bar__scope {
-    display: flex;
-    flex: 1 0 100%;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-4) var(--space-8);
-    font-size: var(--font-size-13);
-  }
-
-  .search-bar__scope select {
-    min-width: 0;
+    min-width: var(--touch-target);
     min-height: var(--touch-target);
-    max-width: 100%;
+    max-width: 50%;
     padding-inline: var(--space-8);
     border: 1px solid var(--border-input);
     border-radius: var(--radius-8);
@@ -116,5 +105,6 @@
     color: var(--text);
     font-family: var(--font-sans);
     font-size: var(--font-size-13);
+    text-overflow: ellipsis;
   }
 </style>
