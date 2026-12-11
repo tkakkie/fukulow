@@ -130,6 +130,7 @@ pub(crate) mod sections;
 #[cfg(test)]
 pub(crate) mod tests;
 mod visibility;
+pub(crate) use visibility::correlated_visibility_sql;
 mod write_access;
 
 pub use access::AccessChanges;

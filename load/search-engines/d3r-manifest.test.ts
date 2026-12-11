@@ -285,8 +285,33 @@ function pinnedV55(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('v56 adds Attachment upload with v55 run conditions', () => {
+function pinnedV56() {
+  const text = readFileSync(new URL('./manifest-v56.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '4b4555a8f0cc042942c91266810a620d90509bdf9f7bbf2c118e5cb0bab4be84');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen as ReturnType<typeof snapshot>;
+}
+
+test('v57 adds Attachment download with v56 run conditions', () => {
   const {version, date, migrations, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, date: previousDate, migrations: previousMigrations, sourceHashes: previousSources,
+    ...previousConditions} = pinnedV56();
+  const migration = 'server/migrations/202612110004_attachment_download.sql';
+  assert.deepEqual([previousVersion, version], [56, 57]);
+  assert.equal(date, previousDate);
+  assert.deepEqual(migrations, [...previousMigrations, migration]);
+  assert.deepEqual(conditions, previousConditions);
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.map(source => source.path), [...before.keys(), migration].sort());
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['.gitattributes', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/manifest.ts',
+      'load/search-engines/summarize.ts', migration, 'server/src/auth.rs', 'server/src/channels.rs',
+      'server/src/channels/visibility.rs']);
+});
+
+test('v56 adds Attachment upload with v55 run conditions', () => {
+  const {version, date, migrations, sourceHashes, ...conditions} = pinnedV56();
   const {version: previousVersion, date: previousDate, migrations: previousMigrations, sourceHashes: previousSources,
     ...previousConditions} = pinnedV55();
   const migration = 'server/migrations/202612110003_attachment_upload.sql';

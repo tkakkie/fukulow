@@ -155,9 +155,13 @@ async fn shutdown_rejects_every_api_operation_and_static_requests_with_retry_con
             .unwrap();
         assert!((1..=5).contains(&retry), "{method} {path}: {retry}");
         let body = to_bytes(response.into_body(), 1024).await.unwrap();
-        assert_eq!(
-            serde_json::from_slice::<Value>(&body).unwrap(),
-            json!({"error": "shutting_down"})
-        );
+        if method == "HEAD" {
+            assert!(body.is_empty(), "{method} {path}");
+        } else {
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "shutting_down"})
+            );
+        }
     }
 }

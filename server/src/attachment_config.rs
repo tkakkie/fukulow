@@ -1,6 +1,6 @@
 use crate::optional_env;
 use fukulow_server::{
-    attachments::{UploadLimits, Uploads},
+    attachments::{DownloadLimits, UploadLimits, Uploads},
     blobs::fs::FsBlobStore,
 };
 use std::{io::ErrorKind, path::PathBuf};
@@ -13,9 +13,10 @@ pub async fn open() -> Result<Option<Uploads>, String> {
                 .filter(|path| !path.is_empty())
                 .ok_or("FUKULOW_ATTACHMENTS_DIR must name an existing private directory")?;
             let limits = limits()?;
+            let downloads = download_limits()?;
             FsBlobStore::new(PathBuf::from(directory))
                 .await
-                .map(|store| Some(Uploads::new(store, limits)))
+                .map(|store| Some(Uploads::new(store, limits).with_download_limits(downloads)))
                 .map_err(|error| {
                     if error.kind() == ErrorKind::PermissionDenied {
                         return format!("FUKULOW_ATTACHMENTS_DIR is unusable. {error}");
@@ -69,6 +70,32 @@ fn limits() -> Result<UploadLimits, String> {
             "FUKULOW_ATTACHMENT_PROCESS_PER_MINUTE",
             defaults.process_per_minute,
             4000,
+        )?,
+    })
+}
+
+fn download_limits() -> Result<DownloadLimits, String> {
+    let defaults = DownloadLimits::default();
+    Ok(DownloadLimits {
+        member_concurrent: cap(
+            "FUKULOW_DOWNLOAD_MEMBER_CONCURRENT",
+            defaults.member_concurrent,
+            32,
+        )?,
+        process_concurrent: cap(
+            "FUKULOW_DOWNLOAD_PROCESS_CONCURRENT",
+            defaults.process_concurrent,
+            128,
+        )?,
+        deadline_seconds: cap(
+            "FUKULOW_DOWNLOAD_DEADLINE_SECONDS",
+            defaults.deadline_seconds,
+            300,
+        )?,
+        class_b_monthly: cap(
+            "FUKULOW_DOWNLOAD_CLASS_B_MONTHLY",
+            defaults.class_b_monthly,
+            3_000_000,
         )?,
     })
 }

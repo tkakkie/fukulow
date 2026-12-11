@@ -26,6 +26,11 @@ pub struct FsBlobStore {
 }
 
 impl FsBlobStore {
+    #[cfg(test)]
+    fn object_path(&self, key: BlobKey) -> PathBuf {
+        self.root.join(object_name(key))
+    }
+
     /// The directory must be controlled exclusively by the app operator.
     pub async fn new(root: PathBuf) -> io::Result<Self> {
         tokio::task::spawn_blocking(move || {
@@ -49,10 +54,6 @@ impl FsBlobStore {
             Ok(Self { root })
         })
         .await?
-    }
-
-    fn object_path(&self, key: BlobKey) -> PathBuf {
-        self.root.join(object_name(key))
     }
 }
 
@@ -135,7 +136,19 @@ impl BlobStore for FsBlobStore {
     }
 
     async fn open(&self, key: BlobKey) -> io::Result<File> {
-        File::open(self.object_path(key)).await
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || {
+            let directory = open_directory(CWD, root)?;
+            // A damaged volume may contain a symlink or FIFO at an object key.
+            let object = openat(
+                &directory,
+                object_name(key),
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                Mode::empty(),
+            )?;
+            Ok(File::from_std(object.into()))
+        })
+        .await?
     }
 }
 

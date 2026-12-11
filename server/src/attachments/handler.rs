@@ -26,7 +26,11 @@ const MAX_NAME_BYTES: usize = 255;
 
 pub(crate) fn mount(router: Router<AppState>, enabled: bool) -> Router<AppState> {
     if enabled {
-        router.route(PATH, put(upload))
+        use super::download_handler::{self, get_attachment, head_attachment};
+        router.route(PATH, put(upload)).route(
+            download_handler::PATH,
+            axum::routing::get(get_attachment).head(head_attachment),
+        )
     } else {
         router
     }
@@ -38,7 +42,7 @@ pub(crate) struct UploadPath {
     client_upload_id: Uuid,
 }
 
-struct FileBytes;
+pub(super) struct FileBytes;
 
 impl PartialSchema for FileBytes {
     fn schema() -> RefOr<Schema> {
