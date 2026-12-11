@@ -7,7 +7,7 @@ export function cOptions(argv: string[]) {
   const { values: args } = parseArgs({ args: argv, options: {
     full: { type: 'boolean' }, rehearsal: { type: 'boolean' }, tiny: { type: 'boolean' }, estimate: { type: 'boolean' },
     'plan-only': { type: 'boolean' }, revision: { type: 'string' }, out: { type: 'string' },
-    extend: { type: 'string' }, points: { type: 'string' },
+    extend: { type: 'string' }, points: { type: 'string' }, 'rehearsal-evidence': { type: 'string' },
     cost: { type: 'string', multiple: true }, 'cap-seconds': { type: 'string' },
   } });
   const planOnly = args['plan-only'] === true;
@@ -22,6 +22,7 @@ export function cOptions(argv: string[]) {
     throw new Error('--plan-only requires --revision SHA (40 lowercase hex characters) and --out DIR');
   }
   const rehearsal = args.rehearsal === true;
+  if (args['rehearsal-evidence'] !== undefined && !args.full) throw new Error('--rehearsal-evidence requires --full');
   const points = cMatrix(rehearsal, args.tiny);
   const capArg = args['cap-seconds'];
   if (!args.cost) {

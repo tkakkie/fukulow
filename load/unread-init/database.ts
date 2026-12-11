@@ -17,12 +17,13 @@ export class Session {
   pending?:{marker:string;resolve:(s:string)=>void;reject:(e:Error)=>void;timer?:ReturnType<typeof setTimeout>};
   private readonly options?: SqlOptions;
   constructor(container:string,db:string,user='fukulow_app',signal?: AbortSignal,
-      spawnChild: (command: string, args: string[], options: SpawnOptions) => ChildProcess = spawn, options?: SqlOptions) {
+      spawnChild: (command: string, args: string[], options: SpawnOptions) => ChildProcess = spawn, options?: SqlOptions,
+      stderrTailBytes = Infinity) {
     this.options = options;
     signal?.throwIfAborted();
     this.child=spawnChild('docker',['exec','-i',container,'psql','-XqAt','-v','ON_ERROR_STOP=1',...psqlOptions(options),'-U',user,'-d',db],{stdio:['pipe','pipe','pipe']});
     this.child.stdout?.on('data',v=>{this.buffer+=String(v);this.flush();});
-    this.child.stderr?.on('data',v=>{this.stderr+=String(v);});
+    this.child.stderr?.on('data', v => { this.stderr = (this.stderr + String(v)).slice(-stderrTailBytes); });
     this.child.on('error',e=>this.fail(e));this.child.on('close',code=>{
       if (code !== 0) options?.reportError(this.stderr);
       this.fail(new Error(`psql exited ${code}: ${this.stderr}`));
@@ -66,8 +67,8 @@ export class Database {
     this.options = options;
     this.name = options?.name ?? `fukulow-unread-init-${process.pid}-${randomUUID().slice(0,8)}`;
   }
-  open(db: string, user = 'fukulow_app') {
-    return new Session(this.name, db, user, undefined, undefined, this.options?.sql);
+  open(db: string, user = 'fukulow_app', stderrTailBytes?: number) {
+    return new Session(this.name, db, user, undefined, undefined, this.options?.sql, stderrTailBytes);
   }
   start(){this.created=true;docker('run','-d','--name',this.name,
     ...(this.options ? ['--label', this.options.label] : []),'-p','127.0.0.1::5432','-e','POSTGRES_HOST_AUTH_METHOD=trust',image!,

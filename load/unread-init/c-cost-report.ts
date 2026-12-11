@@ -11,5 +11,5 @@ export function costReport(point: CPoint, index: number, revision: string, capSe
   const eager = trials.eager?.oracle;
   const c = trials.c?.oracle;
   return { label: costLabel, point: pointId(point), revision, capSeconds, complete, order, arms,
-    oracleDifferences: eager && c ? compareOracles({ ...point, lifecycle: false }, eager, c) : null };
+    oracleDifferences: eager && c ? compareOracles({ ...point, lifecycle: false }, eager, c, false) : null };
 }

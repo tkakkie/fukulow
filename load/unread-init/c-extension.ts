@@ -39,9 +39,11 @@ export function nextLook(source: CResults, names: string[]) {
 }
 
 export function readExtensionPins(parent: string, head: string, requestedRevision?: string) {
-  const pins = JSON.parse(readFileSync(join(parent, 'pins.json'), 'utf8')) as { product?: { commit?: unknown } } | null;
+  const pins = JSON.parse(readFileSync(join(parent, 'pins.json'), 'utf8')) as {
+    product?: { commit?: unknown }; aaEvidence?: unknown;
+  } | null;
   const revision = pins?.product?.commit;
-  if (typeof revision !== 'string' || !/^[0-9a-f]{40}$/.test(revision)) {
+  if (!pins || typeof revision !== 'string' || !/^[0-9a-f]{40}$/.test(revision)) {
     throw new Error('extension pins.json must contain a full product commit SHA');
   }
   if (requestedRevision !== undefined && requestedRevision !== revision) {

@@ -13,7 +13,7 @@ export type Update =
   | { type: 'stage'; location: Location }
   | { type: 'ceiling'; ms: number }
   | { type: 'evidence'; evidence: unknown }
-  | { type: 'failure'; error: string; sqlstate?: string; cap?: boolean }
+  | { type: 'failure'; error: string; sqlstate?: string; cap?: boolean; notEvaluated?: boolean }
   | { type: 'valid-failure'; error: string }
   | { type: 'done'; exitCode: number };
 
@@ -25,11 +25,12 @@ export interface CControl {
   sqlFailure(error: string): void;
   abort(error: unknown): void;
   validFailure(error: string): void;
+  notEvaluated(reason: string): void;
 }
 
 export const noControl: CControl = {
   stage() {}, async within(_name, _ms, _location, work) { return work(); },
-  ceiling() {}, evidence() {}, sqlFailure() {}, abort() {}, validFailure() {},
+  ceiling() {}, evidence() {}, sqlFailure() {}, abort() {}, validFailure() {}, notEvaluated() {},
 };
 
 export function sqlCap(error: string) {
@@ -78,5 +79,6 @@ export function workerControl(send: (message: Update) => void,
     },
     abort(error) { send({ type: 'failure', error: String(error) }); },
     validFailure(error) { send({ type: 'valid-failure', error }); },
+    notEvaluated(error) { send({ type: 'failure', error, notEvaluated: true }); },
   };
 }

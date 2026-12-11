@@ -1,9 +1,9 @@
-import type { Database } from './database.ts';
+import type { Database, Session } from './database.ts';
 import type { RecordFailure } from './c-fail-fast.ts';
 import type { CControl } from './c-control.ts';
 import { cLimits, cProbeTransactions } from './c-limits.ts';
 import { allTableStats, capturePhase, lifecycleTotals, positionTables, storageSql, type RowStats } from './c-accounting.ts';
-import { captureRoute, switchState, verifyAccessRows } from './c-evidence.ts';
+import { captureRoute, switchState, verifyAccessRows, verifyPositionScope } from './c-evidence.ts';
 import { frontier, historicalPairs, memberId, type CPoint } from './c-fixture.ts';
 import { collectGc } from './c-gc.ts';
 import { normalizedParents, normalizedTopics, prepareReads, type CReadSql } from './c-reads.ts';
@@ -13,6 +13,9 @@ import { captureRuntimeRole } from './runtime-role.ts';
 import { clockStart, clockEnd } from './sender-timing.ts';
 import { begin, channel, org, postGrant } from './sql.ts';
 import { captureTopicPositions, snapshotTopicPositions } from './topic-positions.ts';
+import { captureGcPlans } from './c-gc-plans.ts';
+import { reviewLocks } from './c-lock-review.ts';
+import { plannerDefaultsSql, requirePlannerDefaults } from './c-plan-review.ts';
 
 export function advancingMarks(point: CPoint, index: number) {
   // Set-based form of locking the parent then trying UPDATE before INSERT.
@@ -35,34 +38,33 @@ SELECT d.organization_id,d.channel_id,${memberId(index)},d.topic_id,d.read_seq
 FROM requested d WHERE NOT EXISTS (SELECT FROM changed WHERE changed.topic_id=d.topic_id)`;
 }
 const lossSql = `UPDATE channels SET visibility='private' WHERE organization_id=${org} AND id=${channel}`;
-export const lifecycleRoleKeys = ['lifecycleWriter', 'accessSender', 'gcReader', 'gcSender', 'gcMarker'] as const;
+export const lifecycleRoleKeys = ['lifecycleWriter', 'accessSender', 'gcWriter', 'gcReader', 'gcSender', 'gcMarker'] as const;
 
 export async function measureLifecycle(db: Database, seed: string, p: CPoint, enabled: boolean,
     sql: CReadSql, topicFile: string, control: CControl, fail: RecordFailure) {
-  const bounds = { tx: cProbeTransactions(p), control };
+  const bounds = { tx: cProbeTransactions(p), control, fail };
   control.stage('lifecycle-clone');
   const name = 'c_lifecycle';
   db.clone(name, seed);
-  const writer = db.open(name);
-  const observer = db.open(name, 'postgres');
-  const vacuum = db.open(name, 'postgres');
-  const reader = db.open(name);
-  const sender = db.open(name);
-  const marker = db.open(name);
+  let writer = db.open(name);
+  let observer = db.open(name, 'postgres');
+  const gcPlanClone = 'c_gc_nested_plans';
+  let gcPlanCloned = false;
+  const maintenanceSessions: Session[] = [];
   try {
     const state = switchState(db, name, enabled);
     db.sql(positionTables.map(t => `ALTER TABLE public.${t} SET (autovacuum_enabled=false);`).join('\n'), name);
-    const [lifecycleWriter, gcReader, gcSender, gcMarker] = await Promise.all([
-      captureRuntimeRole(writer, 'lifecycleWriter'), captureRuntimeRole(reader, 'gcReader'),
-      captureRuntimeRole(sender, 'gcSender'), captureRuntimeRole(marker, 'gcMarker'),
-    ]);
+    const lifecycleWriter = await captureRuntimeRole(writer, 'lifecycleWriter');
+    requirePlannerDefaults(await writer.query(plannerDefaultsSql));
     control.stage('lifecycle-access-barrier');
     const access = await measureAccess(db, name, writer, p, true, 'none', allTableStats,
       { ...bounds, accessPhase: 'lifecycle-access' });
     if (!access.writerWal) throw new Error('missing lifecycle access WAL');
-    verifyAccessRows(p, enabled, access.deltas as RowStats);
+    verifyAccessRows(p, enabled, access.deltas as RowStats, fail);
+    const accessLocks = reviewLocks(access.reviewSamples ?? [], p, 'single', fail);
+    verifyPositionScope(db, name, fail);
     control.stage('lifecycle-access-oracle');
-    const route = await captureRoute(writer, p, enabled);
+    const route = await captureRoute(writer, p, enabled, fail);
     await writer.query(`${begin}${postGrant(p.topics, frontier(p), false, true)} COMMIT;`);
     db.sql('ANALYZE;', name);
     control.stage('lifecycle-marks');
@@ -105,9 +107,27 @@ COMMIT;`));
       issues.push('cohort loss did not remove the admitted positions');
     }
     if (issues.length) fail(issues.join(', '), { marks, loss, cohortLeft });
+    await Promise.allSettled([writer.close(), observer.close()]);
+    control.stage('gc-nested-plan-clone');
+    db.clone(gcPlanClone, name);
+    gcPlanCloned = true;
+    writer = db.open(name);
+    observer = db.open(name, 'postgres');
+    const vacuum = db.open(name, 'postgres');
+    const reader = db.open(name);
+    const sender = db.open(name);
+    const marker = db.open(name);
+    maintenanceSessions.push(vacuum, reader, sender, marker);
+    const [gcWriter, gcReader, gcSender, gcMarker] = await Promise.all(
+      ([[writer, 'writer'], [reader, 'reader'], [sender, 'sender'], [marker, 'marker']] as const).map(async ([session, role]) => {
+        await session.query(`SET application_name='unread-gc-${role}';`);
+        requirePlannerDefaults(await session.query(plannerDefaultsSql));
+        return captureRuntimeRole(session, `gc-${role}`);
+      }));
     await reader.query(prepareReads(sql));
     control.stage('lifecycle-gc');
     const gc = await collectGc(writer, observer, reader, sender, marker, p.topics, historicalPairs(p), enabled, fail);
+    const gcLocks = reviewLocks(gc.lockSamples, p, 'gc', fail);
     control.stage('lifecycle-vacuum');
     const beforeVacuum = JSON.parse(await observer.query(storageSql));
     // VACUUM requires table ownership/MAINTAIN. Record WAL and reclaimed space
@@ -127,16 +147,23 @@ COMMIT;`));
       topic_read_positions: { insert: 0, update: 0, delete: 0 },
     } }));
     const totals = lifecycleTotals([accessPhase, marks, loss, ...gcPhases, { ...maintenance, elapsedMs: 0 }]);
+    control.stage('gc-nested-plans');
+    const nested = await captureGcPlans(db, gcPlanClone, p, enabled, control, fail);
     return { state, route, access, marks, loss, gc, cohortLeft, issues: [...issues, ...gc.issues],
       vacuum: { ...maintenance, sql: vacuumSql, verbose: vacuum.stderr, before: beforeVacuum, after: afterVacuum, reclaim },
-      totals, oracle: { parents, topics }, roles: { lifecycleWriter, accessSender: access.senderRole, gcReader, gcSender, gcMarker } };
+      totals, oracle: { parents, topics }, locks: { access: accessLocks, gc: gcLocks }, nested,
+      roles: { lifecycleWriter, accessSender: access.senderRole, gcWriter, gcReader, gcSender, gcMarker } };
   } catch (error) {
     control.abort(error);
     throw error;
   } finally {
     control.stage('lifecycle-cleanup');
     await writer.close();
-    await Promise.allSettled([observer, vacuum, reader, sender, marker].map(s => s.close()));
-    db.drop(name);
+    await Promise.allSettled([observer, ...maintenanceSessions].map(s => s.close()));
+    try {
+      if (gcPlanCloned) db.drop(gcPlanClone);
+    } finally {
+      db.drop(name);
+    }
   }
 }

@@ -17,7 +17,16 @@ export interface Capture {
   temp: string;
   container: string;
 }
-type Stop = { outcome: 'completed' | 'cap-hit' | 'error'; error?: string; sqlstate?: string; limit?: string };
+type Stop = { outcome: 'completed' | 'cap-hit' | 'error' | 'not-evaluated'; error?: string; sqlstate?: string; limit?: string };
+
+function evaluation(outcome: Stop['outcome'] | 'fail', error?: string) {
+  switch (outcome) {
+    case 'cap-hit': case 'error': return { status: 'INVALID', reason: error ?? 'incomplete collection or unverified cleanup' };
+    case 'fail': return { status: 'FAIL', reason: error ?? 'a registered criterion failed' };
+    case 'not-evaluated': return { status: 'NOT EVALUATED', reason: error ?? 'missing readiness proof' };
+    case 'completed': return undefined;
+  }
+}
 
 function group(pid: number | undefined, signal: NodeJS.Signals | 0) {
   if (pid === undefined) return false;
@@ -39,6 +48,7 @@ export async function superviseC(capture: Capture, argv: string[], sessionMs: nu
   let location: Location = { phase: 'session-setup' };
   let phaseStart = started;
   let evidence: unknown;
+  let planEvidence: unknown;
   let validFailure: { error: string; location: Location } | undefined;
   const windows: { name: string; at: number; arm?: Location['arm'] }[] = [];
   const manifest = () => ({ ...cLimitPins, complete: false, disposition: 'withheld', sessionMs, cleanupMs,
@@ -62,7 +72,8 @@ export async function superviseC(capture: Capture, argv: string[], sessionMs: nu
     await save('manifest.json', { ...manifest(), outcome: 'running' });
     if (interrupted) {
       await save('manifest.json', { ...manifest(), outcome: 'cap-hit', limit: 'cancel', location,
-        elapsedMs: performance.now() - started, error: `cancelled by ${interrupted}`, cleanup: { verified: true } });
+        elapsedMs: performance.now() - started, error: `cancelled by ${interrupted}`,
+        evaluation: evaluation('cap-hit', `cancelled by ${interrupted}`), cleanup: { verified: true } });
       return 1;
     }
 
@@ -109,7 +120,7 @@ export async function superviseC(capture: Capture, argv: string[], sessionMs: nu
           case 'enter':
             location = message.location;
             phaseStart = performance.now();
-            if (message.location.arm !== windows.at(-1)?.arm) evidence = undefined;
+            if (message.location.arm !== windows.at(-1)?.arm) { evidence = undefined; planEvidence = undefined; }
             windows.push({ name: message.name, at: phaseStart + message.ms, arm: message.location.arm });
             arm();
             send({ ack: message.id });
@@ -128,17 +139,20 @@ export async function superviseC(capture: Capture, argv: string[], sessionMs: nu
             sessionDeadline = started + sessionMs;
             if (check()) arm();
             break;
-          case 'evidence': evidence = message.evidence; break;
+          case 'evidence':
+            if (message.evidence && typeof message.evidence === 'object' && 'plan' in message.evidence) planEvidence = message.evidence;
+            else evidence = message.evidence;
+            break;
           case 'failure':
-            stop({ outcome: message.cap ? 'cap-hit' : 'error', limit: message.cap ? 'SQL' : undefined,
+            stop({ outcome: message.cap ? 'cap-hit' : message.notEvaluated ? 'not-evaluated' : 'error', limit: message.cap ? 'SQL' : undefined,
               error: message.error, sqlstate: message.sqlstate });
             break;
           case 'done': exitCode = message.exitCode; break;
         }
       });
       void exit.then(() => {
-        if (check()) stop(exitCode !== undefined && code === 0 ? { outcome: 'completed' }
-          : { outcome: 'error', error: `capture worker exited with status ${code}` });
+        if (check()) stop(exitCode === 0 && code === 0 ? { outcome: 'completed' }
+          : { outcome: 'error', error: `capture worker exited with status ${code} (reported ${exitCode ?? 'no status'})` });
       });
       arm();
       if (check()) send({ capture });
@@ -147,7 +161,8 @@ export async function superviseC(capture: Capture, argv: string[], sessionMs: nu
     const now = performance.now();
     const failure = final.outcome === 'completed' ? undefined : {
       ...final, location, phaseElapsedMs: now - phaseStart, elapsedMs: now - started,
-      sqlstate: final.sqlstate ?? null, lastLockEvidence: evidence, validFailure,
+      sqlstate: final.sqlstate ?? null, lastLockEvidence: evidence, lastPlanEvidence: planEvidence, validFailure,
+      evaluation: evaluation(final.outcome === 'error' && validFailure ? 'fail' : final.outcome, final.error),
     };
     const cleanupDeadline = Math.min(sessionDeadline, now + cleanupMs);
     const cleanup: { verified: boolean; backends?: unknown; error?: string } = { verified: false };
@@ -185,19 +200,31 @@ export async function superviseC(capture: Capture, argv: string[], sessionMs: nu
     }
 
     await early;
-    const result = interrupted || performance.now() >= sessionDeadline
-      ? { ...failure, outcome: 'cap-hit', error: failure?.error ?? (interrupted ? `cancelled by ${interrupted}` : 'session reached its cleanup deadline'),
+    const lateError = interrupted ? `cancelled by ${interrupted}` : 'session reached its cleanup deadline';
+    let result = interrupted || performance.now() >= sessionDeadline
+      ? { ...failure, outcome: 'cap-hit' as const, error: lateError,
         limit: failure?.limit ?? (interrupted ? 'cancel' : 'session cleanup'),
-        location: failure?.location ?? { phase: 'cleanup' }, elapsedMs: failure?.elapsedMs ?? performance.now() - started }
+        location: failure?.location ?? { phase: 'cleanup' }, elapsedMs: failure?.elapsedMs ?? performance.now() - started,
+        evaluation: evaluation('cap-hit', lateError) }
       : failure;
+    if (!result && cleanup.verified) {
+      try {
+        await rename(join(capture.out, 'results.pending.json'), join(capture.out, 'results.json'));
+      } catch (error) {
+        const reason = `cannot finalize results: ${String(error)}`;
+        result = { outcome: 'error', error: reason, location: { phase: 'finalize-output' },
+          phaseElapsedMs: performance.now() - now, elapsedMs: performance.now() - started, sqlstate: null,
+          lastLockEvidence: evidence, lastPlanEvidence: planEvidence, validFailure, evaluation: evaluation('error', reason) };
+      }
+    }
     const complete = !result && cleanup.verified;
-    if (complete) await rename(join(capture.out, 'results.pending.json'), join(capture.out, 'results.json'));
     const outcome = result?.outcome === 'cap-hit' ? 'cap-hit'
-      : validFailure ? 'fail' : complete ? 'completed' : 'error';
+      : !cleanup.verified ? 'error' : validFailure ? 'fail' : result?.outcome ?? (complete ? 'completed' : 'error');
     if (result && result !== failure) await save('failure.json', result);
     await save('manifest.json', { ...manifest(), ...result, complete, outcome, validFailure, cleanup,
-      ...(complete ? { disposition: undefined } : validFailure && outcome !== 'cap-hit' ? { disposition: 'reject' } : {}) });
-    return complete ? exitCode ?? 0 : 1;
+      evaluation: evaluation(outcome, result?.error ?? cleanup.error),
+      ...(complete ? { disposition: undefined } : outcome === 'fail' ? { disposition: 'reject' } : {}) });
+    return complete ? 0 : 1;
   } finally {
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', interrupt);
