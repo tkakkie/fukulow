@@ -24,6 +24,7 @@
   import ChannelUnavailableBanner from './ui/ChannelUnavailableBanner.svelte'
   import Dialog from './ui/Dialog.svelte'
   import EmptyState from './ui/EmptyState.svelte'
+  import MessageBody from './ui/MessageBody.svelte'
   import OrganizationUnavailableBanner from './ui/OrganizationUnavailableBanner.svelte'
   import Skeleton from './ui/Skeleton.svelte'
   import StatusBanner from './ui/StatusBanner.svelte'
@@ -299,6 +300,11 @@
       {/if}
     </div>
   </div>
+  {#if !searchOpen && !savedOpen && !organizationUnavailable && currentChannel && !currentTimelineUnavailable && selected?.kind === 'channel' && selected.description}
+    <div class="main-card__description">
+      <MessageBody body={selected.description} format="description-preview" linkTabindex={0} {onnavigate} />
+    </div>
+  {/if}
 </header>
 
 {#if searchOpen && searchState && onopensearchresult && onloadmoresearch && onretrysearch}
@@ -561,6 +567,11 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--space-8);
+    min-width: 0;
+  }
+
+  .main-card__description {
+    flex: 0 0 100%;
     min-width: 0;
   }
 

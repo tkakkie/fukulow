@@ -1692,7 +1692,7 @@
         "tags": [
           "channels"
         ],
-        "summary": "Supply exactly one of name or archived. An authorized no-op returns 204.",
+        "summary": "Supply exactly one of name, archived or description. An authorized no-op returns 204.",
         "operationId": "update_channel",
         "parameters": [
           {
@@ -1729,7 +1729,7 @@
             "description": "Channel updated or already in the requested state"
           },
           "400": {
-            "description": "Invalid path, input or name; dm_channel_fixed for an accessible DM",
+            "description": "Invalid path or input; dm_channel_fixed for an accessible DM",
             "content": {
               "application/json": {
                 "schema": {
@@ -10410,6 +10410,7 @@
           "id",
           "kind",
           "name",
+          "description",
           "visibility",
           "archived",
           "capabilities"
@@ -10420,6 +10421,15 @@
           },
           "capabilities": {
             "$ref": "#/components/schemas/ChannelCapabilities"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Channel description, or null when unset.",
+            "maxLength": 250,
+            "minLength": 1
           },
           "id": {
             "type": "string",
@@ -13382,6 +13392,20 @@
             "properties": {
               "archived": {
                 "type": "boolean"
+              }
+            },
+            "maxProperties": 1
+          },
+          {
+            "type": "object",
+            "required": [
+              "description"
+            ],
+            "properties": {
+              "description": {
+                "type": "string",
+                "description": "Up to 250 Unicode scalars. An empty string clears the description.",
+                "maxLength": 250
               }
             },
             "maxProperties": 1

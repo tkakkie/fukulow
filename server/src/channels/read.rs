@@ -33,6 +33,7 @@ pub(crate) async fn visible_list<'e, E: sqlx::PgExecutor<'e>>(
 pub(super) struct VisibleChannelRow {
     pub(super) id: Option<Uuid>,
     name: Option<String>,
+    description: Option<String>,
     visibility: Option<ChannelVisibility>,
     role: Role,
     manager: bool,
@@ -53,6 +54,7 @@ impl VisibleChannelRow {
             kind: dms::OrdinaryChannelKind::Channel,
             id: self.id?,
             name: self.name?,
+            description: self.description,
             visibility,
             archived: self.archived,
             capabilities,
@@ -81,7 +83,7 @@ pub(super) async fn visible_channel_rows<'e, E: sqlx::PgExecutor<'e>>(
     };
     // The LEFT JOIN retains one empty row for an active Member with no visible Channels.
     let sql = format!(
-        "SELECT c.id, c.name, c.visibility, u.role, EXISTS (SELECT 1 FROM channel_members cm WHERE cm.organization_id=$1 AND cm.member_id=$2 AND cm.membership_revision=$3 AND cm.organization_id=c.organization_id AND cm.channel_id=c.id AND cm.member_id=u.id AND cm.membership_revision=u.membership_revision AND cm.manager) AS manager, \
+        "SELECT c.id, c.name, c.description, c.visibility, u.role, EXISTS (SELECT 1 FROM channel_members cm WHERE cm.organization_id=$1 AND cm.member_id=$2 AND cm.membership_revision=$3 AND cm.organization_id=c.organization_id AND cm.channel_id=c.id AND cm.member_id=u.id AND cm.membership_revision=u.membership_revision AND cm.manager) AS manager, \
          {ARCHIVED} AS archived FROM ({}) u \
          LEFT JOIN channels c ON c.organization_id = $1 AND ({filter}) AND ({visible}) \
          WHERE u.id = $2 AND u.membership_revision = $3 {order}",

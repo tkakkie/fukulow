@@ -22,6 +22,7 @@ const historyGeneration = '00000000-0000-4000-8000-000000000837'
 function makeChannel(overrides: Partial<UnreadChannel> & Pick<UnreadChannel, 'id' | 'name'>): UnreadChannel {
   return {
     kind: 'channel',
+    description: null,
     visibility: 'public',
     archived: false,
     history_generation: historyGeneration,

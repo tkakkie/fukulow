@@ -31,6 +31,9 @@ pub struct Channel {
     /// 1..=128 Unicode scalar values.
     #[schema(min_length = 1, max_length = 128)]
     pub name: String,
+    /// The Channel description, or null when unset.
+    #[schema(required = true, min_length = 1, max_length = 250)]
+    pub description: Option<String>,
     pub visibility: ChannelVisibility,
     pub archived: bool,
     pub capabilities: ChannelCapabilities,

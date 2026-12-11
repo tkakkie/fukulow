@@ -137,7 +137,7 @@ async fn deny_edits(app: &Router, token: &str, path: &str, status: StatusCode, c
     }
 }
 
-async fn grant(pool: &PgPool, org: Uuid, channel: &Value, member: Uuid) {
+pub(super) async fn grant(pool: &PgPool, org: Uuid, channel: &Value, member: Uuid) {
     sqlx::query(
         "INSERT INTO channel_members (organization_id, channel_id, member_id) VALUES ($1,$2,$3)",
     )

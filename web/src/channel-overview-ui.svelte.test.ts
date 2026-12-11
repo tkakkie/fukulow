@@ -32,7 +32,7 @@ const withDom = <T>(fn: (doc: MiniDocument, win: MiniWindow) => Promise<T>): Pro
 
 const makeChannel = (overrides: Partial<Channel> = {}): Channel => ({
   id: 'ch-1',
-  kind: 'channel',
+  kind: 'channel', description: null,
   archived: false,
   name: 'general',
   visibility: 'public',
@@ -62,6 +62,7 @@ describe('ChannelOverview UI', () => {
         props: {
           channel: makeChannel({ name: 'secret', visibility: 'private' }),
           onrename: async () => null,
+          ondescription: async () => null,
           onarchive: async () => null,
           onrestore: async () => null,
         },
@@ -87,6 +88,7 @@ describe('ChannelOverview UI', () => {
             },
           }),
           onrename: async () => null,
+          ondescription: async () => null,
           onarchive: async () => null,
           onrestore: async () => null,
         },
@@ -94,7 +96,7 @@ describe('ChannelOverview UI', () => {
       flushSync()
       expect(host.textContent).toContain('公開')
       expect(host.querySelector('form')).not.toBeNull()
-      expect(host.querySelectorAll('button').map(b => b.textContent.trim())).toEqual(['名前を変更', 'アーカイブ'])
+      expect(host.querySelectorAll('button').map(b => b.textContent.trim())).toEqual(['説明を追加', '名前を変更', 'アーカイブ'])
       await unmount(activeInst)
 
       // 3. Archived ordinary channel with can_archive (can_rename denied): shows 復元, hides 名前を変更 and アーカイブ
@@ -111,6 +113,7 @@ describe('ChannelOverview UI', () => {
             },
           }),
           onrename: async () => null,
+          ondescription: async () => null,
           onarchive: async () => null,
           onrestore: async () => null,
         },
@@ -128,6 +131,7 @@ describe('ChannelOverview UI', () => {
         props: {
           channel: dmChannel,
           onrename: async () => null,
+          ondescription: async () => null,
           onarchive: async () => null,
           onrestore: async () => null,
         },
@@ -159,6 +163,7 @@ describe('ChannelOverview UI', () => {
           },
           get pending() { return props.pending },
           onrename,
+          ondescription: async () => null,
           onarchive,
           onrestore,
         },
@@ -222,6 +227,7 @@ describe('ChannelOverview UI', () => {
             },
           }),
           onrename: async () => null,
+          ondescription: async () => null,
           onarchive,
           onrestore,
           onannounce,
@@ -280,6 +286,7 @@ describe('ChannelOverview UI', () => {
             capabilities: { ...makeChannel().capabilities, can_archive: { allowed: true } },
           }),
           onrename: async () => null,
+          ondescription: async () => null,
           onarchive,
           onrestore,
           onannounce,
@@ -331,6 +338,7 @@ describe('ChannelOverview UI', () => {
               capabilities: { ...makeChannel().capabilities, can_rename: { allowed: true } },
             }),
             onrename: (name) => adapter.rename('ch-1', name),
+            ondescription: async () => null,
             onarchive: () => adapter.archive('ch-1'),
             onrestore: () => adapter.restore('ch-1'),
             onannounce,

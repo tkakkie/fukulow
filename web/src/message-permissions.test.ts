@@ -13,7 +13,7 @@ const baseCaps: Channel['capabilities'] = {
 
 const channel = (overrides: Partial<Channel> = {}): Channel => ({
   id: 'c1',
-  kind: 'channel',
+  kind: 'channel', description: null,
   name: 'general',
   visibility: 'public',
   archived: false,

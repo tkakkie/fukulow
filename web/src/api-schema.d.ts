@@ -157,7 +157,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Supply exactly one of name or archived. An authorized no-op returns 204. */
+        /** Supply exactly one of name, archived or description. An authorized no-op returns 204. */
         patch: operations["update_channel"];
         trace?: never;
     };
@@ -994,6 +994,8 @@ export interface components {
         Channel: {
             archived: boolean;
             capabilities: components["schemas"]["ChannelCapabilities"];
+            /** @description The Channel description, or null when unset. */
+            description: string | null;
             /** Format: uuid */
             id: string;
             kind: components["schemas"]["OrdinaryChannelKind"];
@@ -2038,6 +2040,9 @@ export interface components {
             name: string;
         } | {
             archived: boolean;
+        } | {
+            /** @description Up to 250 Unicode scalars. An empty string clears the description. */
+            description: string;
         };
         UploadedAttachment: {
             /** Format: int64 */
@@ -3228,7 +3233,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Invalid path, input or name; dm_channel_fixed for an accessible DM */
+            /** @description Invalid path or input; dm_channel_fixed for an accessible DM */
             400: {
                 headers: {
                     [name: string]: unknown;

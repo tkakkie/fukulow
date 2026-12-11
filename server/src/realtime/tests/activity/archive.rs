@@ -36,6 +36,7 @@ async fn archive_notices_reach_only_current_readers_after_commit(pool: PgPool) {
     let mut foreign = connect(&f, &foreign).await;
     for patch in [
         json!({"name":"Private renamed"}),
+        json!({"description":"Private description"}),
         json!({"archived":true}),
         json!({"archived":false}),
     ] {
@@ -88,6 +89,12 @@ async fn archive_notices_reach_only_current_readers_after_commit(pool: PgPool) {
         (
             private,
             &f.token,
+            json!({"description":"Private description"}),
+            StatusCode::NO_CONTENT,
+        ),
+        (
+            private,
+            &f.token,
             json!({"archived":false}),
             StatusCode::NO_CONTENT,
         ),
@@ -127,6 +134,12 @@ async fn archive_notices_reach_only_current_readers_after_commit(pool: PgPool) {
             json!({"name":"Rolled back"}),
             StatusCode::INTERNAL_SERVER_ERROR,
         ),
+        (
+            private,
+            &f.token,
+            json!({"description":"Rolled back"}),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
     ] {
         assert_eq!(edit(&f, channel, token, patch).await, status);
     }
@@ -150,6 +163,7 @@ async fn archive_notices_reach_only_current_readers_after_commit(pool: PgPool) {
     .await;
     let row = body(response).await;
     assert_eq!(row["name"], "Private renamed");
+    assert_eq!(row["description"], "Private description");
     assert_eq!(row["archived"], false);
 }
 

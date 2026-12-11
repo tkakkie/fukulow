@@ -1,12 +1,13 @@
 <script lang="ts">
   import type { Message } from '../api'
   import type { MentionName } from '../mentions'
-  import { tokenizeMessageBody, type BlockToken, type InlineToken } from '../message-format'
+  import { tokenizeChannelDescription, tokenizeMessageBody, type BlockToken, type InlineToken } from '../message-format'
   import { parseInAppUrl, type NavigationTarget } from '../navigation-url'
 
   let {
     body,
     bodyId,
+    format = 'message',
     mentions = [],
     resolveMentionName,
     pending = false,
@@ -16,7 +17,8 @@
     onopenprofile,
   }: {
     body: string
-    bodyId: string
+    bodyId?: string
+    format?: 'message' | 'description' | 'description-preview'
     mentions?: Message['mentions']
     resolveMentionName?: MentionName
     pending?: boolean
@@ -26,7 +28,9 @@
     onopenprofile?: (memberId: string, fallbackName: string, opener: HTMLElement | null) => void
   } = $props()
 
-  const blocks = $derived(tokenizeMessageBody(body, mentions, pending, bodyId))
+  const blocks = $derived(format === 'message'
+    ? tokenizeMessageBody(body, mentions, pending, bodyId)
+    : tokenizeChannelDescription(body, format === 'description-preview'))
   const acceptedNames = $derived(
     new Map((mentions ?? []).map((target) => [target.member_id, target.name])),
   )
@@ -95,11 +99,19 @@
   tabindex={linkTabindex}
 >{token.text}</a>{/if}{:else if token.type === 'bold'}<strong class="ui-message-body__bold">{@render renderInline(token.children)}</strong>{:else if token.type === 'strikethrough'}<del class="ui-message-body__strike">{@render renderInline(token.children)}</del>{/if}{/each}{/snippet}
 
-<div class="body ui-message-body">{#each blocks as block, i}{#if i > 0 && block.type === 'line' && blocks[i - 1].type === 'line'}{'\n'}{/if}{#if block.type === 'line'}{#if block.children.length === 0}{#if shouldPreserveEmptyLine(blocks, i)}{'\n'}{/if}{:else}{@render renderInline(block.children)}{/if}{:else if block.type === 'code_block'}<pre class="ui-message-body__code-block"><code>{#each block.children as child}{#if child.type === 'text'}{child.text}{:else}{@render renderMention(child.id)}{/if}{/each}</code></pre>{:else if block.type === 'quote'}<blockquote class="ui-message-body__quote">{#each block.lines as line, lineIdx}{#if lineIdx > 0}{'\n'}{/if}{@render renderInline(line)}{/each}</blockquote>{/if}{/each}</div>
+<div class="body ui-message-body" class:description-preview={format === 'description-preview'}>{#each blocks as block, i}{#if i > 0 && block.type === 'line' && blocks[i - 1].type === 'line'}{'\n'}{/if}{#if block.type === 'line'}{#if block.children.length === 0}{#if shouldPreserveEmptyLine(blocks, i)}{'\n'}{/if}{:else}{@render renderInline(block.children)}{/if}{:else if block.type === 'code_block'}<pre class="ui-message-body__code-block"><code>{#each block.children as child}{#if child.type === 'text'}{child.text}{:else}{@render renderMention(child.id)}{/if}{/each}</code></pre>{:else if block.type === 'quote'}<blockquote class="ui-message-body__quote">{#each block.lines as line, lineIdx}{#if lineIdx > 0}{'\n'}{/if}{@render renderInline(line)}{/each}</blockquote>{/if}{/each}</div>
 
 <style>
   .ui-message-body {
     min-width: 0;
+  }
+
+  .description-preview {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: pre;
+    color: var(--text2);
+    font-size: var(--font-size-13);
   }
 
   .ui-message-body__link {

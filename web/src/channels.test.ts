@@ -4,10 +4,25 @@ import { createActivity } from './activity'
 import type { Result } from './api'
 import { deferred } from './topic-test-helpers'
 
-const ch = (id: string, name = id) => ({ id, kind: 'channel' as const, archived: false, name, visibility: 'public' as const, capabilities: { can_add_members: { allowed: false }, can_remove_members: { allowed: false }, can_manage_managers: { allowed: false }, can_leave: { allowed: true }, can_rename: { allowed: false }, can_archive: { allowed: false } } })
+const ch = (id: string, name = id) => ({ id, kind: 'channel' as const, description: null, archived: false, name, visibility: 'public' as const, capabilities: { can_add_members: { allowed: false }, can_remove_members: { allowed: false }, can_manage_managers: { allowed: false }, can_leave: { allowed: true }, can_rename: { allowed: false }, can_archive: { allowed: false } } })
 const ok = <T>(data: T) => ({ ok: true as const, data })
 
 describe('channels', () => {
+  it.each([
+    [400, 'invalid input', '説明は250文字以内で入力してください。'],
+    [403, 'forbidden', '説明を編集する権限がありません。'],
+    [409, 'channel_archived', 'アーカイブ済みのチャンネルの説明は編集できません。'],
+  ])('returns Japanese description refusal %s without invalidation', async (status, error, copy) => {
+    const activity = createActivity({ watched: () => false })
+    const invalidate = vi.spyOn(activity, 'notice')
+    const updateChannel = vi.fn(async (): Promise<Result<undefined>> => ({ ok: false, kind: 'http', status, error }))
+    const c = createChannels({ listChannels: vi.fn(), createChannel: vi.fn(), updateChannel }, undefined, activity)
+    try {
+      await expect(c.describe('a', 'Draft')).resolves.toBe(copy)
+      expect(updateChannel).toHaveBeenCalledExactlyOnceWith('a', { description: 'Draft' })
+      expect(invalidate).not.toHaveBeenCalled()
+    } finally { c.close(); activity.close() }
+  })
   it.each([
     [{ ok: false, kind: 'http', status: 400, error: 'invalid channel name' }, 'チャンネル名の前後に空白を入れず、128文字以内にしてください。'],
     [{ ok: false, kind: 'http', status: 403, error: 'forbidden' }, 'このチャンネルを変更する権限がありません。'],

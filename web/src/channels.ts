@@ -69,8 +69,13 @@ export function channelError(r: Extract<Result<unknown>, { ok: false }>): string
   return genericError
 }
 
-function updateError(r: Extract<Result<unknown>, { ok: false }>): string {
+function updateError(r: Extract<Result<unknown>, { ok: false }>, body: UpdateChannelRequest): string {
   if (r.kind === 'network') return channelError(r)
+  if ('description' in body) {
+    if (r.status === 400 && r.error === 'invalid input') return '説明は250文字以内で入力してください。'
+    if (r.status === 403 && r.error === 'forbidden') return '説明を編集する権限がありません。'
+    if (r.status === 409 && r.error === 'channel_archived') return 'アーカイブ済みのチャンネルの説明は編集できません。'
+  }
   if (r.status === 400) return r.error === 'dm_channel_fixed'
     ? 'ダイレクトメッセージの名前やアーカイブ状態は変更できません。'
     : channelError(r)
@@ -121,7 +126,7 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
   const listProvenance = new WeakMap<object, { initial: boolean; deniedAtIssue: ReadonlySet<string> }>()
   let startupSelection = true
   let selectedKind: 'channel' | 'dm' | undefined
-  let open: { id: string; release(): void; invalidate(): void } | undefined
+  let open: { id: string; release(): void; invalidate(): void; resolveDeparture(): void } | undefined
   let archived: { release(): void; invalidate(): void; refresh(): void; retry(): void } | undefined
   let archivedHolds = 0
   let awaitingReady = false
@@ -153,14 +158,17 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
     const id = state.selectedId
     const listed = state.channels.some(c => c.id === id)
     if (listed || state.archivedList?.channels.some(c => c.id === id)) selectedKind = 'channel'
-    if (!id || !hasList || listed || selectedKind === 'dm' || !details.canOpen(id, open?.id === id)) {
+    if (!id || !hasList || selectedKind === 'dm' || !details.canOpen(id, open?.id === id)) {
       if (open) {
         open.release(); open = undefined
         if (state.openChannel) state = { ...state, openChannel: undefined, openChannelPending: false }
       }
       return
     }
-    if (open?.id === id) return
+    if (open?.id === id) {
+      if (state.openChannelPending) open.resolveDeparture()
+      return
+    }
     const target = createActivityTarget<Channel>({
       async load(signal) {
         // A URL contains only an id. Topics succeed only for ordinary Channels.
@@ -174,6 +182,7 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
       },
       accept(channel) {
         if (!details.canOpen(id, false)) return
+        if (state.channels.some(c => c.id === id)) return
         set({ openChannel: channel, openChannelPending: false })
         details.onOpen(channel)
       },
@@ -188,8 +197,13 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
       terminal,
     })
     const release = activity.hold('open-channel', target)
-    open = { id, release: () => { target.close(); release() }, invalidate: () => target.invalidate('access') }
-    target.invalidate('notice', 0)
+    open = {
+      id,
+      release: () => { target.close(); release() },
+      invalidate: () => target.invalidate('access'),
+      resolveDeparture: () => { if (target.idle()) target.invalidate('notice', 0) },
+    }
+    if (!listed) target.invalidate('notice', 0)
   }
 
   function followArchived() {
@@ -266,6 +280,7 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
         status: 'ready', channels: rows, startupPending: staged ? false : undefined, selectedId,
         ...(rows.some(c => c.id === state.startupChannel?.channel_id) ? { startupChannel: undefined } : {}),
         ...(departed && !drift ? { openChannel: previous, openChannelPending: true } : {}),
+        ...(rows.some(c => c.id === selectedId) ? { openChannel: undefined, openChannelPending: false } : {}),
       })
       if (drift || (startupSelection && priorSelection === null && selectedId !== null)) {
         staged?.onDefaultChanged?.(priorSelection, selectedId)
@@ -297,7 +312,7 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
     if (!api.updateChannel) return genericError
     const result = await api.updateChannel(id, body)
     if (closed) return sessionEndedMessage
-    if (!result.ok) return updateError(result)
+    if (!result.ok) return updateError(result, body)
     activity?.notice({ type: 'channel_list_changed' })
     return null
   }
@@ -362,6 +377,7 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
       }
     },
     rename: (id: string, name: string) => update(id, { name }),
+    describe: (id: string, description: string) => update(id, { description }),
     archive: (id: string) => update(id, { archived: true }),
     restore: (id: string) => update(id, { archived: false }),
     subscribe(l: () => void) {

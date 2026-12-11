@@ -16,6 +16,12 @@ pub enum UpdateChannelRequest {
     },
     #[schema(max_properties = 1)]
     Archive { archived: bool },
+    #[schema(max_properties = 1)]
+    Description {
+        /// Up to 250 Unicode scalars. An empty string clears the description.
+        #[schema(max_length = 250)]
+        description: String,
+    },
 }
 
 fn dm_channel_fixed() -> ApiError {
@@ -61,12 +67,12 @@ pub async fn get_channel(
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(channel)).into_response())
 }
 
-/// Supply exactly one of name or archived. An authorized no-op returns 204.
+/// Supply exactly one of name, archived or description. An authorized no-op returns 204.
 #[utoipa::path(patch, path = "/api/v1/orgs/{org}/channels/{id}",
     params(("org" = Uuid, Path), ("id" = Uuid, Path)),
     request_body = UpdateChannelRequest, security(("cookie" = []), ("bearer" = [])),
     responses((status = 204, description = "Channel updated or already in the requested state"),
-        (status = 400, description = "Invalid path, input or name; dm_channel_fixed for an accessible DM", body = ErrorBody),
+        (status = 400, description = "Invalid path or input; dm_channel_fixed for an accessible DM", body = ErrorBody),
         (status = 401, description = "Account Session unavailable", body = ErrorBody),
         (status = 403, description = "forbidden: current Member may not change this Channel", body = ErrorBody),
         (status = 404, description = "organization_unavailable or channel not found", body = ErrorBody),
@@ -82,8 +88,15 @@ pub async fn update_channel(
     ApiJson(input): ApiJson<UpdateChannelRequest>,
 ) -> Result<Response, ApiError> {
     let Path((_, channel)) = path.map_err(|_| ApiError::bad_request())?;
-    if let UpdateChannelRequest::Rename { name } = &input {
-        validate_name(name)?;
+    match &input {
+        UpdateChannelRequest::Rename { name } => validate_name(name)?,
+        UpdateChannelRequest::Description { description }
+            if description.chars().count() > 250
+                || description.chars().any(|c| c.is_control() && c != '\n') =>
+        {
+            return Err(ApiError::bad_request());
+        }
+        _ => {}
     }
     let auth = auth.ok_or_else(ApiError::organization_unavailable)?;
     let organization = auth.identity.organization.organization_id;
@@ -147,12 +160,14 @@ async fn update(
     if matches!(resource, Resource::Dm { .. }) {
         return Err(dm_channel_fixed());
     }
+    if !matches!(input, UpdateChannelRequest::Archive { .. }) {
+        auth::authorization::require(actor, Action::RenameChannel, resource)?;
+        if archived {
+            return Err(channel_archived());
+        }
+    }
     match input {
         UpdateChannelRequest::Rename { name } => {
-            auth::authorization::require(actor, Action::RenameChannel, resource)?;
-            if archived {
-                return Err(channel_archived());
-            }
             let result = sqlx::query(
                 "UPDATE channels SET name=$3 WHERE organization_id=$1 AND id=$2 \
                  AND name COLLATE \"C\" IS DISTINCT FROM $3",
@@ -163,6 +178,18 @@ async fn update(
             .execute(tx)
             .await
             .map_err(name_write_error)?;
+            Ok(result.rows_affected() != 0)
+        }
+        UpdateChannelRequest::Description { description } => {
+            let result = sqlx::query(
+                "UPDATE channels SET description=$3 WHERE organization_id=$1 AND id=$2 \
+                 AND description COLLATE \"C\" IS DISTINCT FROM $3",
+            )
+            .bind(org)
+            .bind(channel)
+            .bind((!description.is_empty()).then_some(description))
+            .execute(tx)
+            .await?;
             Ok(result.rows_affected() != 0)
         }
         UpdateChannelRequest::Archive { archived: desired } => {

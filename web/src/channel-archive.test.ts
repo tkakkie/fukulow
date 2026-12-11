@@ -137,6 +137,28 @@ it('refreshes both Channel lists after successful rename, archive and restore', 
   } finally { release(); c.session.close() }
 })
 
+it('refetches descriptions in the Channel lists and the open Channel by id on a list notice', async () => {
+  const c = client([a, archived(b)])
+  const release = c.channels.holdArchived()
+  try {
+    await vi.advanceTimersByTimeAsync(200)
+    const described = { ...a, description: 'Updated' }
+    c.rows.set('A', described)
+    c.rows.set('B', archived({ ...b, description: 'Archived' }))
+    c.getChannel.mockClear()
+    c.net.event({ type: 'channel_list_changed' })
+    await vi.advanceTimersByTimeAsync(200)
+    expect(c.getChannel).toHaveBeenCalledExactlyOnceWith('A', expect.any(AbortSignal))
+    expect(c.channels.get().channels).toEqual([described])
+    expect(c.channels.get().archivedList?.channels[0]?.description).toBe('Archived')
+
+    await expect(c.channels.describe('A', 'Text\n ')).resolves.toBeNull()
+    expect(c.updateChannel).toHaveBeenCalledExactlyOnceWith('A', { description: 'Text\n ' })
+    await vi.advanceTimersByTimeAsync(200)
+    expect(c.channels.get().channels[0].description).toBe('Text\n ')
+  } finally { release(); c.session.close() }
+})
+
 it('fences stale ordinary, archived and open Channel responses after list-change and release', async () => {
   const c = client([archived(), b])
   const staleOrdinary = deferred<Result<ChannelList>>()

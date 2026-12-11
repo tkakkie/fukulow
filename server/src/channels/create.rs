@@ -112,6 +112,7 @@ async fn create(
         kind: dms::OrdinaryChannelKind::Channel,
         id: channel.0,
         name: channel.1,
+        description: None,
         capabilities: ChannelCapabilities::for_visible(
             organization_id,
             role,

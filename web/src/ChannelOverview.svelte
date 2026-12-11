@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { Channel, DmDiscovery } from './api'
   import { channelNameTooLong } from './channels.svelte'
+  import ChannelDescription from './ChannelDescription.svelte'
+  import type { NavigationTarget } from './navigation-url'
   import Button from './ui/Button.svelte'
   import Chip from './ui/Chip.svelte'
   import Dialog from './ui/Dialog.svelte'
@@ -13,6 +15,8 @@
     unavailable = false,
     pending = false,
     onrename,
+    ondescription,
+    onnavigate,
     onarchive,
     onrestore,
     onannounce,
@@ -22,6 +26,8 @@
     /** The Channel's archived state is being re-read; its Capabilities may be stale. */
     pending?: boolean
     onrename: (name: string) => Promise<string | null>
+    ondescription: (description: string) => Promise<string | null>
+    onnavigate?: (target: NavigationTarget) => void
     onarchive: () => Promise<string | null>
     onrestore: () => Promise<string | null>
     onannounce?: (message: string) => void
@@ -144,6 +150,11 @@
         {/if}
       </div>
     </div>
+
+    {#key channel.id}
+      <ChannelDescription description={channel.description} canEdit={canRename} disabled={locked}
+        onsave={ondescription} {onnavigate} />
+    {/key}
 
     {#if error}
       <StatusBanner tone="danger" role="alert" message={error} />
