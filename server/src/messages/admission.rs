@@ -16,6 +16,10 @@ use tokio::{
 use uuid::Uuid;
 
 type ChannelKey = (Uuid, Uuid);
+#[cfg(test)]
+pub(super) static BEFORE_SEND_WAITER_RELEASE: crate::test_support::Gates<ChannelKey> =
+    crate::test_support::Gates::new();
+
 const ADMISSION_WAIT: Duration = Duration::from_secs(1);
 pub(super) const SEND_ADMISSION_WAIT: Duration = Duration::from_secs(30);
 pub(super) const CHANNEL_QUEUE_CAP: usize = 256;
@@ -178,6 +182,12 @@ impl SendLane {
 
 impl Drop for SendWaiter {
     fn drop(&mut self) {
+        #[cfg(test)]
+        if let Some(gate) = BEFORE_SEND_WAITER_RELEASE.take(&self.key) {
+            tokio::runtime::Handle::current().block_on(async {
+                let _ = tokio::time::timeout(Duration::from_secs(10), gate.pause()).await;
+            });
+        }
         drop(self.fifo.take());
         let mut queued = lock_ignoring_poison(&self.admission.queued);
         queued.total -= 1;

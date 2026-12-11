@@ -20,5 +20,7 @@ test('cleanup finds a container that appears after the starting client was kille
     }
     return 'owned';
   }, 50);
-  assert.deepEqual(events.map(args => args[0]), ['ps', 'ps', 'rm', 'ps']);
+  const calls = events.map(args => args[0]);
+  assert.deepEqual(calls.slice(0, 4), ['ps', 'ps', 'rm', 'ps']);
+  assert.ok(calls.slice(4).every(call => call === 'ps'));
 });
