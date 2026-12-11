@@ -1,5 +1,5 @@
 {
-  "sha256": "d64fdeebd82adf54d397f00aa95bd507ca2c7f6ae8e464f981232b01705467da",
+  "sha256": "94753186414146945fbf01536a84ce55258005ecdcbf19c798005936291b74df",
   "frozen": {
     "version": 61,
     "schemaCommit": "66e6e266477b1a860358b1d735ad271e7d4f6489",
@@ -595,7 +595,7 @@
       },
       {
         "path": "server/migrations/202612110003_attachment_upload.sql",
-        "sha256": "5e6ea77fd0e51a10c10dd8c3d74b4e7b90a26165d774db642cb0a34398033a6f"
+        "sha256": "eca1dfe16945c6dca2830395f30383de16dc793b4c54d74b337596d817144111"
       },
       {
         "path": "server/src/auth.rs",

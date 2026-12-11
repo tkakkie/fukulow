@@ -1,5 +1,5 @@
 {
-  "sha256": "331c5e85f0d2507d8dc9b49641a34c5a97942dae0da64da141fcebc2aae95744",
+  "sha256": "9d71b46a21617010d540864f9b3bd322eab97b747bd9037c9b0438a40eb2b110",
   "frozen": {
     "version": 56,
     "date": "2026-12-11",
@@ -448,7 +448,7 @@
       },
       {
         "path": "server/migrations/202612110003_attachment_upload.sql",
-        "sha256": "5e6ea77fd0e51a10c10dd8c3d74b4e7b90a26165d774db642cb0a34398033a6f"
+        "sha256": "eca1dfe16945c6dca2830395f30383de16dc793b4c54d74b337596d817144111"
       },
       {
         "path": "server/src/auth.rs",
