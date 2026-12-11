@@ -43,7 +43,7 @@ const MODULES: [&str; 13] = [
     "bot",
     "server",
 ];
-const ALLOWED_EDGES: [(&str, &str); 26] = [
+const ALLOWED_EDGES: [(&str, &str); 27] = [
     ("realtime", "messages"),
     ("realtime", "channels"),
     ("realtime", "auth"),
@@ -58,6 +58,7 @@ const ALLOWED_EDGES: [(&str, &str); 26] = [
     ("attachments", "database"),
     ("attachments", "auth"),
     ("attachments", "channels"),
+    ("attachments", "messages"),
     ("attachments", "blobs"),
     ("attachments", "shutdown"),
     ("auth", "database"),

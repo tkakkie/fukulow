@@ -95,7 +95,7 @@ http://{$FUKULOW_DOMAIN:localhost} {
 {$FUKULOW_DOMAIN:localhost} {
 	import browser_headers
 	@api path /api /api/*
-	header @api >Cache-Control "no-store"
+	header @api ?Cache-Control "no-store"
 	# The app negotiates precompressed Brotli; preserve identity responses too.
 	@hsts {
 		protocol https
@@ -141,7 +141,8 @@ http {
     map $http_host $request_host { default $http_host; ~^([^:]+):[0-9]+$ $1; }
     map $request_host $known_host { default 0; \${FUKULOW_DOMAIN} 1; }
     map $https $hsts { default ""; on "max-age=31536000"; }
-    map $uri $response_cache_control { default $upstream_http_cache_control; ~^/api(?:/|$) "no-store"; }
+    map $uri $default_cache_control { default ""; ~^/api(?:/|$) "no-store"; }
+    map $upstream_http_cache_control $response_cache_control { default $upstream_http_cache_control; "" $default_cache_control; }
     add_header Strict-Transport-Security $hsts always;
     proxy_hide_header Cache-Control;
     add_header Cache-Control $response_cache_control always;
@@ -398,17 +399,35 @@ test('both proxy configs retain HTTP-01 routing, TLS, API compression exclusions
     const fragments = profile === 'nginx'
       ? ['load_module /usr/lib/nginx/modules/ngx_http_acme_module.so;', 'challenge http-01;', 'state_path /var/lib/nginx/acme;',
         'listen 443 ssl;', 'acme_certificate public;', 'location ^~ /.well-known/acme-challenge/', 'return 308 https://${FUKULOW_DOMAIN}$request_uri;',
-        'map $uri $response_cache_control', 'proxy_hide_header Cache-Control;', 'add_header Cache-Control $response_cache_control always;',
         '# The app negotiates precompressed Brotli; preserve identity responses too.\n        gzip off;',
         'location = /api/v1/ready {\n            gzip off;',
         'location = /api { gzip off;', 'location /api/ { gzip off;', 'proxy_connect_timeout 5s;', 'proxy_read_timeout 3600s;', 'proxy_send_timeout 3600s;']
       : ['respond /.well-known/acme-challenge/* 404', 'redir https://{$FUKULOW_DOMAIN:localhost}{uri} 308',
-        'header @api >Cache-Control "no-store"',
         'dial_timeout 5s', 'read_timeout 3600s', 'write_timeout 3600s']
     checkProxyHeaders(profile, config)
     for (const fragment of fragments) {
       assert.ok(config.includes(fragment), fragment)
       assert.throws(() => checkProxyHeaders(profile, config.replace(fragment, '')), /unsupported proxy/)
     }
+  }
+})
+
+test('both proxies preserve upstream Cache-Control and send no-store on local API errors', () => {
+  const caddy = readFileSync(new URL('../deploy/Caddyfile', import.meta.url), 'utf8')
+  const nginx = readFileSync(new URL('../deploy/nginx.conf', import.meta.url), 'utf8')
+  checkProxyHeaders('caddy', caddy)
+  checkProxyHeaders('nginx', nginx)
+  for (const [profile, config, original, replacement] of [
+    ['caddy', caddy, '?Cache-Control "no-store"', '>Cache-Control "no-store"'],
+    ['caddy', caddy, 'header @api ?Cache-Control "no-store"', ''],
+    ['caddy', caddy, 'header @api >Cache-Control "no-store"', ''],
+    ['nginx', nginx, 'default $upstream_http_cache_control;', 'default "no-store";'],
+    ['nginx', nginx, '"" $default_cache_control;', ''],
+    ['nginx', nginx, '~^/api(?:/|$) "no-store";', ''],
+    ['nginx', nginx, 'proxy_hide_header Cache-Control;', ''],
+    ['nginx', nginx, 'add_header Cache-Control $response_cache_control always;', 'add_header Cache-Control $response_cache_control;'],
+  ]) {
+    assert.ok(config.includes(original), `${profile}: ${original}`)
+    assert.throws(() => checkProxyHeaders(profile, config.replace(original, replacement)), /unsupported proxy/)
   }
 })

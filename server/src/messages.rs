@@ -19,6 +19,7 @@ use crate::{
 };
 
 mod admission;
+pub(crate) mod attachment_message;
 #[cfg(test)]
 pub(crate) use admission::probe as admission_probe;
 pub mod authors;

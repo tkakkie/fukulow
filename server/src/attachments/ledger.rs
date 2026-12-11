@@ -1,5 +1,5 @@
 use super::reservation::{Clock, Counter, Limits, ReservationBlock, Usage};
-use crate::database::deployment_transaction;
+use crate::database::{deployment_transaction, detached_query};
 use sqlx::{PgConnection, PgPool};
 use std::time::{Duration, Instant};
 
@@ -79,6 +79,32 @@ pub(super) async fn allows_empty_upload(
     )
     .bind(cap)
     .fetch_one(conn)
+    .await
+}
+
+/// The fs backend honors the refusal fence without spending a billable operation.
+pub(super) async fn allows_local_download(
+    pool: &PgPool,
+    limits: Limits,
+) -> Result<bool, sqlx::Error> {
+    #[derive(sqlx::FromRow)]
+    struct Sample {
+        #[sqlx(flatten)]
+        usage: Usage,
+        #[sqlx(flatten)]
+        clock: Clock,
+    }
+    detached_query(pool, async |conn| {
+        let Sample { usage, clock } = sqlx::query_as(&format!(
+            "SELECT usage_month, previous_spent, spent, next_spent,
+                    bucket_microtokens, bucket_stamp_us, resync_required, clock.*
+             FROM public.attachment_usage CROSS JOIN ({DB_CLOCK_SQL}) clock
+             WHERE counter = 'class_b'"
+        ))
+        .fetch_one(conn)
+        .await?;
+        Ok(usage.reserve(clock, Counter::ClassB, 1, limits).is_some())
+    })
     .await
 }
 

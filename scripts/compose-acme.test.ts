@@ -23,7 +23,7 @@ test('both generated proxy fixtures use the local CA and retain production Host 
     assert.equal((caddy.match(/dir http:\/\/127.0.0.1:14001\/dir/g) ?? []).length, 1)
     assert.match(caddy, /disable_tlsalpn_challenge/)
     assert.match(caddy, /strict_sni_host on/)
-    assert.match(caddy, /header @api >Cache-Control "no-store"/)
+    assert.match(caddy, /header @api \?Cache-Control "no-store"/)
     const nginx = readFileSync(join(directory, 'nginx.conf'), 'utf8')
     assert.match(nginx, /uri http:\/\/127.0.0.1:14001\/dir;/)
     assert.doesNotMatch(nginx, /acme-v02.api.letsencrypt.org/)

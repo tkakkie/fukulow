@@ -1,6 +1,12 @@
 mod access;
 mod admission;
 mod content;
+mod download;
+mod download_admission;
+pub(crate) mod download_handler;
+mod download_range;
+mod download_rows;
+mod download_stream;
 mod expiry_rows;
 pub(crate) mod handler;
 mod ledger;
@@ -28,6 +34,7 @@ use crate::{
     shutdown::Work,
 };
 
+pub use download::DownloadLimits;
 pub use ledger::reserve;
 pub use reservation::{Counter, Limits, ReservationBlock};
 
@@ -63,6 +70,7 @@ pub struct Uploads {
     store: FsBlobStore,
     limits: UploadLimits,
     admission: Arc<Mutex<admission::Admission>>,
+    downloads: download::Downloads,
     pub(crate) work: Work,
 }
 
@@ -72,8 +80,14 @@ impl Uploads {
             store,
             limits,
             admission: Default::default(),
+            downloads: Default::default(),
             work: Default::default(),
         }
+    }
+
+    pub fn with_download_limits(mut self, limits: DownloadLimits) -> Self {
+        self.downloads.limits = limits;
+        self
     }
 
     pub async fn sweep_periodically(&self, pool: &PgPool, cancelled: impl Future<Output = ()>) {
