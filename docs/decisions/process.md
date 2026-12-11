@@ -36,7 +36,8 @@ Product, stack, delivery, project rules, CI and AI process. Writing rules and th
 - #248 Read-only closures ROLLBACK on Ok/Err and reuse clean backends. Drop discards on cancellation or failed BEGIN/ROLLBACK. SQLx 0.8.6 sets depth after BEGIN responds and misses cancelled starts.
 - #200 A shared `docs/ui.md` lets parallel UI work preserve look, states, focus and copy without re-deciding per PR.
 - #101/#174 Keep docs minimal for credit cost. Keep always-needed rules in `AGENTS.md` and changing procedures in `docs/workflow.md` so AI work continues until a human decision.
-- `organization_id` exemptions are `public.organizations` (tenant root), `public._sqlx_migrations` (SQLx bookkeeping), `public.accounts` and `public.account_sessions` (global Account data). Same names elsewhere are not exempt.
+- D12 exempts deployment counters without Organization data. `AGENTS.md` lists all `organization_id` exemptions.
+- #1550 Startup composes the `blobs` leaf. `attachments` uses `database` for measured checkouts and confirmed transaction cleanup.
 - #31/#40 Discover migrations at test runtime so cached binaries see new files. Compare append-only history to PR base/previous main without rename detection to catch moved deletions.
 - #32 Forbid `unsafe` and deny `unwrap`/`expect`/`panic!` outside `#[cfg(test)]`. Negative fixtures use actual manifests/Clippy config to test enforcement/exclusions.
 - SHA-pin gitleaks on PRs/main and scan full history on first run to keep the public repo secret-free.

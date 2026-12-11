@@ -122,7 +122,7 @@ async function check() {
   'organizations', (SELECT json_agg(to_jsonb(t) - 'history_generation' ORDER BY organization_id) FROM organizations t),
   'accounts', (SELECT json_agg(t ORDER BY id) FROM accounts t),
   'members', (SELECT json_agg(t ORDER BY organization_id, id) FROM users t),
-  'messages', (SELECT json_agg(to_jsonb(t) - 'version' - 'send_digest' - 'deleted' - 'reactions_version' - 'edited_at' ORDER BY organization_id, id) FROM messages t),
+  'messages', (SELECT json_agg(to_jsonb(t) - 'version' - 'send_digest' - 'deleted' - 'reactions_version' - 'edited_at' - 'has_attachments' ORDER BY organization_id, id) FROM messages t),
   'sessions', (SELECT json_agg(t ORDER BY token_hash) FROM account_sessions t))`))
 
   const archiveEnv = { PATH: env.PATH }
@@ -209,7 +209,7 @@ ${hasMigrate ? `  migrate:\n    image: ${oldImage}\n` : ''}volumes:
     }
     dc('exec', '-T', 'app', 'fukulow-server', 'probe')
     assert.deepEqual(snapshot(), before)
-    assert.equal(sql("SELECT count(*) FROM messages WHERE version = seq AND octet_length(send_digest) = 32 AND deleted IS FALSE AND edited_at IS NULL"), '1')
+    assert.equal(sql("SELECT count(*) FROM messages WHERE version = seq AND octet_length(send_digest) = 32 AND deleted IS FALSE AND edited_at IS NULL AND has_attachments IS FALSE"), '1')
     await request(url, `/orgs/${organization}/me`, undefined, session.token)
     // An older/newer binary must fail before listening, even with the same row count.
     sql('UPDATE _sqlx_migrations SET version = version + 1 WHERE version = (SELECT max(version) FROM _sqlx_migrations)')
