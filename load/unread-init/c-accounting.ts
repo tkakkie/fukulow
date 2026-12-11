@@ -1,3 +1,4 @@
+import { cLimits } from './c-limits.ts';
 import type { Session } from './database.ts';
 import { scopedBegin, org } from './sql.ts';
 
@@ -71,7 +72,7 @@ export async function capturePhase<T>(writer: Session, observer: Session, work: 
 
 export const setScope = scopedBegin;
 export const gcChunk = 4096;
-export const gcHoldLimit = 5000;
+export const gcHoldLimit = cLimits.sql.gcAndMark;
 export const gcLock = `hashtextextended(${org}::text,142)`;
 export const wall = (name: string) => `SELECT extract(epoch FROM clock_timestamp())*1000 AS ${name} \\gset\n`;
 export const clockMs = 'extract(epoch FROM clock_timestamp())*1000';
