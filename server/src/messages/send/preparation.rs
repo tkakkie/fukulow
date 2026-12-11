@@ -182,11 +182,14 @@ impl Preparation {
         prepare: impl FnOnce(&AtomicBool) -> Option<T> + Send + 'static,
     ) -> Result<Prepared<T>, MessageError> {
         let deadline = lane.deadline();
+        let records_expiry = lane.records_expiry();
         let result = timeout_at(deadline, self.run(lane, work, sets, prepare)).await;
         match result {
             Ok(result) if Instant::now() < deadline => result,
             _ => {
-                observability::admission(observability::Admission::SendPreparation);
+                if records_expiry {
+                    observability::admission(observability::Admission::SendPreparation);
+                }
                 Err(MessageError::AdmissionRejected)
             }
         }

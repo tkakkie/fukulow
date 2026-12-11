@@ -155,6 +155,24 @@ async fn fifo_group_selection_uses_target_cap_byte_bound_and_barriers() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn fifo_group_selects_an_oversized_head_on_its_own() {
+    use crate::messages::send::preparation::{GROUP_BYTE_CAP, group_bytes};
+
+    let dispatcher = Arc::new(Dispatcher::default());
+    let delivery = Delivery::default();
+    let key = (Uuid::new_v4(), Uuid::new_v4());
+    let oversized = "ﷺ".repeat(10_000);
+    assert!(group_bytes(&oversized) > GROUP_BYTE_CAP);
+    let mut head = send(&dispatcher, &delivery, key, &oversized);
+    let mut follower = send(&dispatcher, &delivery, key, "follower");
+
+    assert_eq!(head.collect().await.len(), 1);
+    assert_eq!(dispatcher.depth(), 1);
+    drop(head);
+    assert_eq!(follower.collect().await.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn fifo_group_formation_waits_at_most_eight_ms_and_leaves_cold_lane_free() {
     let dispatcher = Arc::new(Dispatcher::default());
     let delivery = Delivery::default();

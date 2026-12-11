@@ -127,6 +127,11 @@ impl SendLane {
         self.permit.is_none()
     }
 
+    pub(super) fn records_expiry(&self) -> bool {
+        // The batch records expiry for each collected job.
+        self.queued.is_some()
+    }
+
     pub(super) async fn admit(self) -> Result<SendPermit, MessageError> {
         self.admit_with(None).await
     }
@@ -140,6 +145,7 @@ impl SendLane {
             Some(permit) => permit,
             None => {
                 let mut permit = self.admission.channel_permit(self.key);
+                permit.record_rejections = self.records_expiry();
                 permit
                     .acquire_channel(None, self.deadline)
                     .await
@@ -156,7 +162,9 @@ impl SendLane {
             .await
             .map_err(|_| MessageError::AdmissionRejected)?;
         if Instant::now() >= self.deadline {
-            admission(Rejection::SendGlobal);
+            if permit.record_rejections {
+                admission(Rejection::SendGlobal);
+            }
             return Err(MessageError::AdmissionRejected);
         }
         // Reservations end at admission. Group reservations are owned by the
@@ -190,6 +198,7 @@ struct Slots {
 struct Permit {
     admission: Arc<Admission>,
     key: ChannelKey,
+    record_rejections: bool,
     hold: Option<fifo::Hold>,
     slots: Option<Arc<Slots>>,
     channel: Option<OwnedSemaphorePermit>,
@@ -422,6 +431,7 @@ impl Admission {
         Permit {
             admission: self.clone(),
             key,
+            record_rejections: true,
             hold: None,
             slots: Some(slots),
             channel: None,
@@ -450,7 +460,7 @@ impl Permit {
         let acquired = acquire(
             self.channel_slots(send)?,
             deadline,
-            rejection,
+            self.record_rejections.then_some(rejection),
             caller,
             Scope::Channel,
         )
@@ -481,7 +491,14 @@ impl Permit {
         } else {
             Rejection::WatermarkGlobal
         };
-        let acquired = acquire(global, deadline, rejection, caller, Scope::Global).await;
+        let acquired = acquire(
+            global,
+            deadline,
+            self.record_rejections.then_some(rejection),
+            caller,
+            Scope::Global,
+        )
+        .await;
         #[cfg(test)]
         if !send && acquired.is_err() {
             probe::refused("global_rejection");
@@ -496,7 +513,7 @@ impl Permit {
 async fn acquire(
     semaphore: &Arc<Semaphore>,
     deadline: Instant,
-    rejection: Rejection,
+    rejection: Option<Rejection>,
     caller: Option<Caller>,
     scope: Scope,
 ) -> Result<OwnedSemaphorePermit, InternalError> {
@@ -512,7 +529,9 @@ async fn acquire(
     match result {
         Ok(Ok(permit)) => Ok(permit),
         _ => {
-            admission(rejection);
+            if let Some(rejection) = rejection {
+                admission(rejection);
+            }
             Err(InternalError::Saturated)
         }
     }
