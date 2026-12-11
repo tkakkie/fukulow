@@ -13,6 +13,7 @@ use utoipa::{
 #[derive(OpenApi)]
 #[openapi(
     paths(
+        crate::attachments::handler::upload,
         crate::channels::sections::read::layout, crate::channels::sections::read::section, crate::channels::sections::read::placement,
         crate::channels::sections::write::create, crate::channels::sections::write::rename, crate::channels::sections::write::delete,
         crate::channels::sections::write::section_order, crate::channels::sections::write::move_channel, crate::channels::sections::write::channel_order,
@@ -23,6 +24,7 @@ use utoipa::{
         crate::messages::unread::handlers::list_channels, crate::messages::unread::handlers::mark_channel_read, crate::messages::unread::handlers::mark_topic_read, crate::channels::create_channel, crate::channels::archive::get_channel, crate::channels::archive::update_channel, crate::channels::members::list, crate::channels::members::add, crate::channels::members::remove, crate::channels::members::change_manager,
         crate::messages::authors::lookup_authors, crate::messages::startup::get_startup, crate::messages::startup::get_initial_timeline, crate::messages::log::handlers::list_channel_events, crate::messages::list::list_messages, crate::messages::send::send_message, crate::messages::move_topic::move_chain, crate::messages::mutation_handlers::edit_message, crate::messages::mutation_handlers::delete_message, crate::messages::reactions::handlers::set_reaction, crate::messages::reactions::member_handlers::list_reactors, crate::messages::replies::reply_chain, crate::messages::replies::counts::reply_counts, crate::messages::topics::projection::list_timeline, crate::messages::topics::projection::list_topics, crate::messages::topics::projection::topic_summary, crate::messages::topics::topic_history, crate::realtime::upgrade),
     components(schemas(
+        crate::attachments::uploads::UploadedAttachment,
         crate::messages::saved::SavedMessage, crate::messages::saved::SavedMessagePage, crate::messages::saved::SavedMessageIds, crate::messages::saved::SavedMessagesRemoved,
         crate::channels::ChannelKind, crate::messages::search::SearchPage, crate::messages::search::SearchHit,
         crate::channels::sections::Section, crate::channels::sections::SectionLayout, crate::channels::sections::SectionSnapshot,
@@ -90,7 +92,14 @@ impl Modify for ReactionEmoji {
     }
 }
 
-const DOMAINS: [&str; 5] = ["auth", "channels", "messages", "realtime", "system"];
+const DOMAINS: [&str; 6] = [
+    "attachments",
+    "auth",
+    "channels",
+    "messages",
+    "realtime",
+    "system",
+];
 
 const PATH_DOMAINS: &[(&str, &str)] = &[
     ("/api/v1/health", "system"),
@@ -151,6 +160,10 @@ const PATH_DOMAINS: &[(&str, &str)] = &[
     (
         "/api/v1/orgs/{org}/channels/{id}/topics/{topic_id}/read",
         "messages",
+    ),
+    (
+        "/api/v1/orgs/{org}/channels/{channel_id}/attachments/{client_upload_id}",
+        "attachments",
     ),
     ("/api/v1/orgs/{org}/dms", "messages"),
     ("/api/v1/orgs/{org}/dms/changes", "channels"),

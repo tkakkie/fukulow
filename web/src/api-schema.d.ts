@@ -111,6 +111,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/orgs/{org}/channels/{channel_id}/attachments/{client_upload_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["upload"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/orgs/{org}/channels/{id}": {
         parameters: {
             query?: never;
@@ -2007,6 +2023,18 @@ export interface components {
         } | {
             archived: boolean;
         };
+        UploadedAttachment: {
+            /** Format: int64 */
+            content_length: number;
+            content_type: string;
+            file_name: string;
+            /** Format: int32 */
+            height?: number | null;
+            /** Format: uuid */
+            id: string;
+            /** Format: int32 */
+            width?: number | null;
+        };
     };
     responses: never;
     parameters: never;
@@ -2139,6 +2167,7 @@ export type TopicSummaryResponse = components['schemas']['TopicSummaryResponse']
 export type UnreadChannel = components['schemas']['UnreadChannel'];
 export type Unsubscribe = components['schemas']['Unsubscribe'];
 export type UpdateChannelRequest = components['schemas']['UpdateChannelRequest'];
+export type UploadedAttachment = components['schemas']['UploadedAttachment'];
 export type $defs = Record<string, never>;
 export interface operations {
     health: {
@@ -2701,6 +2730,141 @@ export interface operations {
                 };
             };
             /** @description This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
+            503: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    /** @description Jittered retry delay in seconds (1 through 5) */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    upload: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Exact byte length of the file */
+                "Content-Length": number;
+                /** @description File name as percent-encoded UTF-8, at most 255 decoded bytes. Path separators and bidirectional controls are replaced with underscores. */
+                "X-Attachment-Filename": string;
+            };
+            path: {
+                /** @description Organization UUID */
+                org: string;
+                /** @description Target Channel UUID */
+                channel_id: string;
+                /** @description Stable client upload UUID */
+                client_upload_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description Raw file bytes. Declared MIME is ignored. */
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Stored Attachment or its canonical retry result */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadedAttachment"];
+                };
+            };
+            /** @description Invalid upload intent or body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Missing or invalid Account Session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Channel unavailable or upload key expired. When disabled the absent route gives an empty 404 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Upload body deadline elapsed */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Channel cannot be posted to, quota exhausted, conflicting intent or upload in progress */
+            409: {
+                headers: {
+                    /** @description Present if an upload is in progress */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Content-Length required */
+            411: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description File exceeds upload limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Upload capacity or rate exceeded */
+            429: {
+                headers: {
+                    /** @description Seconds before retrying */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Internal upload error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Attachment storage is temporarily unavailable; alternatively, This instance is stopping: graceful shutdown rejects new requests with error shutting_down; retry after Retry-After, keeping the same client_message_id for sends */
             503: {
                 headers: {
                     /** @description no-store */

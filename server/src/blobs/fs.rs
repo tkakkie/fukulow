@@ -15,6 +15,7 @@ use tokio::{
 };
 
 mod staging;
+mod upload_lock;
 use staging::PendingFile;
 
 const STAGING_DIRECTORY: &str = ".staging";
@@ -118,6 +119,19 @@ impl BlobStore for FsBlobStore {
         let destination = object_name(key);
         tokio::task::spawn_blocking(move || pending.publish(&destination, PendingFile::unlink))
             .await?
+    }
+
+    async fn delete(&self, key: BlobKey) -> io::Result<()> {
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || {
+            use rustix::fs::{AtFlags, unlinkat};
+            let directory = open_directory(CWD, root)?;
+            match unlinkat(&directory, object_name(key), AtFlags::empty()) {
+                Ok(()) | Err(Errno::NOENT) => directory.sync_all(),
+                Err(error) => Err(error.into()),
+            }
+        })
+        .await?
     }
 
     async fn open(&self, key: BlobKey) -> io::Result<File> {

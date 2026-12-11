@@ -43,7 +43,7 @@ const MODULES: [&str; 13] = [
     "bot",
     "server",
 ];
-const ALLOWED_EDGES: [(&str, &str); 22] = [
+const ALLOWED_EDGES: [(&str, &str); 26] = [
     ("realtime", "messages"),
     ("realtime", "channels"),
     ("realtime", "auth"),
@@ -56,6 +56,10 @@ const ALLOWED_EDGES: [(&str, &str); 22] = [
     ("bot", "fukulow_client_core"),
     ("bot", "fukulow_api"),
     ("attachments", "database"),
+    ("attachments", "auth"),
+    ("attachments", "channels"),
+    ("attachments", "blobs"),
+    ("attachments", "shutdown"),
     ("auth", "database"),
     ("channels", "database"),
     ("messages", "database"),

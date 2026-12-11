@@ -20,5 +20,8 @@ pub trait BlobStore: Send + Sync {
         source: &mut (dyn AsyncRead + Unpin + Send),
     ) -> impl Future<Output = io::Result<()>> + Send;
 
+    /// Remove a local object durably. An absent key is already deleted.
+    fn delete(&self, key: BlobKey) -> impl Future<Output = io::Result<()>> + Send;
+
     fn open(&self, key: BlobKey) -> impl Future<Output = io::Result<Self::Reader>> + Send;
 }

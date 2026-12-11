@@ -277,8 +277,32 @@ function pinnedV54(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('v55 adds Attachment storage after Saved Messages with v54 run conditions', () => {
+function pinnedV55(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v55.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '34ebdc8d2af8a639323ca82c86258f4f98109fb76f971366dc2192c0a2caf48d');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v56 adds Attachment upload with v55 run conditions', () => {
   const {version, date, migrations, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, date: previousDate, migrations: previousMigrations, sourceHashes: previousSources,
+    ...previousConditions} = pinnedV55();
+  const migration = 'server/migrations/202612110003_attachment_upload.sql';
+  assert.deepEqual([previousVersion, version], [55, 56]);
+  assert.equal(date, previousDate);
+  assert.deepEqual(migrations, [...previousMigrations, migration]);
+  assert.deepEqual(conditions, previousConditions);
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.map(source => source.path), [...before.keys(), migration].sort());
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['.gitattributes', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/manifest.ts',
+      'load/search-engines/summarize.ts', migration]);
+});
+
+test('v55 adds Attachment storage after Saved Messages with v54 run conditions', () => {
+  const {version, date, migrations, sourceHashes, ...conditions} = pinnedV55();
   const {version: previousVersion, date: previousDate, migrations: previousMigrations, sourceHashes: previousSources,
     ...previousConditions} = pinnedV54();
   const migration = 'server/migrations/202612110002_attachment_storage.sql';
