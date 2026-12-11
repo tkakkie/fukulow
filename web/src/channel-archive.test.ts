@@ -137,26 +137,83 @@ it('refreshes both Channel lists after successful rename, archive and restore', 
   } finally { release(); c.session.close() }
 })
 
-it('refetches descriptions in the Channel lists and the open Channel by id on a list notice', async () => {
-  const c = client([a, archived(b)])
-  const release = c.channels.holdArchived()
+it('refreshes a listed open Channel through the ordinary list on a list notice and reconnect', async () => {
+  const c = client()
   try {
     await vi.advanceTimersByTimeAsync(200)
+    expect(c.channels.get().selectedId).toBe('A')
     const described = { ...a, description: 'Updated' }
     c.rows.set('A', described)
-    c.rows.set('B', archived({ ...b, description: 'Archived' }))
-    c.getChannel.mockClear()
     c.net.event({ type: 'channel_list_changed' })
     await vi.advanceTimersByTimeAsync(200)
-    expect(c.getChannel).toHaveBeenCalledExactlyOnceWith('A', expect.any(AbortSignal))
-    expect(c.channels.get().channels).toEqual([described])
-    expect(c.channels.get().archivedList?.channels[0]?.description).toBe('Archived')
+    expect(c.channels.get().channels).toEqual([described, b])
+    expect(c.getChannel).not.toHaveBeenCalled()
+
+    const reconnected = { ...described, description: 'Updated while disconnected' }
+    c.net.socket.onClose(1006)
+    c.rows.set('A', reconnected)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(c.net.sockets).toHaveLength(2)
+    c.net.socket.onReady()
+    c.net.event({ type: 'activity_ready' })
+    await vi.advanceTimersByTimeAsync(200)
+    expect(c.channels.get()).toMatchObject({ selectedId: 'A', channels: [reconnected, b] })
+    expect(c.getChannel).not.toHaveBeenCalled()
 
     await expect(c.channels.describe('A', 'Text\n ')).resolves.toBeNull()
     expect(c.updateChannel).toHaveBeenCalledExactlyOnceWith('A', { description: 'Text\n ' })
     await vi.advanceTimersByTimeAsync(200)
     expect(c.channels.get().channels[0].description).toBe('Text\n ')
-  } finally { release(); c.session.close() }
+  } finally { c.session.close() }
+})
+
+it('refetches descriptions in the Channel lists and the open Channel by id on a list notice', async () => {
+  const c = client([archived(), b])
+  const ordinaryList = deferred<Result<ChannelList>>()
+  try {
+    c.channels.selectHint('A')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(c.channels.get().openChannel).toEqual(archived())
+    c.getChannel.mockClear()
+    c.listChannels.mockReturnValueOnce(ordinaryList.promise)
+
+    const archivedWithDescription = archived({ ...a, description: 'Archived' })
+    const described = { ...b, description: 'Updated' }
+    c.rows.set('A', archivedWithDescription)
+    c.rows.set('B', described)
+    c.net.event({ type: 'channel_list_changed' })
+    await vi.advanceTimersByTimeAsync(200)
+    expect(c.channels.get()).toMatchObject({
+      channels: [b], openChannel: archivedWithDescription, openChannelPending: false,
+      archivedList: { channels: [archivedWithDescription] },
+    })
+    expect(c.getChannel).toHaveBeenCalledExactlyOnceWith('A', expect.any(AbortSignal))
+
+    ordinaryList.resolve(list([described]))
+    await vi.advanceTimersByTimeAsync(200)
+    expect(c.channels.get()).toMatchObject({ channels: [described], openChannel: archivedWithDescription, openChannelPending: false })
+    expect(c.getChannel).toHaveBeenCalledTimes(1)
+  } finally { c.session.close() }
+})
+
+it('reads an open Channel by id once after it leaves the ordinary list', async () => {
+  const c = client()
+  const ordinaryList = deferred<Result<ChannelList>>()
+  try {
+    await vi.advanceTimersByTimeAsync(200)
+    c.listChannels.mockReturnValueOnce(ordinaryList.promise)
+    const updated = archived({ ...a, description: 'Updated before archive' })
+    c.rows.set('A', updated)
+    c.net.event({ type: 'channel_list_changed' })
+    await vi.advanceTimersByTimeAsync(200)
+    expect(c.channels.get()).toMatchObject({ selectedId: 'A', channels: [a, b] })
+    expect(c.getChannel).not.toHaveBeenCalled()
+
+    ordinaryList.resolve(list([b]))
+    await vi.advanceTimersByTimeAsync(200)
+    expect(c.channels.get()).toMatchObject({ channels: [b], openChannel: updated, openChannelPending: false })
+    expect(c.getChannel).toHaveBeenCalledExactlyOnceWith('A', expect.any(AbortSignal))
+  } finally { c.session.close() }
 })
 
 it('fences stale ordinary, archived and open Channel responses after list-change and release', async () => {

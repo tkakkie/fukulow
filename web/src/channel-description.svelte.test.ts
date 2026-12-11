@@ -62,7 +62,7 @@ it('counts Unicode scalars in the description editor, refuses 251 and saves 250 
 it('shows full formatted descriptions read-only without the rename Capability or when archived', async () => {
   await withMiniDom(async (doc) => {
     const literal = '@{member:00000000-0000-4000-8000-000000000001}'
-    const props = $state({ channel: { ...editable, description: '> **引用**\n> ' + literal } })
+    const props = $state<{ channel: typeof base }>({ channel: { ...editable, description: '> **引用**\n> ' + literal } })
     const instance = mount(ChannelOverview, {
       target: doc.body as unknown as Element,
       props: { ...overviewProps, get channel() { return props.channel }, ondescription: vi.fn() },
@@ -80,6 +80,9 @@ it('shows full formatted descriptions read-only without the rename Capability or
     await settle()
     expect(buttonsByText(section(), '説明を編集')).toHaveLength(0)
     expect(section().textContent).toContain(literal)
+    props.channel = base
+    await settle()
+    expect(doc.body.querySelector('.channel-description')).toBeNull()
     await unmount(instance)
   })
 })

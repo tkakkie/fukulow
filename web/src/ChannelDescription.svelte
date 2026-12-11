@@ -56,35 +56,37 @@
   }
 </script>
 
-<section class="channel-description" aria-label="説明">
-  <h3>説明</h3>
-  {#if description}
-    <MessageBody body={description} format="description" linkTabindex={0} {onnavigate} />
-  {/if}
-  {#if error}
-    <StatusBanner tone="danger" role="alert" message={error} />
-  {/if}
-  {#if canEdit && editing}
-    <form onsubmit={save}>
-      <Input ariaLabel="説明" name="description" multiline rows={4} disabled={busy || disabled}
-        bind:inputRef={input} bind:value={draft} />
-      <p class="counter">{count}/{limit}</p>
-      {#if tooLong}
-        <p class="limit">説明は250文字以内で入力してください。</p>
-      {/if}
+{#if description !== null || canEdit}
+  <section class="channel-description" aria-label="説明">
+    <h3>説明</h3>
+    {#if description}
+      <MessageBody body={description} format="description" linkTabindex={0} {onnavigate} />
+    {/if}
+    {#if error}
+      <StatusBanner tone="danger" role="alert" message={error} />
+    {/if}
+    {#if canEdit && editing}
+      <form onsubmit={save}>
+        <Input ariaLabel="説明" name="description" multiline rows={4} disabled={busy || disabled}
+          bind:inputRef={input} bind:value={draft} />
+        <p class="counter">{count}/{limit}</p>
+        {#if tooLong}
+          <p class="limit">説明は250文字以内で入力してください。</p>
+        {/if}
+        <div class="actions">
+          <Button variant="primary" type="submit" disabled={busy || disabled || tooLong}>保存</Button>
+          <Button disabled={busy} onclick={() => { error = ''; void closeEditor() }}>キャンセル</Button>
+        </div>
+      </form>
+    {:else if canEdit}
       <div class="actions">
-        <Button variant="primary" type="submit" disabled={busy || disabled || tooLong}>保存</Button>
-        <Button disabled={busy} onclick={() => { error = ''; void closeEditor() }}>キャンセル</Button>
+        <Button bind:buttonRef={editButton} disabled={busy || disabled} onclick={edit}>
+          {description ? '説明を編集' : '説明を追加'}
+        </Button>
       </div>
-    </form>
-  {:else if canEdit}
-    <div class="actions">
-      <Button bind:buttonRef={editButton} disabled={busy || disabled} onclick={edit}>
-        {description ? '説明を編集' : '説明を追加'}
-      </Button>
-    </div>
-  {/if}
-</section>
+    {/if}
+  </section>
+{/if}
 
 <style>
   .channel-description, form {

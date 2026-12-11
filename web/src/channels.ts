@@ -126,7 +126,7 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
   const listProvenance = new WeakMap<object, { initial: boolean; deniedAtIssue: ReadonlySet<string> }>()
   let startupSelection = true
   let selectedKind: 'channel' | 'dm' | undefined
-  let open: { id: string; release(): void; invalidate(): void; resolveDeparture(): void } | undefined
+  let open: { id: string; release(): void; invalidate(): void } | undefined
   let archived: { release(): void; invalidate(): void; refresh(): void; retry(): void } | undefined
   let archivedHolds = 0
   let awaitingReady = false
@@ -158,17 +158,14 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
     const id = state.selectedId
     const listed = state.channels.some(c => c.id === id)
     if (listed || state.archivedList?.channels.some(c => c.id === id)) selectedKind = 'channel'
-    if (!id || !hasList || selectedKind === 'dm' || !details.canOpen(id, open?.id === id)) {
+    if (!id || !hasList || listed || selectedKind === 'dm' || !details.canOpen(id, open?.id === id)) {
       if (open) {
         open.release(); open = undefined
         if (state.openChannel) state = { ...state, openChannel: undefined, openChannelPending: false }
       }
       return
     }
-    if (open?.id === id) {
-      if (state.openChannelPending) open.resolveDeparture()
-      return
-    }
+    if (open?.id === id) return
     const target = createActivityTarget<Channel>({
       async load(signal) {
         // A URL contains only an id. Topics succeed only for ordinary Channels.
@@ -182,7 +179,6 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
       },
       accept(channel) {
         if (!details.canOpen(id, false)) return
-        if (state.channels.some(c => c.id === id)) return
         set({ openChannel: channel, openChannelPending: false })
         details.onOpen(channel)
       },
@@ -201,9 +197,8 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
       id,
       release: () => { target.close(); release() },
       invalidate: () => target.invalidate('access'),
-      resolveDeparture: () => { if (target.idle()) target.invalidate('notice', 0) },
     }
-    if (!listed) target.invalidate('notice', 0)
+    target.invalidate('notice', 0)
   }
 
   function followArchived() {
