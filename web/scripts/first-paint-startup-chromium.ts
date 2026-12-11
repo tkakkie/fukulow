@@ -35,9 +35,11 @@ function headlessShell() {
 }
 
 const browserHost = { platform: process.platform, executable: headlessShell, verifyChromiumAffinity, macProcesses }
+type ChromiumHost = typeof browserHost & { readAffinity?: (path: string) => string; listAffinity?: (path: string) => string[] }
 
 export function startupChromium(output: string, ownership: StartupOwnership, invalidate: (error: unknown) => Promise<void>,
-  host: typeof browserHost & { readAffinity?: (path: string) => string; listAffinity?: (path: string) => string[] } = browserHost) {
+  overrides: Partial<ChromiumHost> = {}) {
+  const host = { ...browserHost, ...overrides }
   const wrapper = join(output, 'launch-chromium')
   const receipt = join(ownership.directory, `browser-${process.pid}`)
   const cpus = host.platform === 'linux' ? sets796.client : undefined

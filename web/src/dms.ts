@@ -41,6 +41,7 @@ export function createDms(options: {
   const list = createDmList(options.waitForReady)
   let busy = false, error = '', mutation: api.OpenDmRequest | undefined
   let openTicket: number | undefined, active: DmRequest | undefined
+  let openCanSelect: (() => boolean) | undefined
   // A confirmed open whose POST snapshot a boundary fenced; re-read once by id (B2.5, #956).
   let fenced: api.Dm | undefined, rereadTicket: number | undefined
   const random = options.random ?? Math.random
@@ -53,18 +54,29 @@ export function createDms(options: {
       if (effect.type === 'baseline') options.baseline(effect.dm, effect.replace)
       else if (effect.type === 'drop') options.drop(effect.id)
       else if (effect.type === 'processed') options.processed?.(effect.identity)
-      else if (effect.type === 'recovered') { error = ''; options.select(effect.id) }
+      else if (effect.type === 'recovered') {
+        error = ''
+        const canSelect = openCanSelect
+        openCanSelect = undefined
+        if (!canSelect || canSelect()) options.select(effect.id)
+      }
     }
+    if (result.state.recoveryAbsent) openCanSelect = undefined
     const closing = result.effects.some(effect => effect.type === 'close')
     if (closing || (input.type !== 'open_failure' && (input.type !== 'opened' || result.decision === Decision.Apply))) notify()
     if (closing) {
+      openCanSelect = undefined
       target.close(); mutationTarget.close(); rereadTarget.close(); listeners.clear()
     }
     return result
   }
   function acceptOpen(id: number, dm: api.Dm, renewed: boolean) {
     const { decision } = dispatch({ type: 'opened', id, dm, renewed })
-    if (decision === Decision.Apply) options.select(dm.id)
+    if (decision === Decision.Apply) {
+      const canSelect = openCanSelect
+      openCanSelect = undefined
+      if (!canSelect || canSelect()) options.select(dm.id)
+    }
     return decision
   }
   function plan(delay = 200) {
@@ -162,7 +174,10 @@ export function createDms(options: {
   })
   // The POST already committed, so recovery keeps a confirmed renewal's send-block clearing.
   function recover(dm: api.Dm) { dispatch({ type: 'recover', peer: dm.peer.id, renewed: mutation?.renew === true }) }
-  function finish() { busy = false; notify(); plan() }
+  function finish() {
+    if (!list.get().recoveryPeer) openCanSelect = undefined
+    busy = false; notify(); plan()
+  }
   function close() { if (!list.get().closed) dispatch({ type: 'close' }) }
   if (!options.waitForReady) plan()
   return {
@@ -172,7 +187,7 @@ export function createDms(options: {
     resetHistory() {
       if (list.get().closed) return
       target.suspend(); mutationTarget.suspend(); rereadTarget.suspend()
-      active = undefined; mutation = undefined; openTicket = undefined; rereadTicket = undefined; busy = false; error = ''; fenced = undefined
+      active = undefined; mutation = undefined; openTicket = undefined; rereadTicket = undefined; openCanSelect = undefined; busy = false; error = ''; fenced = undefined
       dispatch({ type: 'history_reset' })
     },
     ready() { dispatch({ type: 'resume' }); plan() },
@@ -186,10 +201,10 @@ export function createDms(options: {
         dispatch({ type: 'peer_refusal', id, error: result.error }); invalidate('access')
       }
     },
-    async open(memberId: string, renew = false) {
+    async open(memberId: string, renew = false, canSelect?: () => boolean) {
       if (list.get().closed || busy) return
       const body = { member_id: memberId, ...(renew ? { renew: true } : {}) }
-      busy = true; error = ''; mutation = body
+      busy = true; error = ''; mutation = body; openCanSelect = canSelect
       invalidate('access')
       if (mutation !== body) return
       openTicket = list.startOpen()

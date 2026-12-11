@@ -33,7 +33,7 @@ function original(source: string) {
     .replace(/^ +drop\(phase\);\n/gm, '')
     .replace(/^ +send_breakdown::committed\(\);\n/gm, '')
     .replace(/^ +let timing = send_breakdown::capture\(\);\n/gm, '')
-    .replace('send_breakdown::blocking(timing, || prepare(&check))?', 'prepare(&check)?')
+    .replace('        let prepare = move |stopped: &AtomicBool| {\n            send_breakdown::blocking(timing, || prepare(stopped))\n        };\n', '')
     .replace(/^ +let execution = send_breakdown::scope\(send_breakdown::capture\(\), execution\);\n/gm, '')
     .replace('    let diagnostic_id = send_breakdown::request_id(&request);\n    let work = async move {',
       '    async move {')

@@ -51,11 +51,12 @@ pub async fn move_chain(
         input,
     };
     require_visible_scoped(&state.pool, request.organization, request.member, channel).await?;
-    let waiter = state
+    let mut waiter = state
         .message_delivery
         .admission()
         .reserve_send(request.organization, channel)?;
-    let work = state.message_delivery.work.enter();
+    let work = state.message_delivery.handoff_writer(&mut waiter);
+    waiter.mark_move();
     let outcome = tokio::spawn(async move {
         let _work = work;
         let permit = waiter.acquire().await?;

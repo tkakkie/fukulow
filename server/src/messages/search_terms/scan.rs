@@ -14,7 +14,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::{
-    Changes, Failure, Report, expected,
+    Changes, Failure, Report, Terms, expected,
     membership::Membership,
     normalize, repair,
     storage::{self, MessageRow, PROBE_BATCH, TermRow},
@@ -152,38 +152,66 @@ impl Scan<'_> {
     }
 
     async fn missing(&mut self) -> Result<(), Failure> {
-        let (pool, org) = (self.pool, self.org);
         let mut after = None;
         loop {
-            let ids = self
-                .read_page(|| async move {
-                    let mut tx = storage::snapshot(pool, org).await?;
-                    let ids = storage::message_ids(&mut tx, org, after).await?;
-                    tx.rollback().await?;
-                    Ok(ids)
-                })
-                .await?;
+            let ids = self.read_message_ids(after).await?;
             let Some(last) = ids.last() else { break };
             after = Some(*last);
-            for id in ids {
-                self.report.messages_scanned += 1;
-                let result = self.compare_missing(id).await;
-                self.report.failures.record(id, result)?;
-                #[cfg(test)]
-                super::tests::AFTER_MISSING_MESSAGE.pause(id).await;
+            self.compare_missing_page(&ids).await?;
+        }
+        Ok(())
+    }
+
+    async fn read_message_ids(&self, after: Option<Uuid>) -> Result<Vec<Uuid>, Failure> {
+        let (pool, org) = (self.pool, self.org);
+        self.read_page(|| async move {
+            let mut tx = storage::snapshot(pool, org).await?;
+            let ids = storage::message_ids(&mut tx, org, after).await?;
+            tx.rollback().await?;
+            Ok(ids)
+        })
+        .await
+    }
+
+    async fn compare_missing_page(&mut self, ids: &[Uuid]) -> Result<(), Failure> {
+        let mut pending = vec![ids];
+        while let Some(batch) = pending.pop() {
+            match batch {
+                [] | [_] => self.compare_missing_serial(batch).await?,
+                _ => match observe_missing(self.pool, self.org, batch).await {
+                    Ok(observed) => {
+                        for (&id, result) in batch.iter().zip(observed) {
+                            self.record_missing(id, result).await?;
+                        }
+                    }
+                    Err(error) if error.recoverable() => {
+                        let (left, right) = batch.split_at(batch.len() / 2);
+                        pending.push(right);
+                        pending.push(left);
+                    }
+                    // The batch only reads a snapshot that rolls back, so replay is safe.
+                    Err(_) => self.compare_missing_serial(batch).await?,
+                },
             }
         }
         Ok(())
     }
 
-    async fn compare_missing(&mut self, id: Uuid) -> Result<(), Failure> {
+    async fn compare_missing_serial(&mut self, ids: &[Uuid]) -> Result<(), Failure> {
+        for &id in ids {
+            let observed = self.compare_missing(id).await;
+            self.record_missing(id, observed).await?;
+        }
+        Ok(())
+    }
+
+    async fn compare_missing(&self, id: Uuid) -> Result<(MessageRow, u64), Failure> {
         let mut tx = storage::snapshot(self.pool, self.org).await?;
         let message = one_message(&mut tx, self.org, id).await?;
         // Even at maximum expansion all chunks see this one version of
         // the Message and its keys, in this one repeatable-read snapshot.
         let mut missing = 0;
-        if let Some(body) = message.live_body()? {
-            let terms = expected(normalize(body, || false).ok_or(Failure::InvalidBody)?)?;
+        if let Some(terms) = message_terms(&message)? {
             let mut terms = terms.iter();
             loop {
                 let keys: Vec<_> = terms.by_ref().take(PROBE_BATCH).collect();
@@ -194,14 +222,95 @@ impl Scan<'_> {
             }
         }
         tx.rollback().await?;
-        self.report.missing += missing;
-        if missing != 0
-            && let Some(changes) = self.changes.as_deref_mut()
-        {
-            repair::insert(self.pool, self.org, &message, changes).await?;
+        Ok((message, missing))
+    }
+
+    async fn record_missing(
+        &mut self,
+        id: Uuid,
+        observed: Result<(MessageRow, u64), Failure>,
+    ) -> Result<(), Failure> {
+        self.report.messages_scanned += 1;
+        if let Some((message, missing)) = self.report.failures.record(id, observed)? {
+            self.report.missing += missing;
+            if missing != 0
+                && let Some(changes) = self.changes.as_deref_mut()
+            {
+                let result = repair::insert(self.pool, self.org, &message, changes).await;
+                self.report.failures.record(id, result)?;
+            }
         }
+        #[cfg(test)]
+        super::tests::AFTER_MISSING_MESSAGE.pause(id).await;
         Ok(())
     }
+}
+
+fn message_terms(message: &MessageRow) -> Result<Option<Terms>, Failure> {
+    message
+        .live_body()?
+        .map(|body| expected(normalize(body, || false).ok_or(Failure::InvalidBody)?))
+        .transpose()
+}
+
+async fn observe_missing(
+    pool: &PgPool,
+    org: Uuid,
+    ids: &[Uuid],
+) -> Result<Vec<Result<(MessageRow, u64), Failure>>, Failure> {
+    let mut tx = storage::snapshot(pool, org).await?;
+    let bodies = storage::bodies(&mut tx, org, ids).await?;
+    let mut results = HashMap::with_capacity(bodies.len());
+    let mut counts = HashMap::new();
+    let mut keys = Vec::with_capacity(PROBE_BATCH);
+    for message in &bodies {
+        let terms = match message_terms(message) {
+            Ok(terms) => terms,
+            Err(error) => {
+                results.insert(message.id, Err(error));
+                continue;
+            }
+        };
+        if let Some(terms) = terms {
+            for term in terms.iter() {
+                keys.push((message, term.to_owned()));
+                if keys.len() == PROBE_BATCH {
+                    add_missing_counts(&mut tx, org, &mut keys, &mut counts).await?;
+                }
+            }
+        }
+    }
+    add_missing_counts(&mut tx, org, &mut keys, &mut counts).await?;
+    tx.rollback().await?;
+    for message in bodies {
+        let id = message.id;
+        results
+            .entry(id)
+            .or_insert_with(|| Ok((message, counts.remove(&id).unwrap_or(0))));
+    }
+    Ok(ids
+        .iter()
+        .map(|id| {
+            results
+                .remove(id)
+                .unwrap_or(Err(Failure::InconsistentStorage))
+        })
+        .collect())
+}
+
+async fn add_missing_counts(
+    tx: &mut sqlx::PgConnection,
+    org: Uuid,
+    keys: &mut Vec<(&MessageRow, String)>,
+    counts: &mut HashMap<Uuid, u64>,
+) -> Result<(), Failure> {
+    if !keys.is_empty() {
+        for (id, count) in storage::count_missing_batch(tx, org, keys).await? {
+            *counts.entry(id).or_default() += count as u64;
+        }
+        keys.clear();
+    }
+    Ok(())
 }
 
 async fn one_message(
@@ -231,8 +340,47 @@ async fn reread_keys(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    pub(in crate::messages::search_terms) async fn run_serial(
+        pool: &PgPool,
+        org: Uuid,
+        report: &mut Report,
+        changes: Option<&mut Changes>,
+    ) -> Result<(), Failure> {
+        let mut scan = Scan {
+            pool,
+            org,
+            report,
+            changes,
+        };
+        scan.extras().await?;
+        let mut after = None;
+        loop {
+            let ids = scan.read_message_ids(after).await?;
+            let Some(last) = ids.last() else { break };
+            after = Some(*last);
+            scan.compare_missing_serial(&ids).await?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::messages::search_terms) async fn run_missing_page(
+        pool: &PgPool,
+        org: Uuid,
+        ids: &[Uuid],
+        report: &mut Report,
+    ) -> Result<(), Failure> {
+        Scan {
+            pool,
+            org,
+            report,
+            changes: None,
+        }
+        .compare_missing_page(ids)
+        .await
+    }
 
     #[tokio::test]
     async fn search_term_pages_retry_only_timeouts_up_to_three_attempts() {

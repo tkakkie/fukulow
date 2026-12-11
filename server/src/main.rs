@@ -6,24 +6,36 @@ use fukulow_server::{
     messages::{ReactionLimit, SendLimit, search::SearchEngine},
     realtime::AllowedOrigins,
 };
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
+mod attachment_config;
 mod http_trial;
 mod init;
 mod measurement_listener;
 mod probe;
 mod search_terms_cli;
 
-const USAGE: &str = "Usage: fukulow-server [init --version TAG@sha256:DIGEST [--domain HOST] [--proxy caddy|nginx|none] | probe | migrate [roles] | rotate-history-generation <organization UUID | --all> | search-terms verify|repair <organization UUID>]";
+const USAGE: &str = "Usage: fukulow-server [init --version TAG@sha256:DIGEST [--domain HOST] [--proxy caddy|nginx|none|trial] | probe | migrate [roles] | rotate-history-generation <organization UUID | --all> | search-terms verify|repair <organization UUID>]";
+const DATABASE_URL: &str = "DATABASE_URL";
+const PURGE_DATABASE_URL: &str = "FUKULOW_RECEIPT_PURGE_DATABASE_URL";
+const SEND_GROUP_COMMIT: &str = "FUKULOW_SEND_GROUP_COMMIT";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    fukulow_server::observability::init()?;
+    let observability = fukulow_server::observability::init();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if let [command, args @ ..] = args.as_slice()
         && command == "search-terms"
     {
-        std::process::exit(search_terms_cli::execute(args));
+        let code = match observability.and_then(|()| runtime()) {
+            Ok(runtime) => runtime.block_on(search_terms_cli::execute(args)),
+            Err(error) => {
+                eprintln!("{error}");
+                2
+            }
+        };
+        std::process::exit(code);
     }
+    observability?;
     let command = args
         .into_iter()
         .map(|arg| arg.into_string().map_err(|_| USAGE))
@@ -39,12 +51,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .into()
         });
     }
+    let runtime = runtime()?;
     let trace = if command.is_empty() {
         fukulow_server::observability::revocation_trace::start()?
     } else {
         None
     };
-    let result = server_main(command);
+    let result = runtime.block_on(server_main(command));
+    drop(runtime);
     if let Some(trace) = trace {
         let drained = trace.finish();
         result?;
@@ -53,7 +67,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     result
 }
 
-#[tokio::main]
+fn runtime() -> Result<tokio::runtime::Runtime, Box<dyn std::error::Error>> {
+    const THREADS_ERROR: &str =
+        "TOKIO_WORKER_THREADS must be an integer in 1..=1024; set it to a worker count or unset it";
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    if let Some(workers) = optional_env("TOKIO_WORKER_THREADS").map_err(|_| THREADS_ERROR)? {
+        let workers = workers
+            .parse::<usize>()
+            .ok()
+            .filter(|count| (1..=1024).contains(count))
+            .ok_or(THREADS_ERROR)?;
+        builder.worker_threads(workers);
+    }
+    Ok(builder.enable_all().build().map_err(|_| {
+        "Could not start the runtime; lower or unset TOKIO_WORKER_THREADS and check system limits"
+    })?)
+}
+
 async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     match command.as_slice() {
         [] => {}
@@ -67,10 +97,11 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
                 });
         }
         [command, action] if command == "migrate" && action == "roles" => {
-            let password = std::env::var("POSTGRES_APP_PASSWORD")
-                .ok()
-                .filter(|value| !value.is_empty())
-                .ok_or("POSTGRES_APP_PASSWORD must be set to a nonempty app database password in UTF-8")?;
+            let password = required_env(
+                "POSTGRES_APP_PASSWORD",
+                "set it to a nonempty UTF-8 app database password",
+                |value| !value.is_empty(),
+            )?;
             let pool = migration_pool().await?;
             return fukulow_server::database::roles(&pool, &password).await;
         }
@@ -94,32 +125,45 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         }
         _ => return Err(USAGE.into()),
     }
+    let attachment_uploads = attachment_config::open().await?;
     let config = ServerConfig::from_env()?;
     if !config.cookie_secure {
         tracing::warn!(target: "fukulow", event = "http_trial", "Local HTTP trial uses non-Secure cookies. Do not use in production.");
     }
+    let primary_options = database_options(DATABASE_URL, &config.database_url)?;
+    let receipt_purge_options = config
+        .receipt_purge_url
+        .as_deref()
+        .map(|url| database_options(PURGE_DATABASE_URL, url))
+        .transpose()?;
     let pools = config
         .pool_config
-        .connect_app_pools(&config.database_url)
+        .connect_app_pools(primary_options)
         .await
-        .map_err(database_connection_error)?;
+        .map_err(|error| database_connection_error(DATABASE_URL, error))?;
     let pool = &pools.general;
-    let receipt_purge_pool =
-        match optional_env("FUKULOW_RECEIPT_PURGE_DATABASE_URL")?.filter(|url| !url.is_empty()) {
-            Some(url) => {
-                let purge_pool = config
-                    .pool_config
-                    .connect_receipt_purger(&url)
-                    .await
-                    .map_err(database_connection_error)?;
-                PoolConfig::validate_app_role(&purge_pool).await?;
-                PoolConfig::validate_session(&purge_pool).await?;
-                purge_pool
-            }
-            None => pool.clone(),
-        };
+    let receipt_purge_pool = match receipt_purge_options {
+        Some(options) => {
+            let purge_pool = config
+                .pool_config
+                .connect_receipt_purger(options)
+                .await
+                .map_err(|error| database_connection_error(PURGE_DATABASE_URL, error))?;
+            PoolConfig::validate_app_role(&purge_pool)
+                .await
+                .map_err(|error| format!("Check {PURGE_DATABASE_URL}: {error}"))?;
+            PoolConfig::validate_session(&purge_pool)
+                .await
+                .map_err(|error| format!("Check {PURGE_DATABASE_URL}: {error}"))?;
+            purge_pool
+        }
+        None => pool.clone(),
+    };
     fukulow_server::messages::search::validate_writer_metadata(pool).await?;
-    pools.validate_app_roles().await?;
+    pools
+        .validate_app_roles()
+        .await
+        .map_err(|error| format!("Check {DATABASE_URL}: {error}"))?;
     let pool_metrics = tokio::spawn(fukulow_server::database::report_app_pools_periodically(
         pools.clone(),
         fukulow_server::observability::watermark_timing_snapshot,
@@ -130,7 +174,10 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         .await
         .map_err(|_| "Listener bind failed; set FUKULOW_ADDR to a local host and available port")?;
     // Before serving; kept after the bind so the #151 baseline patch context is unchanged.
-    pools.validate_sessions().await?;
+    pools
+        .validate_sessions()
+        .await
+        .map_err(|error| format!("Check {DATABASE_URL}: {error}"))?;
     tracing::info!(target: "fukulow", event = "server_listening");
     let signal = fukulow_server::signal()?;
     let shutdown = fukulow_server::shutdown::Shutdown::default();
@@ -154,8 +201,15 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         pool.clone(),
         cancelled(),
     ));
+    let attachment_sweep = attachment_uploads.as_ref().map(|uploads| {
+        let uploads = uploads.clone();
+        let pool = pool.clone();
+        let stop = cancelled();
+        tokio::spawn(async move { uploads.sweep_periodically(&pool, stop).await })
+    });
     let revocation_holds_sampler = fukulow_server::spawn_revocation_holds_sampler();
     let mut state = AppState::new(pools, config.setup_token, config.send_limit);
+    state.attachment_uploads = attachment_uploads;
     state.shutdown = shutdown;
     state.cookie_secure = config.cookie_secure;
     state.sign_in_throttle = config.sign_in_throttle;
@@ -163,6 +217,9 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
     state
         .message_delivery
         .set_reaction_limit(config.reaction_limit);
+    if config.send_fifo {
+        state.message_delivery.enable_send_fifo();
+    }
     let list_admission = state.channel_list_admission.clone();
     let metrics = tokio::spawn(async move {
         tokio::join!(
@@ -173,9 +230,11 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
     let background_tasks = [
         (revocation_holds_sampler, false),
         (Some(invite_cleanup), true),
+        (attachment_sweep, true),
         (Some(receipt_expiry), true),
         (Some(unread_snapshot_gc), true),
         (Some(reclamation), true),
+        (state.message_delivery.spawn_send_fifo_sampler(), false),
         (Some(metrics), false),
         (Some(pool_metrics), false),
     ];
@@ -207,11 +266,13 @@ struct ServerConfig {
     send_buffer: Option<usize>,
     setup_token: String,
     database_url: String,
+    receipt_purge_url: Option<String>,
     ws_allowed_origins: AllowedOrigins,
     sign_in_throttle: SignInThrottle,
     cookie_secure: bool,
     serve_options: ServeOptions,
     send_limit: SendLimit,
+    send_fifo: bool,
     reaction_limit: ReactionLimit,
     addr: String,
     pool_config: PoolConfig,
@@ -223,10 +284,11 @@ impl ServerConfig {
             optional_env(measurement_listener::SEND_BUFFER_ENV)?.as_deref(),
         )?;
         fukulow_server::messages::reactions::ReactionEmojiSet::load_embedded()?;
-        let setup_token = std::env::var("FUKULOW_SETUP_TOKEN")
-            .ok()
-            .filter(|value| !matches!(value.trim(), "" | "setup-token-local-test-only"))
-            .ok_or("FUKULOW_SETUP_TOKEN must be set to a private, random, nonblank UTF-8 token")?;
+        let setup_token = required_env(
+            "FUKULOW_SETUP_TOKEN",
+            "run `fukulow-server init` for Compose or set a private, random, nonblank UTF-8 token",
+            |value| !matches!(value.trim(), "" | "setup-token-local-test-only"),
+        )?;
         let database_url = database_url()?;
         let origins = optional_env("FUKULOW_WS_ALLOWED_ORIGINS")?;
         let proxy_peers = optional_env("FUKULOW_TRUSTED_PROXIES")?;
@@ -239,20 +301,21 @@ impl ServerConfig {
         let ws_allowed_origins = AllowedOrigins::configured(origins.as_deref())?;
         let sign_in_throttle =
             SignInThrottle::with_proxy_config(proxy_peers.as_deref(), proxy_header.as_deref())?;
-        let allowed_host = match std::env::var("FUKULOW_ALLOWED_HOST") {
-            Ok(value) => AllowedHost::configured(&value)?,
-            Err(std::env::VarError::NotPresent) => Default::default(),
-            Err(_) => return Err("FUKULOW_ALLOWED_HOST must be valid text".into()),
+        let allowed_host = match optional_env("FUKULOW_ALLOWED_HOST")? {
+            Some(value) => AllowedHost::configured(&value)?,
+            None => Default::default(),
         };
-        let search_engine = match std::env::var("FUKULOW_SEARCH_ENGINE") {
-            Ok(value) => SearchEngine::configured(Some(&value))?,
-            Err(std::env::VarError::NotPresent) => Default::default(),
-            Err(_) => return Err("FUKULOW_SEARCH_ENGINE must be disabled or d3r".into()),
-        };
+        let search_engine =
+            SearchEngine::configured(optional_env("FUKULOW_SEARCH_ENGINE")?.as_deref())?;
         let send_limit = SendLimit::configured(
             optional_env("FUKULOW_SEND_BURST")?.as_deref(),
             optional_env("FUKULOW_SEND_REFILL_PER_SECOND")?.as_deref(),
         )?;
+        let send_fifo = match optional_env(SEND_GROUP_COMMIT)?.as_deref() {
+            None | Some("off") => false,
+            Some("fifo") => true,
+            Some(_) => return Err(format!("{SEND_GROUP_COMMIT} must be off or fifo").into()),
+        };
         let reaction_limit = ReactionLimit::configured(
             optional_env("FUKULOW_REACTION_BURST")?.as_deref(),
             optional_env("FUKULOW_REACTION_REFILL_PER_SECOND")?.as_deref(),
@@ -265,10 +328,12 @@ impl ServerConfig {
             allowed_host.for_http_trial()?
         };
         let pool_config = PoolConfig::from_env()?;
+        let receipt_purge_url = optional_env(PURGE_DATABASE_URL)?.filter(|url| !url.is_empty());
         Ok(Self {
             send_buffer,
             setup_token,
             database_url,
+            receipt_purge_url,
             ws_allowed_origins,
             sign_in_throttle,
             cookie_secure,
@@ -277,6 +342,7 @@ impl ServerConfig {
                 allowed_host,
             },
             send_limit,
+            send_fifo,
             reaction_limit,
             addr,
             pool_config,
@@ -287,9 +353,9 @@ impl ServerConfig {
 async fn migration_pool() -> Result<sqlx::PgPool, Box<dyn std::error::Error>> {
     Ok(PgPoolOptions::new()
         .max_connections(1)
-        .connect(&database_url()?)
+        .connect_with(database_options(DATABASE_URL, &database_url()?)?)
         .await
-        .map_err(database_connection_error)?)
+        .map_err(|error| database_connection_error(DATABASE_URL, error))?)
 }
 
 fn suppressed(operation: &'static str, error: &sqlx::Error) -> Box<dyn std::error::Error> {
@@ -298,23 +364,54 @@ fn suppressed(operation: &'static str, error: &sqlx::Error) -> Box<dyn std::erro
     "Database migration failed (diagnostics suppressed)".into()
 }
 
-fn database_url() -> Result<String, &'static str> {
-    std::env::var("DATABASE_URL")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .ok_or("DATABASE_URL must be set to a PostgreSQL connection URL in UTF-8")
+fn database_url() -> Result<String, String> {
+    required_env(
+        DATABASE_URL,
+        "set a PostgreSQL connection URL in UTF-8 or run `fukulow-server init` for Compose",
+        |value| !value.trim().is_empty(),
+    )
 }
 
-fn database_connection_error(error: sqlx::Error) -> &'static str {
+fn database_options(name: &str, url: &str) -> Result<PgConnectOptions, String> {
+    let options = url
+        .parse()
+        .map_err(|error| database_connection_error(name, error))?;
+    if !url
+        .trim_start()
+        .split_once("://")
+        .is_some_and(|(scheme, _)| {
+            scheme.eq_ignore_ascii_case("postgres") || scheme.eq_ignore_ascii_case("postgresql")
+        })
+    {
+        return Err(format!(
+            "{name} is invalid: set a postgres:// or postgresql:// connection URL"
+        ));
+    }
+    Ok(options)
+}
+
+fn database_connection_error(name: &str, error: sqlx::Error) -> String {
     fukulow_server::observability::database_failure(&error);
-    "Database connection failed (diagnostics suppressed); check DATABASE_URL syntax, credentials and PostgreSQL availability"
+    format!(
+        "Database connection failed (diagnostics suppressed); check {name} syntax, credentials and PostgreSQL availability"
+    )
+}
+
+fn required_env(name: &str, fix: &str, valid: impl FnOnce(&str) -> bool) -> Result<String, String> {
+    match std::env::var(name) {
+        Ok(value) if valid(&value) => Ok(value),
+        Err(std::env::VarError::NotPresent) => Err(format!("{name} is missing: {fix}")),
+        _ => Err(format!("{name} is invalid: {fix}")),
+    }
 }
 
 fn optional_env(name: &str) -> Result<Option<String>, String> {
     match std::env::var(name) {
         Ok(value) => Ok(Some(value)),
         Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(std::env::VarError::NotUnicode(_)) => Err(format!("{name} must be valid UTF-8")),
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!(
+            "{name} must be valid UTF-8; set it as UTF-8 text or unset it"
+        )),
     }
 }
 

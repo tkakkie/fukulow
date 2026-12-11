@@ -3,8 +3,13 @@ import { compareOracles, planGate, type Arm } from './c-gates.ts';
 import { plansPerCell, type planTrial } from './c-plan-trial.ts';
 import { cReadCells } from './c-reads.ts';
 import type { Plan, PlanFlag } from './plans.ts';
+import { requireReadSeries } from './c-read-validity.ts';
+import { emptyReview, reviewPlan, reviewPlanSeries } from './c-match-review.ts';
+import { isDeepStrictEqual } from 'node:util';
 
-type Trial = Pick<Awaited<ReturnType<typeof planTrial>>, 'reads' | 'oracle' | 'relations'>;
+type Captured = Awaited<ReturnType<typeof planTrial>>;
+type Trial = Pick<Captured, 'reads' | 'oracle' | 'relations' | 'bindings'> &
+  { path: Pick<Captured['path'], 'plans'>; nested?: Pick<NonNullable<Captured['nested']>, 'plans'> };
 export const planLabel = 'PLAN REHEARSAL / NOT EVIDENCE';
 const cellId = ({ stage, cell, mode }: Trial['reads'][number]) => `${stage}/${cell}/${mode}`;
 
@@ -24,6 +29,13 @@ function onlyFlags(flags: PlanFlag[], other: PlanFlag[]) {
 export function planPoint(point: CPoint, order: [Arm, Arm], trials: Record<Arm, Trial>) {
   // Lifecycle uses a separate timed trial. Compare every oracle from the read trial.
   const oracleDifferences = compareOracles({ ...point, lifecycle: false }, trials.eager.oracle, trials.c.oracle);
+  const expected = cReadCells(point);
+  if (!isDeepStrictEqual(trials.eager.bindings, trials.c.bindings)) throw new Error('unmatched plan read bindings');
+  for (const trial of Object.values(trials)) requireReadSeries(expected, trial.reads, cellId, r => r.plans, plansPerCell);
+  const writer = emptyReview();
+  reviewPlanSeries(writer, 'initializer writer', trials.eager.path.plans, trials.c.path.plans, point.operation === 'regrant' ? 2 : 1);
+  if (point.operation === 'public' && point.members >= 100 && !trials.c.nested) throw new Error('missing nested initializer evidence');
+  for (const plan of trials.c.nested?.plans ?? []) reviewPlan(writer, 'nested initializer', undefined, plan);
   const reads = { eager: new Map(trials.eager.reads.map(r => [cellId(r), r])), c: new Map(trials.c.reads.map(r => [cellId(r), r])) };
   const cells = cReadCells(point).map(id => {
     const eagerRead = reads.eager.get(id);
@@ -34,11 +46,13 @@ export function planPoint(point: CPoint, order: [Arm, Arm], trials: Record<Arm, 
       relations: trials[name].relations[stage], planNodes: read.plans.map(([plan]) => summarizeNodes(plan.Plan)) });
     const eager = arm('eager', eagerRead);
     const c = arm('c', cRead);
-    const sections = [`${stage}/parents`, `${stage}/topic-positions`, `${stage}/${cell}`];
-    return { stage, cell, mode, eager, c, cOnlyFlags: onlyFlags(c.flags, eager.flags), eagerOnlyFlags: onlyFlags(eager.flags, c.flags),
+    const review = emptyReview();
+    reviewPlanSeries(review, id, eagerRead.plans, cRead.plans, plansPerCell);
+    const sections = [`${stage}/parents`, `${stage}/topic-positions`, `${stage}/${cell}`, `${stage}/${cell}/bounded`];
+    return { stage, cell, mode, eager, c, review, cOnlyFlags: onlyFlags(c.flags, eager.flags), eagerOnlyFlags: onlyFlags(eager.flags, c.flags),
       oracleDifferences: oracleDifferences.filter(section => sections.includes(section)) };
   });
-  return { order, oracleDifferences, cells };
+  return { order, oracleDifferences, cells, writer };
 }
 
 function planSummary(records: Record<string, ReturnType<typeof planPoint>>) {
@@ -52,7 +66,11 @@ function planSummary(records: Record<string, ReturnType<typeof planPoint>>) {
 }
 
 export function planReport(points: CPoint[], records: Record<string, ReturnType<typeof planPoint>>, complete: boolean) {
-  return { label: planLabel, complete, points, pairsPerPoint: 1, plansPerCell, warmupsPerCell: 1, records, summary: planSummary(records) };
+  const pending = Object.values(records).flatMap(r => [r.writer, ...r.cells.map(c => c.review)])
+    .flatMap(r => [...r.temp.map(cell => `temporary I/O requires review: ${cell}`), ...r.warnings]);
+  return { label: planLabel, complete, points, pairsPerPoint: 1, plansPerCell, warmupsPerCell: 1, records, summary: planSummary(records),
+    evaluation: { status: 'NOT EVALUATED', reason: complete ? 'diagnostic plan collection is outside product inference' : 'incomplete plan collection',
+      pending: [...new Set(pending)] } };
 }
 
 export function planSummaryTable(points: CPoint[], summary: ReturnType<typeof planSummary>) {

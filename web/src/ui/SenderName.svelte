@@ -5,11 +5,17 @@
     senderName,
     anchorEl = null,
     rowFocused = false,
+    tabindex = -1,
+    onactivate,
   }: {
     senderName: string
     anchorEl?: HTMLElement | null
     rowFocused?: boolean
+    tabindex?: 0 | -1
+    onactivate?: (opener: HTMLElement | null) => void
   } = $props()
+
+  let triggerRef = $state<HTMLButtonElement | null>(null)
 
   let senderNameRef = $state<HTMLSpanElement | null>(null)
   let senderRevealRef = $state<HTMLSpanElement | null>(null)
@@ -256,6 +262,13 @@
   }
 
   function handleSenderClick(e: MouseEvent) {
+    if (onactivate) {
+      e.stopPropagation()
+      senderTapped = false
+      revealDismissed = true
+      onactivate(triggerRef)
+      return
+    }
     const wasRevealed = pointerDownSeen ? wasRevealedOnDown : senderRevealVisible
     pointerDownSeen = false
     wasRevealedOnDown = false
@@ -273,15 +286,29 @@
   }
 </script>
 
-<!-- Keyboard users reveal a truncated sender name via row focus (no extra tab stop per row; docs/ui.md §9, §10). -->
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<span
-  class="ui-message-row__sender"
-  onpointerenter={handleSenderPointerEnter}
-  onpointerleave={handleSenderPointerLeave}
-  onpointerdown={handleSenderPointerDown}
-  onclick={handleSenderClick}
->{#if isDeactivatedSender}<span bind:this={senderNameRef} class="ui-message-row__sender-name">{senderBaseName}</span><span class="ui-message-row__sender-status">（無効）</span>{:else}<span bind:this={senderNameRef} class="ui-message-row__sender-name">{senderName}</span>{/if}</span>
+{#if onactivate}
+  <button
+    bind:this={triggerRef}
+    type="button"
+    class="ui-message-row__sender ui-message-row__sender--interactive"
+    {tabindex}
+    aria-haspopup="dialog"
+    onpointerenter={handleSenderPointerEnter}
+    onpointerleave={handleSenderPointerLeave}
+    onpointerdown={handleSenderPointerDown}
+    onclick={handleSenderClick}
+  >{#if isDeactivatedSender}<span bind:this={senderNameRef} class="ui-message-row__sender-name">{senderBaseName}</span><span class="ui-message-row__sender-status">（無効）</span>{:else}<span bind:this={senderNameRef} class="ui-message-row__sender-name">{senderName}</span>{/if}</button>
+{:else}
+  <!-- Keyboard users reveal a truncated sender name via row focus (no extra tab stop per row; docs/ui.md §9, §10). -->
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <span
+    class="ui-message-row__sender"
+    onpointerenter={handleSenderPointerEnter}
+    onpointerleave={handleSenderPointerLeave}
+    onpointerdown={handleSenderPointerDown}
+    onclick={handleSenderClick}
+  >{#if isDeactivatedSender}<span bind:this={senderNameRef} class="ui-message-row__sender-name">{senderBaseName}</span><span class="ui-message-row__sender-status">（無効）</span>{:else}<span bind:this={senderNameRef} class="ui-message-row__sender-name">{senderName}</span>{/if}</span>
+{/if}
 {#if senderRevealVisible}
   <span
     bind:this={senderRevealRef}
@@ -299,6 +326,34 @@
     font-size: var(--font-size-14);
     font-weight: var(--font-weight-semibold);
     color: var(--text);
+  }
+
+  .ui-message-row__sender--interactive {
+    align-items: center;
+    min-width: var(--touch-target);
+    min-height: var(--touch-target);
+    /* Keep the 44px/32px touch target without expanding the single-line meta row height (docs/ui.md §3, §8). */
+    margin-block-start: min(0px, round(down, calc((1lh - var(--touch-target)) / 2), 1px));
+    margin-block-end: min(0px, round(up, calc((1lh - var(--touch-target)) / 2), 1px));
+    max-width: 100%;
+    border: none;
+    background: transparent;
+    padding: 0;
+    font-family: inherit;
+    line-height: inherit;
+    text-align: left;
+    cursor: pointer;
+    border-radius: var(--radius-8);
+  }
+
+  /* Positioned so the visible name paints, and is hit-tested, above a neighbouring trigger's extended target. */
+  .ui-message-row__sender--interactive .ui-message-row__sender-name,
+  .ui-message-row__sender--interactive .ui-message-row__sender-status {
+    position: relative;
+  }
+
+  .ui-message-row__sender--interactive:hover {
+    text-decoration: underline;
   }
 
   .ui-message-row__sender-name {

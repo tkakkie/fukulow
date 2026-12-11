@@ -2,8 +2,6 @@ use std::collections::BTreeSet;
 
 use crate::{MAIN_MESSAGE_LIMIT, Range, merge::coalesce};
 
-const DECIDED_LIMIT: usize = 200;
-
 /// An independent notification floor. Only complete event envelopes supply coverage.
 pub struct NotificationPositions {
     floor: i64,
@@ -36,17 +34,12 @@ impl NotificationPositions {
         });
         self.gaps = coalesce(std::mem::take(&mut self.gaps));
         self.advance(self.floor);
-        if self.decided.len() > DECIDED_LIMIT
-            && let Some(&highest) = self.decided.last()
-        {
-            self.advance(highest);
-        }
         // Retired noncontiguous coverage can be recovered by the next bounded event read.
         self.gaps.truncate(MAIN_MESSAGE_LIMIT);
         decide
     }
 
-    /// Skip the unprocessed tail of a capped event read.
+    /// Reseed from an authorized baseline after the Channel reappears.
     pub fn advance(&mut self, through: i64) {
         self.floor = self.floor.max(through);
         let covered = self

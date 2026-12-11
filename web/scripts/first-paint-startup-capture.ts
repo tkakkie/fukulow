@@ -11,7 +11,8 @@ import type { AppliedProfile } from './first-paint-startup-treatment.ts'
 import { screenSequence, STARTUP_REACH_CAP_MS, startupScreenScript, type ObservedAsset, type ScreenSample } from './first-paint-startup-screen.ts'
 
 import type { StartupArm } from './first-paint-startup-plan.ts'
-import { followupEnd, startupObservation, startupObservationScript, type StartupMark } from './first-paint-startup-observation.ts'
+import { followupEnd, isChannelsRead, startupObservation, startupObservationScript, type StartupMark } from './first-paint-startup-observation.ts'
+import type { Condition1487 } from './first-paint-1487-fault.ts'
 import { positionScript, type Position, type PositionFixture } from './first-paint-1487-position.ts'
 
 export type { StartupArm } from './first-paint-startup-plan.ts'
@@ -27,7 +28,7 @@ export async function captureStartupNavigation(options: {
   appliedProfile: AppliedProfile
   observationArm?: StartupArm
   diagnostic?: { label: string; screenshots: boolean; observe: (remainingMs: number) => void }
-  position1487?: PositionFixture
+  position1487?: PositionFixture & { condition: Condition1487 }
   signal1487?: AbortSignal
   verifyBrowser1487?: () => Promise<void>
 }) {
@@ -177,7 +178,11 @@ export async function captureStartupNavigation(options: {
         if (metrics.timelineVisibleMs !== null && position.correctPositionMs !== null) {
           const observed = startupObservation(options.observationArm, cutoffMs, marks,
             requests.observedReads(timeOrigin, [...fetches.values()], { proxyRequests: [], injections: [], transportErrors: [], heldRequests: 0 }, cutoffMs))
-          if (observed.requests.some(read => read.postReadyReconcile && (read.endMs !== null || read.failedMs != null))) break
+          // The ordinary reconcile may start before the app records Ready.
+          if (observed.listVisibleMs !== null && observed.socketReadyMs !== null && observed.requests.some(read =>
+            (positionFixture.condition === 'superseded' ? read.postReadyReconcile :
+              isChannelsRead(read.path) && read.reasons.includes('reconcile')) &&
+            (read.endMs !== null || read.failedMs != null))) break
         }
         await delay(Math.min(50, STARTUP_REACH_CAP_MS - cutoffMs))
       }

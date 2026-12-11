@@ -316,6 +316,11 @@ jobs:
             // compose.dev.yml is the explicit source-build override (#808); compose.yml pulls releases.
             await exec.exec("docker", ["buildx", "bake", "--load", "--file", "compose.dev.yml",
               "--set", "app.cache-from=type=gha,scope=docker"]);
+      - name: Deployment bundle tests and offline smoke
+        run: |
+          node --test scripts/release-bundle.test.ts
+          digest=$(printf '%064d' 0)
+          node scripts/release-bundle-smoke.ts v0.0.0-ci "ghcr.io/tkakkie/fukulow:0.0.0-ci@sha256:$digest" fukulow-app
       - name: Image ships the license texts, copyright notice and third-party notices (#807)
         run: bash scripts/check-image-licenses.sh fukulow-app
       - name: Database roles fail closed and never export passwords to logs or SQL snapshots
@@ -355,32 +360,40 @@ jobs:
         env:
           CHECK_COMPOSE_IMAGE: fukulow-app
           CHECK_UPGRADE_OLD_IMAGE: fukulow-upgrade-main
-      - run: docker compose -f compose.yml -f compose.dev.yml --profile caddy up -d --no-build --wait
+      - name: Start the Caddy Compose stack
+        id: caddy
         env:
-          POSTGRES_PASSWORD: ci-compose-only
           FUKULOW_VERSION: 0.0.0-dev
-      - run: test "$(curl --insecure --retry 10 --retry-connrefused --retry-delay 1 -fsS https://localhost/api/v1/health)" = ok
+        run: |
+          set -euo pipefail
+          compose=(docker compose --env-file /dev/null -f compose.yml -f compose.dev.yml -f compose.ci-caddy.yml --profile caddy)
+          "${compose[@]}" up -d --no-build --wait
+          binding=$("${compose[@]}" port caddy 443)
+          printf 'base-url=https://localhost:%s\n' "${binding##*:}" >> "$GITHUB_OUTPUT"
+      - name: Wait for Caddy HTTPS readiness
+        env:
+          BASE_URL: ${{ steps.caddy.outputs.base-url }}
+        run: test "$(curl --insecure --retry 10 --retry-connrefused --retry-delay 1 -fsS "$BASE_URL/api/v1/health")" = ok
       - name: Light k6 run (10 seconds; hard limit 55 seconds)
         env:
+          BASE_URL: ${{ steps.caddy.outputs.base-url }}
           LOAD_BOOTSTRAP: '1'
           LOAD_EMAIL: load@example.test
           LOAD_PASSWORD: ci-load-test-only-password
           LOAD_SETUP_TOKEN: ci-setup-test-only
           K6_INSECURE_SKIP_TLS_VERIFY: 'true'
           PUBLISH_MEMBERS: '8'
-        run: timeout 55s make load LOAD_CONTAINER_NAME=fukulow-ci-load BASE_URL=https://localhost
+        run: timeout 55s make load LOAD_CONTAINER_NAME=fukulow-ci-load
       - name: Remove load container even after timeout
         if: always()
         run: docker rm -f fukulow-ci-load || true
       - if: failure()
-        run: docker compose -f compose.yml -f compose.dev.yml --profile caddy logs
+        run: docker compose --env-file /dev/null -f compose.yml -f compose.dev.yml -f compose.ci-caddy.yml --profile caddy logs
         env:
-          POSTGRES_PASSWORD: ci-compose-only
           FUKULOW_VERSION: 0.0.0-dev
       - if: always()
-        run: docker compose -f compose.yml -f compose.dev.yml --profile caddy down -v --remove-orphans
+        run: docker compose --env-file /dev/null -f compose.yml -f compose.dev.yml -f compose.ci-caddy.yml --profile caddy down -v --remove-orphans
         env:
-          POSTGRES_PASSWORD: ci-compose-only
           FUKULOW_VERSION: 0.0.0-dev
   docker:
     needs: [docker-proxy, docker-ops]
@@ -415,7 +428,11 @@ jobs:
       - run: npm --prefix web ci
       - run: npm exec -- playwright install --with-deps chromium
         working-directory: web
+      - name: Show listeners on runner ports 80 and 443
+        if: always()
+        run: sudo -n ss -ltnp 'sport = :443 or sport = :80' || true
       - name: Start the Caddy Compose stack
+        id: caddy
         env:
           COMPOSE_PROJECT_NAME: fukulow-smoke-${{ github.run_id }}-${{ github.run_attempt }}
           FUKULOW_VERSION: 0.0.0-dev
@@ -423,12 +440,20 @@ jobs:
           POSTGRES_PASSWORD: ci-compose-only
           POSTGRES_APP_PASSWORD: ci-compose-app-only
           FUKULOW_SETUP_TOKEN: ci-compose-setup-only
-        run: docker compose --env-file /dev/null -f compose.yml -f compose.dev.yml --profile caddy up -d --no-build --wait --wait-timeout 60
+        run: |
+          set -euo pipefail
+          compose=(docker compose --env-file /dev/null -f compose.yml -f compose.dev.yml -f compose.ci-caddy.yml --profile caddy)
+          "${compose[@]}" up -d --no-build --wait --wait-timeout 60
+          binding=$("${compose[@]}" port caddy 443)
+          printf 'base-url=https://localhost:%s\n' "${binding##*:}" >> "$GITHUB_OUTPUT"
       - name: Wait for Caddy HTTPS readiness
         # The Compose healthcheck probes port 80; the smoke test starts on HTTPS.
-        run: test "$(curl --insecure --retry 10 --retry-connrefused --retry-delay 1 -fsS https://localhost/api/v1/health)" = ok
+        env:
+          BASE_URL: ${{ steps.caddy.outputs.base-url }}
+        run: test "$(curl --insecure --retry 10 --retry-connrefused --retry-delay 1 -fsS "$BASE_URL/api/v1/health")" = ok
       - name: Run the Compose smoke test
         env:
+          E2E_BASE_URL: ${{ steps.caddy.outputs.base-url }}
           E2E_SETUP_TOKEN: ci-compose-setup-only
         run: npm --prefix web run e2e:compose -- smoke.spec.ts
       - name: Upload restricted Compose smoke failure diagnostics
@@ -448,4 +473,4 @@ jobs:
           POSTGRES_PASSWORD: ci-compose-only
           POSTGRES_APP_PASSWORD: ci-compose-app-only
           FUKULOW_SETUP_TOKEN: ci-compose-setup-only
-        run: docker compose --env-file /dev/null -f compose.yml -f compose.dev.yml --profile caddy down -v --remove-orphans
+        run: docker compose --env-file /dev/null -f compose.yml -f compose.dev.yml -f compose.ci-caddy.yml --profile caddy down -v --remove-orphans

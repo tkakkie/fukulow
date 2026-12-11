@@ -19,3 +19,6 @@ dbb386f279ba94ccf220a217d694bf0eb7ae8148:load/pool-before-after-diagnostic-logs.
 # the next commit splits the line.
 4cce654b903aba13ef44b4b9574269235feb831d:load/launcher/startup-cli.test.ts:generic-api-key:146
 4cce654b903aba13ef44b4b9574269235feb831d:load/startup-1367-diag/stop-processes.test.ts:generic-api-key:31
+# Docker workload label name in #413 (commit c015cf57), not a secret;
+# the variable is renamed in the next commit.
+c015cf57c1e0623084dd2fae631b03476d14d4da:load/notify-413/stack.ts:generic-api-key:10

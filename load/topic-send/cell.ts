@@ -131,6 +131,7 @@ export async function recordCell(cell: Cell, o: Options, attempt: number, order:
         result.reasons.push(...boundaries.reasons);
         if (closed && drainRecord && drainRecord.target_ns - closed.target_ns !== seconds.drain * 1e9)
           result.reasons.push('Server drain boundary does not match the 15-second drain');
+        host!.expectStop(generator);
         const traffic = await k6.finish(start, end);
         const ledger = k6.refresh();
         if (ledger.startedBetween(end, drain) !== 0) result.reasons.push('k6 started requests during the drain');
@@ -184,6 +185,7 @@ export async function recordCell(cell: Cell, o: Options, attempt: number, order:
     const cleanup = (action: () => void) => {
       try { action(); } catch (error) { result.cleanup = false; result.reasons.push(`cleanup unconfirmed: ${stack.redact(error)}`); }
     };
+    if (!signal.aborted) host?.sample();
     stop.abort();
     if (generatorClient) cleanup(() => runtime.remove(generator));
     if (appStarted) cleanup(() => runtime.remove(name));

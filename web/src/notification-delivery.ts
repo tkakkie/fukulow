@@ -6,9 +6,12 @@ import { notificationEvent, validPosition, type NotificationEvent } from './noti
 import { createRequestDeadlines } from './request-deadlines'
 
 const PAGE_SIZE = 50
+const LIVE_WINDOW = 200
+const QUIET_MS = 1200
+const MAX_WAIT_MS = 8000
 type Baseline = api.UnreadChannel | api.Dm
-type EventPage = { events: NotificationEvent[]; skipThrough?: number }
 type Current = () => boolean
+type Candidate = Pick<api.Message, 'id' | 'created_seq' | 'history_generation' | 'topic_id'>
 
 /** Notification delivery for one Organization selection. The floor is independent of Unread and sync. */
 export function createNotificationDelivery(options: {
@@ -19,7 +22,7 @@ export function createNotificationDelivery(options: {
   allowed(channel: string): boolean
   readPosition(channel: string, topic: string | null): number | undefined
   deleted(channel: string, message: string): boolean
-  confirmSession(show: () => void): void
+  confirmSession(show: () => void, current: Current): void
   readEvents(channel: string, query: api.ListChannelEventsQuery, signal: AbortSignal, current: Current): Promise<api.Result<api.ChannelEventPage>>
   readMessage(channel: string, query: api.ListMessagesQuery, signal: AbortSignal, current: Current): Promise<api.Result<api.MessagePage>>
   navigate(channel: string, topic: string | null): void
@@ -64,38 +67,66 @@ export function createNotificationDelivery(options: {
     let latest = row
     let active = true
     let lifetime = 0
+    let through = row.as_of_seq
+    let hasMore = false
+    let staged: Candidate[] = []
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let waitUntil = 0
+    const jitter = (options.random ?? Math.random)()
     const current = () => active && enabled() && channels.get(id) === entry &&
       options.allowed(id) && options.history() === latest.history_generation
-    const needed = () => latest.as_of_seq > positions.floor() &&
-      (latest.kind === 'dm' || latest.mention_unread_count > 0)
+    const needed = () => hasMore || through > positions.floor()
 
-    const target = createActivityTarget<EventPage | null>({
+    function demand(next: number) {
+      if (next <= through || next <= positions.floor()) return
+      through = next
+      schedule()
+    }
+
+    function schedule() {
+      if (target.inFlight()) return
+      const now = Date.now()
+      if (timer === undefined) waitUntil = now + MAX_WAIT_MS + jitter * 1000
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = undefined
+        void target.refresh('notice')
+      }, Math.min(waitUntil - now, QUIET_MS + jitter * 300))
+    }
+
+    const target = createActivityTarget<void>({
       random: options.random,
       timeoutMs: options.timeoutMs,
       async load(signal) {
-        if (!current() || !needed()) return { ok: true, data: null }
-        const history = latest.history_generation, watermark = latest.as_of_seq, after = positions.floor()
-        const issued = lifetime
-        const result = await options.readEvents(id, { after_seq: after, history_generation: history, limit: PAGE_SIZE },
-          signal, () => current() && lifetime === issued && !signal.aborted)
-        if (!result.ok) return result
-        const page = result.data
-        if (page.history_generation !== history || !Array.isArray(page.events) ||
-          page.events.length > PAGE_SIZE || (page.has_more && page.events.length !== PAGE_SIZE)) return networkFailure
-        const events: NotificationEvent[] = []
-        for (const [offset, wire] of page.events.entries()) {
-          const event = notificationEvent(wire)
-          if (!event || event.channelId !== id || event.history !== history || event.seq !== after + offset + 1) return networkFailure
-          events.push(event)
+        if (!current()) return networkFailure
+        const history = latest.history_generation, issued = lifetime
+        const stillCurrent = () => current() && lifetime === issued && !signal.aborted
+        let after = positions.floor()
+        while (hasMore || after < through) {
+          const watermark = through
+          const result = await options.readEvents(id, { after_seq: after, history_generation: history, limit: PAGE_SIZE }, signal, stillCurrent)
+          if (!stillCurrent()) return networkFailure
+          if (!result.ok) return result
+          const page = result.data
+          if (page.history_generation !== history || typeof page.has_more !== 'boolean' || !Array.isArray(page.events) ||
+            page.events.length > PAGE_SIZE || (page.has_more && page.events.length !== PAGE_SIZE)) return networkFailure
+          const events: NotificationEvent[] = []
+          for (const [offset, wire] of page.events.entries()) {
+            const event = notificationEvent(wire)
+            if (!event || event.channelId !== id || event.history !== history || event.seq !== after + offset + 1) return networkFailure
+            events.push(event)
+          }
+          const last = events.at(-1)?.seq ?? after
+          if (!page.has_more && last < watermark) return networkFailure
+          for (const event of events) decide(event)
+          after = last
+          hasMore = page.has_more
         }
-        const last = events.at(-1)?.seq ?? after
-        if (!page.has_more && last < watermark) return networkFailure
-        return { ok: true, data: { events, skipThrough: page.has_more ? Math.max(watermark, last) : undefined } }
+        return { ok: true, data: undefined }
       },
-      accept(page) {
-        if (!current() || !page) return
-        for (const event of page.events) decide(event)
-        if (page.skipThrough !== undefined) positions.advance(page.skipThrough)
+      accept() {
+        if (needed()) schedule()
+        else flush()
       },
     })
 
@@ -132,33 +163,57 @@ export function createNotificationDelivery(options: {
       if (message.deleted || message.sender === options.selfId ||
         (latest.kind !== 'dm' && !message.mentions?.some(mention => mention.member_id === options.selfId)) ||
         !unread(message) || document.visibilityState !== 'hidden') return
+      const { id, created_seq, history_generation, topic_id } = message
+      staged.push({ id, created_seq, history_generation, topic_id })
+    }
+
+    function flush() {
+      if (!current() || needed() || target.inFlight() || !staged.length) return
       const issued = lifetime
-      // The platform callback retains only the route proof, never a Message body or identity.
-      const proof = { id: message.id, created_seq: message.created_seq, history_generation: message.history_generation }
-      const candidate = { ...proof, topic_id: message.topic_id }
+      const stillCurrent = () => current() && lifetime === issued
+      const batch = staged
+      staged = []
       options.confirmSession(() => {
-        if (!current() || lifetime !== issued || !unread(candidate)) return
-        const close = options.account.show(latest.kind, { organizationId: options.organizationId, channelId: id, messageId: proof.id },
-          proof.created_seq, () => { void open(proof) }, () => { if (close) shown.delete(close) })
-        if (close) shown.add(close)
-      })
+        if (!stillCurrent()) return
+        if (needed() || target.inFlight()) {
+          staged = batch.concat(staged)
+          return
+        }
+        for (const proof of batch) {
+          if (!unread(proof)) continue
+          const close = options.account.show(latest.kind, { organizationId: options.organizationId, channelId: id, messageId: proof.id },
+            proof.created_seq, () => { void open(proof) }, () => { if (close) shown.delete(close) })
+          if (close) shown.add(close)
+        }
+      }, stillCurrent)
     }
 
     const entry = {
-      decide,
+      event(event: NotificationEvent) {
+        if (!current() || event.history !== latest.history_generation) return
+        // Recover distant live positions from the ordered log before they can overflow the decision window.
+        if (event.seq > positions.floor() + LIVE_WINDOW) demand(event.seq)
+        else decide(event)
+        flush()
+      },
       listKind: () => latest.kind === 'dm' ? 'dm' : latest.archived ? 'archived' : 'channel',
       baseline(next: Baseline) {
         if (!active) {
           // N4: seed the floor from the returning list while retaining earlier decisions.
           positions.advance(next.as_of_seq)
           latest = next
+          through = next.as_of_seq
           active = true
         } else if (next.as_of_seq >= latest.as_of_seq) latest = next
-        if (current() && needed()) target.invalidate()
+        if (current() && (latest.kind === 'dm' || latest.mention_unread_count > 0)) demand(latest.as_of_seq)
       },
       pause() {
         active = false
         lifetime++
+        clearTimeout(timer)
+        timer = undefined
+        hasMore = false
+        staged = []
         target.suspend()
         deadlines.cancel()
         for (const request of clicks) request.abort()
@@ -200,7 +255,7 @@ export function createNotificationDelivery(options: {
     retainDms(ids: ReadonlySet<string>) {
       for (const [id, entry] of channels) if (entry.listKind() === 'dm' && !ids.has(id)) fence(id)
     },
-    event(event: NotificationEvent) { channels.get(event.channelId)?.decide(event) },
+    event(event: NotificationEvent) { channels.get(event.channelId)?.event(event) },
     fence,
     reset,
     close() { closed = true; stop(); reset() },

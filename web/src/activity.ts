@@ -17,6 +17,7 @@ export function createActivity(options: {
   revoke?(channel: string): void
   access?(channel: string): void
   reconcile?(): void
+  reset?(): void
   kind?(channel: string): 'dm' | 'channel' | undefined
   random?: () => number
   periodMs?: number
@@ -95,6 +96,7 @@ export function createActivity(options: {
           break
         case 'reconcile': {
           const delay = effect.jitter === null ? effect.debounce : core.delay(effect.jitter, options.periodMs, random())
+          if (effect.reason === 'reconcile' && !effect.ready) options.reset?.()
           options.reconcile?.()
           invalidate(effect.first, effect.reason, delay)
           for (const [key, target] of targets) {

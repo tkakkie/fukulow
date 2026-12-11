@@ -2,5 +2,8 @@ target
 **/node_modules
 web/dist
 .git
+.env
+.env.*
+!.env.example
 
 web/wasm

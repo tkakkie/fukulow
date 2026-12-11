@@ -24,7 +24,7 @@ http://{$FUKULOW_DOMAIN:localhost} {
 {$FUKULOW_DOMAIN:localhost} {
 	import browser_headers
 	@api path /api /api/*
-	header @api >Cache-Control "no-store"
+	header @api ?Cache-Control "no-store"
 	# The app negotiates precompressed Brotli; preserve identity responses too.
 	@hsts {
 		protocol https

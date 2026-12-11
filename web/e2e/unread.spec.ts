@@ -422,7 +422,9 @@ test('keyboard path: open Unread Channel, enter Unread Topic via real key presse
     await expect(targetChannelRow.locator('.ui-badge--unread')).toHaveAttribute('aria-label', '未読 1件')
     await expect(accordionTopic.locator('.ui-badge--unread')).toHaveAttribute('aria-label', '未読 1件')
 
-    // Shift+Tab twice from Composer textarea -> Topic name input -> Topic summary line, then Enter to open Topic view
+    // Shift+Tab from Composer textarea -> format buttons -> Topic name input -> Topic summary line, then Enter to open Topic view
+    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press('Shift+Tab')
     await page.keyboard.press('Shift+Tab')
     await expect(page.locator('#main-content').getByRole('textbox', { name: 'トピック名', exact: true })).toBeFocused()
     await page.keyboard.press('Shift+Tab')
@@ -437,14 +439,23 @@ test('keyboard path: open Unread Channel, enter Unread Topic via real key presse
     await expect(targetChannelRow.locator('.ui-badge--unread')).toHaveCount(0)
     await expect(accordionTopic.locator('.ui-badge--unread')).toHaveCount(0)
 
-    // Shift+Tab from Topic textarea -> active row's copy-link action -> roving Message row -> panel toggle -> チャンネルへ戻る, then Enter
+    // Shift+Tab from Topic textarea -> format buttons -> active row's save, copy-link & quote actions -> sender profile button -> roving Message row -> panel toggle -> チャンネルへ戻る, then Enter
     const topicRow = page.locator('#main-content .ui-message-row[data-focusable="true"]').last()
     await expect(topicRow).toHaveAttribute('tabindex', '0')
     await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press('Shift+Tab')
+    await expect(topicRow.getByRole('button', { name: '保存', exact: true })).toBeFocused()
+    await page.keyboard.press('Shift+Tab')
     await expect(topicRow.getByRole('button', { name: 'リンクをコピー', exact: true })).toBeFocused()
+    await page.keyboard.press('Shift+Tab')
+    await expect(topicRow.getByRole('button', { name: '引用', exact: true })).toBeFocused()
+    await page.keyboard.press('Shift+Tab')
+    await expect(topicRow.locator('button.ui-message-row__sender')).toBeFocused()
     await page.keyboard.press('Shift+Tab')
     await expect(topicRow).toBeFocused()
     await page.keyboard.press('Shift+Tab')
+    await expect(page.getByRole('button', { name: /^パネルを開く\((?:⌘\.|Ctrl\+\.)\)$/ })).toBeFocused()
     await page.keyboard.press('Shift+Tab')
     const backButton = page.getByRole('button', { name: 'チャンネルへ戻る', exact: true })
     await expect(backButton).toBeFocused()

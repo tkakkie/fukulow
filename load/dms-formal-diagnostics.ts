@@ -69,7 +69,7 @@ export async function restoreSpace(root:string,id:string,image:string,attempt:nu
         try {
           const cleanup=AbortSignal.timeout(5000);
           const existing=await probe(['ps','-aq','--filter',`name=^/${name}$`],cleanup);
-          if(existing.trim())await probe(['rm','-f',name],cleanup);
+          if(existing.trim())await probe(['rm','-fv',name],cleanup);
         } catch(error) { if(sampled)throw error; }
       }
     } else output=await probe(['run','--rm','--pull=never',...options,'--entrypoint','stat',image,...argv],signal);

@@ -36,7 +36,8 @@ pub(crate) async fn security_headers(
     let api = request.uri().path() == "/api" || request.uri().path().starts_with("/api/");
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
-    headers.insert(
+    // Apply the app policy even when a handler adds a stricter policy.
+    headers.append(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_str(&policy).unwrap_or_else(|_| {
             HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'")
@@ -59,7 +60,11 @@ pub(crate) async fn security_headers(
         HeaderValue::from_static("same-origin"),
     );
     if api {
-        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        let cache = match headers.get(header::CACHE_CONTROL) {
+            Some(value) if value == "private, no-store" => "private, no-store",
+            _ => "no-store",
+        };
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     }
     response
 }

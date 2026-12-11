@@ -80,9 +80,12 @@ test('Message body formatting (#628): link keyboard focus and activation, target
   expect(darkStyles.quoteColor).not.toBe(lightStyles.quoteColor)
 
   // Keyboard focus and activation on link:
-  // Focus the confirmed row, press Tab to reach the link, then press Enter to activate it without opening the Reply panel
+  // Focus the confirmed row, Tab across the active row's sender button to reach the link,
+  // then press Enter to activate it without opening the Reply panel
   await article.focus()
   await expect(article).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(article.locator('button.ui-message-row__sender')).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(link).toBeFocused()
   const popupPromise = page.waitForEvent('popup')
@@ -153,48 +156,67 @@ test('Message body formatting (#628): multi-row roving tabindex keeps only the a
 
   const row1 = articles.nth(0)
   const row2 = articles.nth(1)
+  const sender1 = row1.locator('button.ui-message-row__sender')
+  const sender2 = row2.locator('button.ui-message-row__sender')
   const link1 = row1.locator('a')
   const link2 = row2.locator('a')
 
-  // Default roving row is the latest confirmed row (row2); row1's link is not a Tab stop
+  // Default roving row is the latest confirmed row (row2); row1's sender button and link are not Tab stops
   await expect(row1).toHaveAttribute('tabindex', '-1')
+  await expect(sender1).toHaveAttribute('tabindex', '-1')
   await expect(link1).toHaveAttribute('tabindex', '-1')
   await expect(row2).toHaveAttribute('tabindex', '0')
+  await expect(sender2).toHaveAttribute('tabindex', '0')
   await expect(link2).toHaveAttribute('tabindex', '0')
 
-  // Tab from row2 reaches row2's link, not row1's
+  // Tab from row2 reaches row2's sender button then link, not row1's
   await row2.focus()
   await expect(row2).toBeFocused()
   await page.keyboard.press('Tab')
+  await expect(sender2).toBeFocused()
+  await page.keyboard.press('Tab')
   await expect(link2).toBeFocused()
 
-  // ArrowUp moves roving focus to row1: row1's link becomes the sole tabbable link
+  // ArrowUp moves roving focus to row1: row1's sender button and link become the sole tabbable ones
   await row2.focus()
   await page.keyboard.press('ArrowUp')
   await expect(row1).toBeFocused()
   await expect(row1).toHaveAttribute('tabindex', '0')
+  await expect(sender1).toHaveAttribute('tabindex', '0')
   await expect(link1).toHaveAttribute('tabindex', '0')
   await expect(row2).toHaveAttribute('tabindex', '-1')
+  await expect(sender2).toHaveAttribute('tabindex', '-1')
   await expect(link2).toHaveAttribute('tabindex', '-1')
 
-  // Tab from row1 reaches link1, then row1's copy-link action; another Tab skips row2 and link2
+  // Tab from row1 reaches sender1, link1, then row1's quote, copy-link, and save actions; another Tab skips row2, sender2, and link2
+  await page.keyboard.press('Tab')
+  await expect(sender1).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(link1).toBeFocused()
   await page.keyboard.press('Tab')
+  await expect(row1.getByRole('button', { name: '引用', exact: true })).toBeFocused()
+  await page.keyboard.press('Tab')
   await expect(row1.getByRole('button', { name: 'リンクをコピー', exact: true })).toBeFocused()
   await page.keyboard.press('Tab')
+  await expect(row1.getByRole('button', { name: '保存', exact: true })).toBeFocused()
+  await page.keyboard.press('Tab')
   await expect(row2).not.toBeFocused()
+  await expect(sender2).not.toBeFocused()
   await expect(link2).not.toBeFocused()
 
-  // ArrowDown moves roving focus back to row2: row2's link becomes tabbable again
+  // ArrowDown moves roving focus back to row2: row2's sender button and link become tabbable again
   await row1.focus()
   await page.keyboard.press('ArrowDown')
   await expect(row2).toBeFocused()
   await expect(row1).toHaveAttribute('tabindex', '-1')
+  await expect(sender1).toHaveAttribute('tabindex', '-1')
   await expect(link1).toHaveAttribute('tabindex', '-1')
   await expect(row2).toHaveAttribute('tabindex', '0')
+  await expect(sender2).toHaveAttribute('tabindex', '0')
   await expect(link2).toHaveAttribute('tabindex', '0')
 
+  await page.keyboard.press('Tab')
+  await expect(sender2).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(link2).toBeFocused()
 
@@ -218,11 +240,15 @@ test('Message body formatting (#628): multi-row roving tabindex keeps only the a
   await expect(failedLink).toBeVisible()
   await expect(failedLink).toHaveAttribute('tabindex', '0')
 
-  // Tab from row2's link crosses row2's copy-link action, then reaches the failed pending row's link
+  // Tab from row2's link crosses row2's quote, copy-link, and save actions, then reaches the failed pending row's link
   await link2.focus()
   await expect(link2).toBeFocused()
   await page.keyboard.press('Tab')
+  await expect(row2.getByRole('button', { name: '引用', exact: true })).toBeFocused()
+  await page.keyboard.press('Tab')
   await expect(row2.getByRole('button', { name: 'リンクをコピー', exact: true })).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(row2.getByRole('button', { name: '保存', exact: true })).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(failedLink).toBeFocused()
 })

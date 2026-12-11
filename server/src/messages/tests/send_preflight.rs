@@ -64,8 +64,20 @@ async fn consolidated_preflight_timeout_precedes_charge_and_admission(pool: PgPo
 async fn cancelling_consolidated_preflight_releases_the_key_and_discards_the_checkout(
     pool: PgPool,
 ) {
+    cancel_during_preflight(pool, false).await;
+}
+
+#[fukulow_test::test]
+async fn fifo_cancellation_before_handoff_releases_preflight_and_leadership(pool: PgPool) {
+    cancel_during_preflight(pool, true).await;
+}
+
+async fn cancel_during_preflight(pool: PgPool, fifo: bool) {
     let (_, org, sender, channel, token) = fixture(&pool).await;
-    let state = AppState::for_test(pool.clone()).await;
+    let mut state = AppState::for_test(pool.clone()).await;
+    if fifo {
+        state.message_delivery.enable_send_fifo();
+    }
     let limiter = state.message_delivery.send_limiter.enforce();
     let app = crate::app(state.clone(), Default::default());
     let preflight = &state.send_preflight_pool;

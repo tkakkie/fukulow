@@ -31,8 +31,9 @@ test('module direction uses compiler resolution in production and tests', async 
   }
 
   await t.test('production table contains exactly the approved modules and direct edges', () => {
-    assert.deepEqual(names, ['auth', 'channels', 'messages', 'realtime', 'fukulow_api', 'fukulow_client_core', 'database', 'shutdown', 'observability', 'bot', 'server'])
+    assert.deepEqual(names, ['attachments', 'auth', 'blobs', 'channels', 'messages', 'realtime', 'fukulow_api', 'fukulow_client_core', 'database', 'shutdown', 'observability', 'bot', 'server'])
     assert.deepEqual(edges.toSorted(), [
+      'attachments->auth', 'attachments->blobs', 'attachments->channels', 'attachments->database', 'attachments->messages', 'attachments->shutdown',
       'auth->database', 'auth->observability',
       'bot->fukulow_api', 'bot->fukulow_client_core',
       'channels->auth', 'channels->database', 'channels->observability',
@@ -43,6 +44,13 @@ test('module direction uses compiler resolution in production and tests', async 
   })
 
   for (const [from, to, status, tests = false] of [
+    ['attachments', 'database', 0],
+    ['blobs', 'attachments', 1],
+    ['attachments', 'blobs', 0],
+    ['attachments', 'channels', 0],
+    ['channels', 'attachments', 1],
+    ['attachments', 'messages', 0],
+    ['messages', 'attachments', 1],
     ['messages', 'database', 0],
     ['database', 'auth', 1],
     ['shutdown', 'messages', 1],

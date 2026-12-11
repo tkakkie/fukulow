@@ -1,5 +1,7 @@
 mod allowed_host;
+pub mod attachments;
 pub mod auth;
+pub mod blobs;
 pub mod channels;
 pub mod database;
 mod health;
@@ -69,6 +71,7 @@ pub struct AppState {
     password_workers: &'static auth::PasswordWorkers,
     entropy: auth::Entropy,
     pub pool: sqlx::PgPool,
+    pub attachment_uploads: Option<attachments::Uploads>,
     pub send_preflight_pool: sqlx::PgPool,
     pub shutdown: shutdown::Shutdown,
     pub cookie_secure: bool,
@@ -97,6 +100,7 @@ impl AppState {
             password_workers: &auth::PASSWORD_WORKERS,
             entropy: Default::default(),
             pool: pools.general,
+            attachment_uploads: None,
             send_preflight_pool: pools.send_preflight,
             cookie_secure: true,
             setup_token,
@@ -214,7 +218,7 @@ pub fn app(
     } else {
         axum::routing::post(messages::mutation_handlers::writes_disabled)
     };
-    Router::new()
+    attachments::handler::mount(Router::new(), state.attachment_uploads.is_some())
         .route("/api/v1/health", get(health::health))
         .route("/api/v1/ready", get(health::ready).with_state(readiness))
         .route("/api/v1/setup", get(auth::setup_status).post(auth::setup))
@@ -254,6 +258,23 @@ pub fn app(
         .route(
             "/api/v1/orgs/{org}/message-authors",
             axum::routing::post(messages::authors::lookup_authors),
+        )
+        .route(
+            "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/saved",
+            axum::routing::put(messages::saved::handlers::save)
+                .delete(messages::saved::handlers::unsave),
+        )
+        .route(
+            "/api/v1/orgs/{org}/me/saved-messages",
+            get(messages::saved::handlers::list),
+        )
+        .route(
+            "/api/v1/orgs/{org}/me/saved-messages/ids",
+            get(messages::saved::handlers::ids),
+        )
+        .route(
+            "/api/v1/orgs/{org}/me/saved-messages/unavailable",
+            axum::routing::delete(messages::saved::handlers::clear_unavailable),
         )
         .route(
             "/api/v1/orgs/{org}/search",
@@ -430,6 +451,10 @@ where
     let pool = state.pool.clone();
     let send_preflight = state.send_preflight_pool.clone();
     let delivery = state.message_delivery.clone();
+    let attachment_work = state
+        .attachment_uploads
+        .as_ref()
+        .map(|uploads| uploads.work.clone());
     let stop_accepting = shutdown.clone();
     let server = axum::serve(
         listener,
@@ -450,6 +475,9 @@ where
         // and the notification spawned immediately before persistence completes.
         delivery.drained().await;
         shutdown.sockets.drained().await;
+        if let Some(work) = attachment_work {
+            work.drained().await;
+        }
         tokio::join!(
             pool.close(),
             send_preflight.close(),

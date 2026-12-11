@@ -42,7 +42,8 @@ test('Ubuntu host validation rejects registered CPU, power and Linux condition m
   for (const [edit, problem] of [
     [{ platform: 'darwin' }, /registered Ubuntu CPU count/],
     [{ logicalCpus: 12 }, /registered Ubuntu CPU count/],
-    [{ powerProfile: 'balanced' }, /powerprofilesctl/],
+    [{ powerProfile: 'balanced' }, /^powerprofilesctl is not performance$/],
+    [{ powerProfile: null }, /^powerprofilesctl is unreadable$/],
     [{ governors: null }, /CPU governors differ/],
     [{ boost: '1' }, /boost is 1/],
     [{ policyBoost: null }, /per-CPU boost/],
@@ -72,7 +73,7 @@ test('launcher preflight rejects cooldown, thermal, session and host mismatches'
   assert.throws(() => checkLauncherPreflight(launch), /boost is 1/);
   write(launch.hostBefore, host);
   write(launch.launchCheck, { ...check, record: { ...host, powerProfile: 'balanced' } });
-  assert.throws(() => checkLauncherPreflight(launch), /powerprofilesctl/);
+  assert.throws(() => checkLauncherPreflight(launch), { message: 'powerprofilesctl is not performance' });
   write(launch.launchCheck, check);
   rmSync(launch.thermalPath);
   assert.throws(() => checkLauncherPreflight(launch), /mismatched launcher preflight/);

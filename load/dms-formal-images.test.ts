@@ -172,3 +172,59 @@ test('Ubuntu preparation uses native Docker, binds the image pin and releases HO
   assert.equal(existsSync(marker),false);
   assert.equal(existsSync(output),false);
 });
+
+for (const formalRehearsal of [true, false]) {
+  const mode = formalRehearsal ? 'rehearsal' : 'formal';
+  test('prepareImages reads the reviewed baseline patch from ' + (formalRehearsal ? 'detached source' : 'checkout') + ' in ' + mode, async t => {
+    const directory = temporary(t);
+    const checkout = directory + '/checkout';
+    const relativePatch = '/load/pool-overhead-baseline.patch';
+    const checkoutPatch = 'patch in the working checkout';
+    const sourcePatch = 'patch in the detached source';
+    mkdirSync(checkout + '/load', { recursive: true });
+    writeFileSync(checkout + relativePatch, checkoutPatch);
+    const config = {
+      ...comparison, output: directory + '/output', baselineSha: undefined, prepareImage: true, formalRehearsal,
+      reviewedPatchSha256: createHash('sha256').update(formalRehearsal ? sourcePatch : checkoutPatch).digest('hex'),
+    };
+    const exec = async ({ program, args }: Command) => {
+      const ok = (stdout = '') => ({ code: 0, stdout });
+      if (program === 'docker') {
+        if (args[0] === 'context') return ok('unix:///run/docker.sock');
+        if (args[0] === 'info') return ok(JSON.stringify({
+          OSType: 'linux', OperatingSystem: 'Ubuntu 24.04', Architecture: 'x86_64',
+          CgroupVersion: '2', CgroupDriver: 'systemd', SecurityOptions: [],
+        }));
+        if (args[0] === 'ps' || args[0] === 'build') return ok();
+        if (args[0] === 'image' && args[2] === '--format') return ok(testImage.imageId);
+        if (args[0] === 'image') {
+          const [image] = inspectImage();
+          Object.assign(image.Config.Labels, { [ubuntuHostLabel]: 'a'.repeat(64) });
+          return ok(JSON.stringify([{ ...image, Os: 'linux', Architecture: 'amd64' }]));
+        }
+      }
+      if (program === 'git') {
+        if (args.includes('--git-common-dir')) return ok(directory + '/.git');
+        if (args[0] === 'clone') {
+          const source = args.at(-1)!;
+          mkdirSync(source + '/load', { recursive: true });
+          writeFileSync(source + relativePatch, sourcePatch);
+          return ok();
+        }
+        if (args[2] === 'checkout' || args[2] === 'show') return ok();
+        if (args[2] === 'rev-parse') return ok(config.sha);
+        if (args[2] === 'apply') {
+          assert.ok(args[1].endsWith('/baseline'));
+          const expected = (formalRehearsal ? args[1] : checkout) + relativePatch;
+          assert.deepEqual(args.slice(2), ['apply', '--check', expected]);
+          // The digest was checked before reaching this dry run.
+          return { code: 23, stdout: '' };
+        }
+      }
+      assert.fail('Unexpected command: ' + program + ' ' + args.join(' '));
+    };
+    await assert.rejects(prepareImages(config, checkout, exec, undefined, {
+      platform: 'linux', freeBytes: () => 300 * GiB, dockerRoot: () => directory, device: () => 1,
+    }, () => 'a'.repeat(64)), /git failed \(exit 23\)/);
+  });
+}

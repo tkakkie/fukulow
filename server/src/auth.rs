@@ -41,6 +41,7 @@ pub mod members;
 mod organization_auth;
 pub(crate) mod organizations;
 mod password;
+pub(crate) mod scoped_session;
 pub mod security;
 #[cfg(test)]
 mod text_input_tests;

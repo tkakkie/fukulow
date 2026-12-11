@@ -168,10 +168,9 @@ fn revocation_trace_switch_is_nested_and_existing_measurement_stays_on() {
     for (index, (mode, switch)) in [
         (None, Some("1")),
         (Some("0"), None),
-        (Some("01"), Some("0")),
         (Some("1"), Some("0")),
         (Some("1"), None),
-        (Some("1"), Some("00")),
+        (Some("1"), Some("1")),
     ]
     .into_iter()
     .enumerate()

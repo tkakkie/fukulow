@@ -13,6 +13,7 @@
     linkTabindex = -1,
     origin,
     onnavigate,
+    onopenprofile,
   }: {
     body: string
     bodyId: string
@@ -22,6 +23,7 @@
     linkTabindex?: 0 | -1
     origin?: string
     onnavigate?: (target: NavigationTarget) => void
+    onopenprofile?: (memberId: string, fallbackName: string, opener: HTMLElement | null) => void
   } = $props()
 
   const blocks = $derived(tokenizeMessageBody(body, mentions, pending, bodyId))
@@ -29,10 +31,24 @@
     new Map((mentions ?? []).map((target) => [target.member_id, target.name])),
   )
 
-  function formatMention(id: string): string {
+  function resolveMentionDisplayName(id: string): string | undefined {
     const fallback = acceptedNames.get(id)
-    if (fallback === undefined) return `@{member:${id}}`
-    return `@${resolveMentionName?.(id, fallback, mentions) ?? fallback}`
+    if (fallback === undefined) return undefined
+    return resolveMentionName?.(id, fallback, mentions) ?? fallback
+  }
+
+  function formatMention(id: string): string {
+    const name = resolveMentionDisplayName(id)
+    if (name === undefined) return `@{member:${id}}`
+    return `@${name}`
+  }
+
+  function handleMentionClick(e: MouseEvent, id: string) {
+    if (!onopenprofile) return
+    const name = resolveMentionDisplayName(id)
+    if (name === undefined) return
+    e.stopPropagation()
+    onopenprofile(id, name, e.currentTarget instanceof HTMLElement ? e.currentTarget : null)
   }
 
   function shouldPreserveEmptyLine(allBlocks: BlockToken[], i: number): boolean {
@@ -58,7 +74,15 @@
   }
 </script>
 
-{#snippet renderInline(tokens: InlineToken[])}{#each tokens as token}{#if token.type === 'text'}{token.text}{:else if token.type === 'mention'}<span class="ui-message-body__mention">{formatMention(token.id)}</span>{:else if token.type === 'code'}<code class="ui-message-body__inline-code">{#each token.children as child}{#if child.type === 'text'}{child.text}{:else}<span class="ui-message-body__mention">{formatMention(child.id)}</span>{/if}{/each}</code>{:else if token.type === 'link'}{@const inAppTarget = resolveInAppTarget(token.href)}{#if inAppTarget}<a
+{#snippet renderMention(id: string)}{#if onopenprofile && acceptedNames.has(id)}<button
+  type="button"
+  class="ui-message-body__mention ui-message-body__mention--interactive"
+  tabindex={linkTabindex}
+  aria-haspopup="dialog"
+  onclick={(e) => handleMentionClick(e, id)}
+><span class="ui-message-body__mention-label">{formatMention(id)}</span></button>{:else}<span class="ui-message-body__mention">{formatMention(id)}</span>{/if}{/snippet}
+
+{#snippet renderInline(tokens: InlineToken[])}{#each tokens as token}{#if token.type === 'text'}{token.text}{:else if token.type === 'mention'}{@render renderMention(token.id)}{:else if token.type === 'code'}<code class="ui-message-body__inline-code">{#each token.children as child}{#if child.type === 'text'}{child.text}{:else}{@render renderMention(child.id)}{/if}{/each}</code>{:else if token.type === 'link'}{@const inAppTarget = resolveInAppTarget(token.href)}{#if inAppTarget}<a
   class="ui-message-body__link"
   href={token.href}
   tabindex={linkTabindex}
@@ -71,7 +95,7 @@
   tabindex={linkTabindex}
 >{token.text}</a>{/if}{:else if token.type === 'bold'}<strong class="ui-message-body__bold">{@render renderInline(token.children)}</strong>{:else if token.type === 'strikethrough'}<del class="ui-message-body__strike">{@render renderInline(token.children)}</del>{/if}{/each}{/snippet}
 
-<div class="body ui-message-body">{#each blocks as block, i}{#if i > 0 && block.type === 'line' && blocks[i - 1].type === 'line'}{'\n'}{/if}{#if block.type === 'line'}{#if block.children.length === 0}{#if shouldPreserveEmptyLine(blocks, i)}{'\n'}{/if}{:else}{@render renderInline(block.children)}{/if}{:else if block.type === 'code_block'}<pre class="ui-message-body__code-block"><code>{#each block.children as child}{#if child.type === 'text'}{child.text}{:else}<span class="ui-message-body__mention">{formatMention(child.id)}</span>{/if}{/each}</code></pre>{:else if block.type === 'quote'}<blockquote class="ui-message-body__quote">{#each block.lines as line, lineIdx}{#if lineIdx > 0}{'\n'}{/if}{@render renderInline(line)}{/each}</blockquote>{/if}{/each}</div>
+<div class="body ui-message-body">{#each blocks as block, i}{#if i > 0 && block.type === 'line' && blocks[i - 1].type === 'line'}{'\n'}{/if}{#if block.type === 'line'}{#if block.children.length === 0}{#if shouldPreserveEmptyLine(blocks, i)}{'\n'}{/if}{:else}{@render renderInline(block.children)}{/if}{:else if block.type === 'code_block'}<pre class="ui-message-body__code-block"><code>{#each block.children as child}{#if child.type === 'text'}{child.text}{:else}{@render renderMention(child.id)}{/if}{/each}</code></pre>{:else if block.type === 'quote'}<blockquote class="ui-message-body__quote">{#each block.lines as line, lineIdx}{#if lineIdx > 0}{'\n'}{/if}{@render renderInline(line)}{/each}</blockquote>{/if}{/each}</div>
 
 <style>
   .ui-message-body {
@@ -119,5 +143,46 @@
 
   .ui-message-body__bold {
     font-weight: var(--font-weight-semibold);
+  }
+
+  .ui-message-body__mention--interactive {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    vertical-align: baseline;
+    min-width: var(--touch-target);
+    min-height: var(--touch-target);
+    /* Keep the 44px/32px touch target without inflating the inline line-box height (docs/ui.md §3, §8). */
+    margin-block-start: min(0px, round(down, calc((1lh - var(--touch-target)) / 2), 1px));
+    margin-block-end: min(0px, round(up, calc((1lh - var(--touch-target)) / 2), 1px));
+    max-width: 100%;
+    border: none;
+    background: transparent;
+    padding: 0;
+    font-family: var(--font-sans);
+    font-size: var(--font-size-15);
+    font-weight: var(--font-weight-regular);
+    line-height: var(--line-height-message);
+    color: var(--link);
+    text-align: left;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    cursor: pointer;
+    border-radius: var(--radius-8);
+  }
+
+  /* Positioned so the visible label paints, and is hit-tested, above a neighbouring trigger's extended target. */
+  .ui-message-body__mention-label {
+    position: relative;
+  }
+
+  .ui-message-body__inline-code .ui-message-body__mention--interactive,
+  .ui-message-body__code-block .ui-message-body__mention--interactive {
+    font-size: var(--font-size-13);
+    line-height: var(--line-height-base);
+  }
+
+  .ui-message-body__mention--interactive:hover {
+    text-decoration: underline;
   }
 </style>

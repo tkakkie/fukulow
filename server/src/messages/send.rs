@@ -17,12 +17,16 @@ use crate::{
 
 mod admitted;
 mod auth;
+pub(super) mod batch;
+mod group;
 mod preflight;
 pub(super) mod preparation;
 mod receipt;
 #[cfg(test)]
 pub(super) use admitted::existing;
 pub(super) use admitted::persist;
+#[cfg(test)]
+pub(super) use group::{AFTER_PROBE, BEFORE_FALLBACK};
 pub(super) use receipt::committed;
 
 /// Send a Message, optionally joining/creating a Topic by name in the same transaction.
@@ -125,16 +129,24 @@ pub async fn send_message(
         None => preflight::acquire(pool).await?,
     };
     // A committed retry answers before the charge and admission (S5).
-    if let Some(message) =
-        preflight::check(checkout, organization_id, sender, channel_id, &input).await?
-    {
+    let (canonical, grouped) =
+        if state.message_delivery.send_dispatcher().is_some() && group::main_timeline(&input) {
+            preflight::check_main_timeline(checkout, organization_id, sender, channel_id, &input)
+                .await?
+        } else {
+            (
+                preflight::check(checkout, organization_id, sender, channel_id, &input).await?,
+                false,
+            )
+        };
+    if let Some(message) = canonical {
         return Ok(created(message));
     }
     lead.charge()?;
     #[cfg(test)]
     limiter::charged(input.client_message_id).await;
     let admission = state.message_delivery.admission();
-    let waiter = match admission.reserve_send(organization_id, channel_id) {
+    let mut waiter = match admission.reserve_send(organization_id, channel_id) {
         Ok(waiter) => waiter,
         Err(refusal) => {
             // Identical waiters share this refusal rather than each paying again.
@@ -142,8 +154,19 @@ pub async fn send_message(
             return Err(refusal);
         }
     };
+    if grouped && let Some(dispatcher) = state.message_delivery.send_dispatcher().cloned() {
+        let message = batch::submit(
+            state,
+            &dispatcher,
+            waiter,
+            group::Send { sender, input },
+            lead,
+        )
+        .await?;
+        return Ok(created(message));
+    }
     // Finish persistence even if the HTTP caller disconnects; notification is detached.
-    let work = state.message_delivery.work.enter();
+    let work = state.message_delivery.handoff_writer(&mut waiter);
     let execution = async move {
         let _work = work;
         lead.executing();

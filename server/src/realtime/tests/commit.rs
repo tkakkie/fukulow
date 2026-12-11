@@ -31,9 +31,23 @@ async fn waiting_for_commit(pool: &PgPool, pid: i32) {
 
 #[fukulow_test::test]
 async fn ambiguous_commit_visible_after_failure_signal_replays_without_a_later_send(pool: PgPool) {
+    replay_after_ambiguous_commit(pool, false).await;
+}
+
+#[fukulow_test::test]
+async fn fifo_replays_after_ambiguous_commit_without_a_later_send(pool: PgPool) {
+    replay_after_ambiguous_commit(pool, true).await;
+}
+
+async fn replay_after_ambiguous_commit(pool: PgPool, fifo: bool) {
     // Cover both the first allocation (no committed sequence row) and an existing counter.
     for initial_seq in [0, 1] {
-        let f = fixture(&pool).await;
+        let f = super::socket_server::fixture_configured(&pool, &pool, |state| {
+            if fifo {
+                state.message_delivery.enable_send_fifo();
+            }
+        })
+        .await;
         if initial_seq == 1 {
             post(&f, f.channel).await;
         }

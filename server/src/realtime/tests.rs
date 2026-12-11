@@ -31,6 +31,7 @@ mod edit;
 
 mod edit_delete;
 mod fanout;
+mod group_commit;
 mod history;
 pub(super) mod hooks;
 mod isolated_test;

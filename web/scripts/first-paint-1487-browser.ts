@@ -96,6 +96,6 @@ export async function capture1487(arm: Worker, context: BrowserContext, channel:
   return captureStartupNavigation({
     page, cdp, proxy: { beginNavigation: () => arm.proxy.beginNavigation(condition) },
     url: route1487(arm, channel), output, run, screenshotPrefix: '', observationArm: 'A″',
-    appliedProfile: null, position1487: channel, signal1487: signal, verifyBrowser1487: verifyBrowser,
+    appliedProfile: null, position1487: { ...channel, condition }, signal1487: signal, verifyBrowser1487: verifyBrowser,
   })
 }

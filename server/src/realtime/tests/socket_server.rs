@@ -177,10 +177,19 @@ pub(super) async fn fixture_with_configured_pool(pool: &PgPool, size: &str) -> F
     fixture_with_app_pool(pool, &configured).await
 }
 pub(super) async fn fixture_with_app_pool(admin: &PgPool, app_pool: &PgPool) -> Fixture {
+    fixture_configured(admin, app_pool, |_| {}).await
+}
+
+pub(super) async fn fixture_configured(
+    admin: &PgPool,
+    app_pool: &PgPool,
+    configure: impl FnOnce(&mut AppState),
+) -> Fixture {
     let organization = organization(admin).await;
     let (member, token) = member(admin, organization).await;
     let channel = channel(admin, organization, member, false).await;
-    let state = state(app_pool).await;
+    let mut state = state(app_pool).await;
+    configure(&mut state);
     let app = crate::app(state.clone(), Default::default());
     let server = Server::start(app.clone()).await;
     Fixture {

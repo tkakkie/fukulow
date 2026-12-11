@@ -36,6 +36,7 @@ export type KeyEventLike = {
   readonly altKey?: boolean
   readonly ctrlKey?: boolean
   readonly metaKey?: boolean
+  readonly repeat?: boolean
   readonly isComposing?: boolean
   readonly keyCode?: number
   readonly which?: number
@@ -206,6 +207,9 @@ export function matchMessageRowShortcut(
   options: { readonly messageWritesEnabled?: boolean } = {},
 ): MessageRowShortcutId | null {
   if (event.target !== undefined && event.currentTarget !== undefined && event.target !== event.currentTarget) {
+    return null
+  }
+  if (isTextField(event.target)) {
     return null
   }
   return matchShortcutInScope('message-row', event, {

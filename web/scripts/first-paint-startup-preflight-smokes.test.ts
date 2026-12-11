@@ -95,6 +95,18 @@ it('runs the four disposable launches in order and probes refusal before confirm
   expect(releaseStartupSmokeClaim).toHaveBeenCalledExactlyOnceWith(options.queue.hostBusy, claim(owners[3]), owners[3], true)
 })
 
+it.each([
+  ['an owner-less SIGTERM record', { outcome: 'INVALID', failure: 'SIGTERM' }],
+  ['a SIGTERM record from a different owner', { outcome: 'INVALID', owner: owners[1], failure: 'SIGTERM' }],
+  ['a matrix that stayed RUNNING', { outcome: 'RUNNING', owner: owners[2] }],
+])('rejects %s after launcher SIGTERM', async (_name, matrix) => {
+  const { events, options } = fixture()
+  vi.mocked(startupJson).mockImplementation(path => path.includes('/term/') ? matrix : { outcome: 'COMPLETE', owner: owners[0] })
+  await expect(runStartupPreflightSmokes(options)).rejects.toThrow('Launcher SIGTERM did not invalidate the disposable matrix')
+  expect(events).toContain('SIGTERM')
+  expect(events).not.toContain('kill')
+})
+
 it('fails closed when the killed supervisor leaves no live matrix or scope to test', async () => {
   const { events, options } = fixture()
   vi.mocked(startupKillSurvivors).mockReturnValue({ scopePids: [], matrixPid: null })

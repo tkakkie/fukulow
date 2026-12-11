@@ -14,6 +14,8 @@ import { countTimelineStarts } from './first-paint-startup-criteria.ts'
 import type { ScreenSample } from './first-paint-startup-screen.ts'
 import { withScenarioProbeGlobals } from './first-paint-scenarios-test-helpers.ts'
 import { installFirstPaintProbe } from './first-paint-probe.ts'
+import type { Condition1487 } from './first-paint-1487-fault.ts'
+import type { Position } from './first-paint-1487-position.ts'
 
 vi.mock('node:fs/promises', () => ({ writeFile: vi.fn(async () => {}) }))
 vi.mock('node:timers/promises', () => ({
@@ -31,7 +33,7 @@ function request(read: string, method = 'GET', org = 'a', headers = {}) {
   }
 }
 
-async function fixture(makeEvidence?: (timeOrigin: number) => ProxyEvidence, observationArm?: 'A′' | 'A″') {
+async function fixture(makeEvidence?: (timeOrigin: number) => ProxyEvidence, observationArm?: 'A′' | 'A″', condition?: Condition1487) {
   vi.useFakeTimers()
   const frame = {}
   const bindings = new Map()
@@ -53,6 +55,7 @@ async function fixture(makeEvidence?: (timeOrigin: number) => ProxyEvidence, obs
   const result = captureStartupNavigation({
     page: page as unknown as Page, cdp: cdp as unknown as CDPSession, url: 'https://example.test/',
     output: '', screenshotPrefix: 'nav', run: 1, proxy, appliedProfile: null, observationArm,
+    position1487: condition ? { expectedMessage: 'unread', latestMessage: 'latest', condition } : undefined,
   })
   await vi.advanceTimersByTimeAsync(0)
   bindings.get('__fpStartupAssets')({ frame }, assets)
@@ -62,6 +65,7 @@ async function fixture(makeEvidence?: (timeOrigin: number) => ProxyEvidence, obs
     observeReadAbort: (abort: StartupReadAbort) => bindings.get('__fpStartupReadAbort')({ frame }, abort),
     markWasmInit: (ms: number) => bindings.get('__fpStartupWasmInit')({ frame }, ms),
     marks: (entries: StartupMark[]) => bindings.get('__fpStartupMarks')({ frame }, entries),
+    position: (value: Position) => bindings.get('__fp1487Position')({ frame }, value),
     paint: (ms: number) => bindings.get('__fpStartupFcp')({ frame }, ms),
     sample: (atMs: number, state: ScreenSample['state'], timelineVisibleMs: number | null = null) =>
       bindings.get('__fpStartupSample')({ frame }, { timeOrigin, atMs, state, timelineVisibleMs }),
@@ -69,6 +73,90 @@ async function fixture(makeEvidence?: (timeOrigin: number) => ProxyEvidence, obs
 }
 
 afterEach(() => vi.useRealTimers())
+
+async function capture1487Fixture(condition: Condition1487, reconcileStartMs: number) {
+  const capture = await fixture(undefined, 'A″', condition)
+  capture.sample(0, 'loading')
+  await vi.advanceTimersByTimeAsync(reconcileStartMs)
+  const channels = request('channels', 'GET', 'a', { 'x-fukulow-read-id': 'ch-1' })
+  capture.page.emit('request', channels)
+  capture.marks([{ name: CHANNEL_READ_MARK, atMs: reconcileStartMs, id: 'ch-1', reasons: ['reconcile'] }])
+  await vi.advanceTimersByTimeAsync(200 - reconcileStartMs)
+  capture.marks([{ name: STARTUP_SOCKET_READY, atMs: 100, id: null, reasons: [] }])
+  capture.page.emit('response', { request: () => channels, status: () => 200 })
+  capture.page.emit('requestfinished', channels)
+  capture.position({ firstRowMs: 200, correctPositionMs: 200, opening: 'correct' })
+  capture.sample(200, 'timeline', 200)
+  return capture
+}
+
+it.each(['natural', 'list-first', 'list-delayed'] as const)(
+  'ends #1487 %s after Ready and a settled reconcile that started before Ready', async condition => {
+    const capture = await capture1487Fixture(condition, 90)
+    capture.marks([{ name: STARTUP_LIST_VISIBLE, atMs: 190, id: null, reasons: [] }])
+    await vi.advanceTimersByTimeAsync(50)
+    expect(capture.beginTeardown).toHaveBeenCalled()
+    expect(await capture.result).toMatchObject({ observationEndMs: 250, observation: {
+      listVisibleMs: 190, socketReadyMs: 100, requests: [{ startMs: 90, endMs: 200, postReadyReconcile: false }],
+    } })
+  },
+)
+
+it('keeps strict post-Ready attribution for #1487 superseded', async () => {
+  const capture = await capture1487Fixture('superseded', 90)
+  capture.marks([{ name: STARTUP_LIST_VISIBLE, atMs: 190, id: null, reasons: [] }])
+  await vi.advanceTimersByTimeAsync(19_799)
+  expect(capture.beginTeardown).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(await capture.result).toMatchObject({ observationEndMs: 20_000 })
+})
+
+it('waits for #1487 list visibility after the superseded replacement settles', async () => {
+  const capture = await capture1487Fixture('superseded', 150)
+  await vi.advanceTimersByTimeAsync(60)
+  expect(capture.beginTeardown).not.toHaveBeenCalled()
+  capture.marks([{ name: STARTUP_LIST_VISIBLE, atMs: 260, id: null, reasons: [] }])
+  await vi.advanceTimersByTimeAsync(40)
+  expect(await capture.result).toMatchObject({ observationEndMs: 300, observation: {
+    listVisibleMs: 260, reconcileEndMs: 200, requests: [{ postReadyReconcile: true }],
+  } })
+})
+
+it('returns #1487 evidence with a missing list observation at the cap', async () => {
+  const capture = await capture1487Fixture('superseded', 150)
+  await vi.advanceTimersByTimeAsync(19_799)
+  expect(capture.beginTeardown).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(await capture.result).toMatchObject({
+    observationEndMs: 20_000, observation: { listVisibleMs: null, reconcileEndMs: 200 },
+    position1487: { firstRowMs: 200, correctPositionMs: 200, opening: 'correct' },
+  })
+  expect(capture.page.close).toHaveBeenCalledOnce()
+})
+
+it('returns a #1487 capture when neither the Channel list nor the Timeline appears by the cap', async () => {
+  const capture = await fixture(undefined, 'A″', 'natural')
+  capture.sample(0, 'loading')
+  await vi.advanceTimersByTimeAsync(19_999)
+  expect(capture.beginTeardown).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(await capture.result).toMatchObject({
+    observationEndMs: 20_000, timelineVisibleMs: null, observation: { listVisibleMs: null },
+    position1487: { firstRowMs: null, correctPositionMs: null, opening: null },
+  })
+})
+
+it('retains #1487 page errors alongside the observed endpoints', async () => {
+  const capture = await capture1487Fixture('superseded', 150)
+  capture.page.emit('pageerror', new Error('uncaught error'))
+  capture.marks([{ name: STARTUP_LIST_VISIBLE, atMs: 200, id: null, reasons: [] }])
+  await vi.advanceTimersByTimeAsync(50)
+  expect(await capture.result).toMatchObject({
+    pageErrors1487: ['uncaught error'], observation: { listVisibleMs: 200, reconcileEndMs: 200 },
+    position1487: { firstRowMs: 200, correctPositionMs: 200, opening: 'correct' },
+  })
+  expect(capture.page.close).toHaveBeenCalledOnce()
+})
 
 describe('first-paint startup capture', () => {
   it('preserves the default probe script and Timeline result without the #1487 hook', async () => {

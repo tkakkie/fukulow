@@ -1,4 +1,4 @@
--- Arm A (7963ce91cf78aa3d2371c918f60700f5004c4b5e)
+-- Arm A (915aff96d9dac0827c84564cf6183b28bedfc792)
 -- Statement text from the pinned Rust SQL builders, in probe order.
 
 WITH fukulow_context AS MATERIALIZED (SELECT set_config('fukulow.organization_id', $1::uuid::text, true) AS id) SELECT data.* FROM fukulow_context CROSS JOIN LATERAL (SELECT * FROM (WITH mention_page AS MATERIALIZED (WITH access AS MATERIALIZED (SELECT (SELECT visible FROM (SELECT u.id, u.membership_revision, EXISTS (SELECT 1 FROM channels c WHERE c.organization_id = $1 AND c.id = $4 AND ((c.kind='channel' AND c.visibility = 'public' AND u.role IN ('owner','admin','member')) OR (u.role IN ('owner','admin','member','guest') AND EXISTS (SELECT 1 FROM channel_members cm WHERE cm.organization_id = c.organization_id AND cm.channel_id = c.id AND cm.member_id = u.id AND cm.membership_revision = u.membership_revision AND (c.kind='channel' OR u.id IN(c.lower_member_id,c.higher_member_id)))))) AS visible FROM (SELECT id, membership_revision, role FROM users WHERE organization_id = $1 AND deactivated_at IS NULL AND id = $2 AND membership_revision = $3) u) visibility) AS visible) SELECT access.visible,m.* FROM access LEFT JOIN LATERAL (WITH candidates AS (
@@ -19,41 +19,55 @@ WITH fukulow_context AS MATERIALIZED (SELECT set_config('fukulow.organization_id
         ), log_page AS MATERIALIZED (
             SELECT *, lead(event_seq) OVER (ORDER BY event_seq) = event_seq AS duplicate
             FROM candidates ORDER BY event_seq LIMIT $7
-        ), targets AS (
+        ), targets AS MATERIALIZED (
             SELECT DISTINCT message_id AS id, channel_id FROM log_page WHERE kind='reaction'
+        ), reaction_counts AS MATERIALIZED (
+            SELECT message_id, array_agg(emoji ORDER BY emoji COLLATE "C") AS emojis,
+                             array_agg(count ORDER BY emoji COLLATE "C") AS counts
+         FROM message_reaction_counts batch_counts
+         WHERE organization_id=$1 AND message_id=ANY(ARRAY(SELECT id FROM targets))
+         GROUP BY message_id
         ), reaction_states AS MATERIALIZED (
             SELECT t.id, m.reactions_version, m.deleted,
-                CASE WHEN NOT m.deleted THEN (
-        SELECT COALESCE(jsonb_agg(jsonb_build_object('emoji', emoji, 'count', count)
-            ORDER BY emoji COLLATE "C"), '[]'::jsonb)
-        FROM (SELECT emoji, count FROM message_reaction_counts
-              WHERE organization_id=$1 AND message_id=t.id OFFSET 0) counts
-    ) END AS reactions
-            FROM targets t CROSS JOIN LATERAL (
+                CASE WHEN summary.message_id IS NULL THEN ARRAY[]::text[] ELSE summary.emojis END AS emojis,
+                CASE WHEN summary.message_id IS NULL THEN ARRAY[]::bigint[] ELSE summary.counts END AS counts
+            FROM targets t
+            -- Targets are unique by id in this single Channel. Counts group only
+            -- those ids, so FULL JOIN keeps exactly one row per target and rules out nested loops.
+            FULL JOIN reaction_counts summary ON summary.message_id=t.id
+            CROSS JOIN LATERAL (
                 SELECT reactions_version, deleted FROM messages
                 WHERE organization_id=$1 AND id=t.id AND channel_id=t.channel_id OFFSET 0
             ) m
         )
         SELECT l.event_seq,l.duplicate,l.kind,l.message_id,l.source_topic_id,l.destination_topic_id,l.operation_id,
             l.actor_member_id,l.emoji,l.present,l.channel_id AS log_channel_id,
-            m.reactions_version AS creation_reactions_version,m.id,m.channel_id,m.seq,m.version,m.deleted,m.client_message_id,m.sender,m.body,m.topic_id,
+            m.reactions_version AS state_reactions_version,m.id,m.channel_id,m.seq,m.version,m.deleted,m.client_message_id,m.sender,m.body,m.topic_id,
             m.reply_to_id AS reply_to,m.reply_root_id,
             to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
+            to_char(m.edited_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS edited_at,
             s.reactions_version AS current_reactions_version, s.deleted AS reaction_deleted,
-            CASE WHEN l.kind='reaction' THEN s.reactions
-                 WHEN m.reactions_version > 0 AND NOT m.deleted THEN COALESCE(s.reactions, (
-        SELECT COALESCE(jsonb_agg(jsonb_build_object('emoji', emoji, 'count', count)
-            ORDER BY emoji COLLATE "C"), '[]'::jsonb)
-        FROM (SELECT emoji, count FROM message_reaction_counts
-              WHERE organization_id=$1 AND message_id=m.id OFFSET 0) counts
-    ))
-            END AS reactions
+            CASE WHEN l.kind='reaction' OR s.id IS NOT NULL THEN s.emojis
+                 WHEN m.reactions_version > 0 AND NOT m.deleted
+                 THEN COALESCE(fallback.emojis, ARRAY[]::text[]) END AS reaction_emojis,
+            CASE WHEN l.kind='reaction' OR s.id IS NOT NULL THEN s.counts
+                 WHEN m.reactions_version > 0 AND NOT m.deleted
+                 THEN COALESCE(fallback.counts, ARRAY[]::bigint[]) END AS reaction_counts
         FROM log_page l LEFT JOIN LATERAL (
             SELECT * FROM messages
             WHERE organization_id=l.organization_id AND channel_id=l.channel_id AND seq=l.event_seq AND l.kind='create'
+            UNION ALL
+            SELECT * FROM messages mutation_message
+            WHERE organization_id=l.organization_id AND channel_id=l.channel_id AND id=l.message_id
+                AND l.kind IN ('edit','delete')
             OFFSET 0
         ) m ON true
-        LEFT JOIN reaction_states s ON s.id=CASE l.kind WHEN 'reaction' THEN l.message_id WHEN 'create' THEN m.id END
+        FULL JOIN reaction_states s ON s.id=CASE WHEN l.kind='reaction' THEN l.message_id ELSE m.id END
+        CROSS JOIN LATERAL (SELECT array_agg(emoji ORDER BY emoji COLLATE "C") AS emojis,
+                             array_agg(count ORDER BY emoji COLLATE "C") AS counts
+        FROM (SELECT emoji, count FROM message_reaction_counts
+              WHERE s.id IS NULL AND m.reactions_version > 0 AND NOT m.deleted
+                AND organization_id=$1 AND message_id=m.id OFFSET 0) counts) fallback
         ORDER BY l.event_seq) m ON true ORDER BY m.event_seq) SELECT p.*, (SELECT history_generation FROM organizations WHERE organization_id=$1) AS history_generation, COALESCE(ms.mentions,'[]'::jsonb)::text AS mentions FROM mention_page p LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('member_id',mm.member_id,'name',u.name) ORDER BY mm.member_id) AS mentions FROM (SELECT organization_id,member_id FROM message_mentions WHERE organization_id=$1 AND channel_id=p.channel_id AND message_id=p.id AND NOT p.deleted OFFSET 0) mm CROSS JOIN LATERAL (SELECT name FROM (SELECT organization_id,id,name FROM users WHERE organization_id=$1) identity WHERE identity.organization_id=mm.organization_id AND identity.id=mm.member_id OFFSET 0) u) ms ON true ORDER BY p.event_seq) scoped WHERE fukulow_context.id IS NOT NULL OFFSET 0) data ORDER BY event_seq;
 
 SELECT s.account_id, u.id, u.name, u.role, o.name, u.membership_revision FROM account_sessions s LEFT JOIN users u ON u.account_id = s.account_id AND u.organization_id = $2 AND u.deactivated_at IS NULL LEFT JOIN organizations o ON o.organization_id = u.organization_id WHERE s.token_hash = $1 AND s.expires_at > now();
@@ -92,41 +106,55 @@ WITH fukulow_context AS MATERIALIZED (SELECT set_config('fukulow.organization_id
         ), log_page AS MATERIALIZED (
             SELECT *, lead(event_seq) OVER (ORDER BY event_seq) = event_seq AS duplicate
             FROM candidates ORDER BY event_seq LIMIT $5
-        ), targets AS (
+        ), targets AS MATERIALIZED (
             SELECT DISTINCT message_id AS id, channel_id FROM log_page WHERE kind='reaction'
+        ), reaction_counts AS MATERIALIZED (
+            SELECT message_id, array_agg(emoji ORDER BY emoji COLLATE "C") AS emojis,
+                             array_agg(count ORDER BY emoji COLLATE "C") AS counts
+         FROM message_reaction_counts batch_counts
+         WHERE organization_id=$1 AND message_id=ANY(ARRAY(SELECT id FROM targets))
+         GROUP BY message_id
         ), reaction_states AS MATERIALIZED (
             SELECT t.id, m.reactions_version, m.deleted,
-                CASE WHEN NOT m.deleted THEN (
-        SELECT COALESCE(jsonb_agg(jsonb_build_object('emoji', emoji, 'count', count)
-            ORDER BY emoji COLLATE "C"), '[]'::jsonb)
-        FROM (SELECT emoji, count FROM message_reaction_counts
-              WHERE organization_id=$1 AND message_id=t.id OFFSET 0) counts
-    ) END AS reactions
-            FROM targets t CROSS JOIN LATERAL (
+                CASE WHEN summary.message_id IS NULL THEN ARRAY[]::text[] ELSE summary.emojis END AS emojis,
+                CASE WHEN summary.message_id IS NULL THEN ARRAY[]::bigint[] ELSE summary.counts END AS counts
+            FROM targets t
+            -- Targets are unique by id in this single Channel. Counts group only
+            -- those ids, so FULL JOIN keeps exactly one row per target and rules out nested loops.
+            FULL JOIN reaction_counts summary ON summary.message_id=t.id
+            CROSS JOIN LATERAL (
                 SELECT reactions_version, deleted FROM messages
                 WHERE organization_id=$1 AND id=t.id AND channel_id=t.channel_id OFFSET 0
             ) m
         )
         SELECT l.event_seq,l.duplicate,l.kind,l.message_id,l.source_topic_id,l.destination_topic_id,l.operation_id,
             l.actor_member_id,l.emoji,l.present,l.channel_id AS log_channel_id,
-            m.reactions_version AS creation_reactions_version,m.id,m.channel_id,m.seq,m.version,m.deleted,m.client_message_id,m.sender,m.body,m.topic_id,
+            m.reactions_version AS state_reactions_version,m.id,m.channel_id,m.seq,m.version,m.deleted,m.client_message_id,m.sender,m.body,m.topic_id,
             m.reply_to_id AS reply_to,m.reply_root_id,
             to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
+            to_char(m.edited_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS edited_at,
             s.reactions_version AS current_reactions_version, s.deleted AS reaction_deleted,
-            CASE WHEN l.kind='reaction' THEN s.reactions
-                 WHEN m.reactions_version > 0 AND NOT m.deleted THEN COALESCE(s.reactions, (
-        SELECT COALESCE(jsonb_agg(jsonb_build_object('emoji', emoji, 'count', count)
-            ORDER BY emoji COLLATE "C"), '[]'::jsonb)
-        FROM (SELECT emoji, count FROM message_reaction_counts
-              WHERE organization_id=$1 AND message_id=m.id OFFSET 0) counts
-    ))
-            END AS reactions
+            CASE WHEN l.kind='reaction' OR s.id IS NOT NULL THEN s.emojis
+                 WHEN m.reactions_version > 0 AND NOT m.deleted
+                 THEN COALESCE(fallback.emojis, ARRAY[]::text[]) END AS reaction_emojis,
+            CASE WHEN l.kind='reaction' OR s.id IS NOT NULL THEN s.counts
+                 WHEN m.reactions_version > 0 AND NOT m.deleted
+                 THEN COALESCE(fallback.counts, ARRAY[]::bigint[]) END AS reaction_counts
         FROM log_page l LEFT JOIN LATERAL (
             SELECT * FROM messages
             WHERE organization_id=l.organization_id AND channel_id=l.channel_id AND seq=l.event_seq AND l.kind='create'
+            UNION ALL
+            SELECT * FROM messages mutation_message
+            WHERE organization_id=l.organization_id AND channel_id=l.channel_id AND id=l.message_id
+                AND l.kind IN ('edit','delete')
             OFFSET 0
         ) m ON true
-        LEFT JOIN reaction_states s ON s.id=CASE l.kind WHEN 'reaction' THEN l.message_id WHEN 'create' THEN m.id END
+        FULL JOIN reaction_states s ON s.id=CASE WHEN l.kind='reaction' THEN l.message_id ELSE m.id END
+        CROSS JOIN LATERAL (SELECT array_agg(emoji ORDER BY emoji COLLATE "C") AS emojis,
+                             array_agg(count ORDER BY emoji COLLATE "C") AS counts
+        FROM (SELECT emoji, count FROM message_reaction_counts
+              WHERE s.id IS NULL AND m.reactions_version > 0 AND NOT m.deleted
+                AND organization_id=$1 AND message_id=m.id OFFSET 0) counts) fallback
         ORDER BY l.event_seq) SELECT p.*, (SELECT history_generation FROM organizations WHERE organization_id=$1) AS history_generation, COALESCE(ms.mentions,'[]'::jsonb)::text AS mentions FROM mention_page p LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('member_id',mm.member_id,'name',u.name) ORDER BY mm.member_id) AS mentions FROM (SELECT organization_id,member_id FROM message_mentions WHERE organization_id=$1 AND channel_id=p.channel_id AND message_id=p.id AND NOT p.deleted OFFSET 0) mm CROSS JOIN LATERAL (SELECT name FROM (SELECT organization_id,id,name FROM users WHERE organization_id=$1) identity WHERE identity.organization_id=mm.organization_id AND identity.id=mm.member_id OFFSET 0) u) ms ON true ORDER BY p.event_seq) scoped WHERE fukulow_context.id IS NOT NULL OFFSET 0) data ORDER BY event_seq;
 
 WITH fukulow_context AS MATERIALIZED (SELECT set_config('fukulow.organization_id', $1::uuid::text, true) AS id) SELECT data.* FROM fukulow_context CROSS JOIN LATERAL (SELECT * FROM (SELECT v.id,v.membership_revision,v.visible FROM UNNEST($3::uuid[], $4::bigint[]) candidate(id,revision) CROSS JOIN LATERAL (SELECT u.id, u.membership_revision, EXISTS (SELECT 1 FROM channels c WHERE c.organization_id = $1 AND c.id = $2 AND ((c.kind='channel' AND c.visibility = 'public' AND u.role IN ('owner','admin','member')) OR (u.role IN ('owner','admin','member','guest') AND EXISTS (SELECT 1 FROM channel_members cm WHERE cm.organization_id = c.organization_id AND cm.channel_id = c.id AND cm.member_id = u.id AND cm.membership_revision = u.membership_revision AND (c.kind='channel' OR u.id IN(c.lower_member_id,c.higher_member_id)))))) AS visible FROM (SELECT id, membership_revision, role FROM users WHERE organization_id = $1 AND deactivated_at IS NULL AND id = candidate.id AND membership_revision = candidate.revision) u OFFSET 0) v) scoped WHERE fukulow_context.id IS NOT NULL OFFSET 0) data;

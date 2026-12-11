@@ -307,8 +307,25 @@ async fn mention_shared_surfaces_keep_sets_and_follow_non_author_rename(pool: Pg
 
 #[fukulow_test::test]
 async fn mention_canonical_duplicate_rollback_and_uncertain_commit_are_atomic(pool: PgPool) {
+    mention_atomicity(pool, false).await;
+}
+
+#[fukulow_test::test]
+async fn fifo_mentions_keep_duplicate_rollback_and_uncertain_commit_semantics(pool: PgPool) {
+    mention_atomicity(pool, true).await;
+}
+
+async fn mention_atomicity(pool: PgPool, fifo: bool) {
     let pool = crate::test_support::with_connection_budget(&pool, 10);
     let (app, org, sender, channel, author) = fixture(&pool).await;
+    let app_for_mode = async || {
+        let mut state = AppState::for_test(pool.clone()).await;
+        if fifo {
+            state.message_delivery.enable_send_fifo();
+        }
+        crate::app(state, Default::default())
+    };
+    let app = if fifo { app_for_mode().await } else { app };
     let target = Uuid::new_v4();
     member(&pool, org, target).await;
     let text = token(target);
@@ -362,8 +379,7 @@ async fn mention_canonical_duplicate_rollback_and_uncertain_commit_are_atomic(po
         .execute(&pool)
         .await
         .unwrap();
-    let state = AppState::for_test(pool.clone()).await;
-    let app = crate::app(state.clone(), Default::default());
+    let app = app_for_mode().await;
     let key = Uuid::new_v4();
     let pending = ambiguous_commit(key);
     assert_eq!(
@@ -381,7 +397,7 @@ async fn mention_canonical_duplicate_rollback_and_uncertain_commit_are_atomic(po
     // exercise the database unique-key loser across different Channels.
     let other = Uuid::new_v4();
     super::channel(&pool, org, other, sender, false).await;
-    let app2 = router(&pool).await;
+    let app2 = app_for_mode().await;
     let key = Uuid::new_v4();
     // Both transactions must allocate and reach INSERT before either can win.
     // The trigger blocks before unique-key arbitration, independently per Channel.

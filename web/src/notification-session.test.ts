@@ -28,6 +28,7 @@ const reply = (data: unknown, tag?: string) => vi.fn<typeof fetch>(async () => R
 function setup(organizationId = 'o') {
   const net = fakeNetwork()
   const options = net.options()
+  options.sync!.random = () => 0
   const placement = vi.spyOn(options.sectionsApi!, 'placement')
   const rows = [listRow('A', 0)]
   let listTag = sessionTag
@@ -36,7 +37,7 @@ function setup(organizationId = 'o') {
   })
   const pendingEvents = deferred<Result<ChannelEventPage>>()
   const pendingClick = deferred<Result<MessagePage>>()
-  const readEvents = vi.fn(() => pendingEvents.promise)
+  const readEvents = vi.fn<NonNullable<NonNullable<typeof options.sync>['api']>['listChannelEvents']>(() => pendingEvents.promise)
   options.sync!.api!.listChannelEvents = readEvents
   const readMessage = vi.fn(() => pendingClick.promise)
   const readHistory = options.sync!.api!.listMessages
@@ -57,21 +58,21 @@ function setup(organizationId = 'o') {
       expect(net.subscribeCount('A')).toBe(1)
       if (confirm) net.subscribed('A', 0)
     },
-    async advanceBaseline(session: ReturnType<typeof createSession>, w: number, tag = sessionTag) {
+    async advanceBaseline(session: ReturnType<typeof createSession>, w: number, tag = sessionTag, wait = 1200) {
       listTag = tag
       rows[0] = listRow('A', w, { mention_unread_count: 1 })
       await session.channels.load()
-      await vi.advanceTimersByTimeAsync(200)
+      await vi.advanceTimersByTimeAsync(wait)
     },
   }
 }
 
-async function active(confirm = true) {
+async function active(confirm = true, enabled = true) {
   const browser = browserNotifications()
   const account = createDesktopNotifications()
   account.startSession(sessionTag)
   const c = setup()
-  await account.setEnabled(true)
+  if (enabled) await account.setEnabled(true)
   const session = c.start({ account, navigate: c.navigate })
   await c.ready(confirm)
   return { ...c, ...browser, account, session }
@@ -132,12 +133,12 @@ it('drops a timed-out Session check and checks the queued live notification', as
   c.net.event(create(mentioned(1)))
   await settleNotifications()
   c.net.event(create(mentioned(2)))
-  await vi.advanceTimersByTimeAsync(10_200)
+  await vi.advanceTimersByTimeAsync(10_500)
   expect(c.sessionFetch.mock.calls[0][1]?.signal?.aborted).toBe(true)
   expect(c.sessionFetch).toHaveBeenCalledTimes(2)
   pending.resolve(Response.json(identity('me'), { headers: { 'X-Fukulow-Session-Tag': sessionTag } }))
   await settle()
-  expect(c.shown.map(notification => notification.data.messageId)).toEqual([mentioned(2).id])
+  expect(c.shown.map(notification => notification.data.messageId)).toEqual([mentioned(1).id, mentioned(2).id])
   expect(c.account.get()).toBe('on')
   c.session.close()
 })
@@ -146,22 +147,99 @@ it('rechecks the current Session before showing from an in-flight events page ca
   const c = await active()
   await c.advanceBaseline(c.session, 2)
   expect(c.readEvents).toHaveBeenCalledOnce()
-  const oldCheck = deferred<Response>()
-  c.sessionFetch.mockReturnValueOnce(oldCheck.promise)
   c.net.event(create(mentioned(1)))
   await settleNotifications()
-  expect(c.sessionFetch).toHaveBeenCalledOnce()
+  expect(c.sessionFetch).not.toHaveBeenCalled()
   c.sessionFetch.mockImplementationOnce(reply(identity('next'), replacementTag))
-  c.pendingEvents.resolve({ ...ok(eventPage([create(mentioned(1)), create(mentioned(2))])), sessionTag })
-  await settle()
+  c.pendingEvents.resolve(taggedEvents(0, 2))
+  await settleNotifications()
   expect(c.sessionFetch).toHaveBeenCalledOnce()
   expect(c.shown).toHaveLength(0)
-  oldCheck.resolve(Response.json(identity('me'), { headers: { 'X-Fukulow-Session-Tag': sessionTag } }))
-  await settleNotifications()
-  expect(c.sessionFetch).toHaveBeenCalledTimes(2)
-  expect(c.shown.map(notification => notification.data.messageId)).toEqual([mentioned(1).id])
-  expect(c.shown[0].close).toHaveBeenCalledOnce()
   expect(c.account.get()).toBe('off')
+  c.session.close()
+})
+
+function taggedEvents(after: number, count: number) {
+  const last = Math.min(after + 50, count)
+  const events = Array.from({ length: last - after }, (_, i) => create(mentioned(after + i + 1)))
+  return { ...ok(eventPage(events, last < count)), sessionTag }
+}
+
+it.each([200, 201, 1000])('delivers all %i Creates after contiguous pages and one fresh Session check', async count => {
+  const c = await active()
+  c.readEvents.mockImplementation(async (_id, query) => taggedEvents(query!.after_seq!, count))
+  await c.advanceBaseline(c.session, count)
+  expect(c.readEvents.mock.calls.map(([, query]) => [query!.after_seq, query!.limit]))
+    .toEqual(Array.from({ length: Math.ceil(count / 50) }, (_, i) => [i * 50, 50]))
+  expect(c.sessionFetch).not.toHaveBeenCalled()
+  expect(c.shown).toHaveLength(0)
+  await settleNotifications()
+  expect(c.sessionFetch).toHaveBeenCalledOnce()
+  expect(c.shown.map(n => n.data.messageId)).toEqual(Array.from({ length: count }, (_, i) => mentioned(i + 1).id))
+  c.session.close()
+})
+
+it('aggregates 200 Creates across watermark waves and deduplicates live overlap', async () => {
+  const c = await active()
+  let count = 0
+  c.readEvents.mockImplementation(async (_id, query) => taggedEvents(query!.after_seq!, count))
+  for (let wave = 1; wave <= 16; wave++) {
+    count = Math.floor(wave * 200 / 16)
+    await c.advanceBaseline(c.session, count, sessionTag, 450)
+  }
+  expect(c.readEvents).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(750)
+  expect(c.readEvents).toHaveBeenCalledTimes(4)
+  await settleNotifications()
+  c.net.event(create(mentioned(200)))
+  await settleNotifications()
+  expect(c.sessionFetch).toHaveBeenCalledOnce()
+  expect(c.shown.map(n => n.data.messageId)).toEqual(Array.from({ length: 200 }, (_, i) => mentioned(i + 1).id))
+  c.session.close()
+})
+
+it('starts a drain within the maximum wait when demand keeps advancing', async () => {
+  const c = await active()
+  let count = 0
+  c.readEvents.mockImplementation(async (_id, query) => taggedEvents(query!.after_seq!, count))
+  for (let wave = 1; wave <= 8; wave++) {
+    count = wave
+    await c.advanceBaseline(c.session, count, sessionTag, wave === 8 ? 999 : 1000)
+  }
+  expect(c.readEvents).not.toHaveBeenCalled()
+  expect(c.shown).toHaveLength(0)
+  await vi.advanceTimersByTimeAsync(201)
+  expect(c.readEvents).toHaveBeenCalledOnce()
+  expect(c.sessionFetch).toHaveBeenCalledOnce()
+  expect(c.shown).toHaveLength(8)
+  c.session.close()
+})
+
+it.each([
+  ['Session ends', 401, undefined],
+  ['Member removed', 404, 'organization_unavailable'],
+  ['Channel access lost', 404, 'channel not found'],
+] as const)('discards all staged notifications when %s during a drain', async (_name, status, error) => {
+  const c = await active()
+  c.readEvents.mockResolvedValueOnce(taggedEvents(0, 51))
+  await c.advanceBaseline(c.session, 51)
+  expect(c.readEvents).toHaveBeenCalledTimes(2)
+  expect(c.shown).toHaveLength(0)
+  c.pendingEvents.resolve({ ok: false, kind: 'http', status, error })
+  await settleNotifications()
+  expect(c.sessionFetch).not.toHaveBeenCalled()
+  expect(c.shown).toHaveLength(0)
+  c.session.close()
+})
+
+it('makes zero notification reads while OFF despite eligible list and live demand', async () => {
+  const c = await active(true, false)
+  await c.advanceBaseline(c.session, 200)
+  c.net.event(create(mentioned(1)))
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(c.readEvents).not.toHaveBeenCalled()
+  expect(c.sessionFetch).not.toHaveBeenCalled()
+  expect(c.shown).toHaveLength(0)
   c.session.close()
 })
 
@@ -300,13 +378,12 @@ it('discards a late events page with a different Session tag', async () => {
   expect(c.readEvents).toHaveBeenCalledOnce()
   c.net.event(create(mentioned(1)))
   await settleNotifications()
-  expect(c.shown).toHaveLength(1)
+  expect(c.shown).toHaveLength(0)
   c.pendingEvents.resolve(await listChannelEvents('o', 'A', { after_seq: 0 }, reply(eventPage([
     create(mentioned(1)), create(mentioned(2)),
   ]), replacementTag)))
   await settle()
-  expect(c.shown).toHaveLength(1)
-  expect(c.shown[0].close).toHaveBeenCalledOnce()
+  expect(c.shown).toHaveLength(0)
   expect(c.account.get()).toBe('off')
   c.session.close()
 })
@@ -360,6 +437,7 @@ it('delivers and opens a notification after same-tag events and click reads', as
 it('Organization switching closes old notifications, keeps opt-in and ignores late data from the old Organization', async () => {
   const old = await active()
   old.net.event(create(mentioned(1)))
+  await settleNotifications()
   await old.advanceBaseline(old.session, 2)
   expect(old.readEvents).toHaveBeenCalledOnce()
   old.session.close()

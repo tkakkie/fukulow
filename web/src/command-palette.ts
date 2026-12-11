@@ -11,13 +11,16 @@ export type PaletteGroupKind = 'channel' | 'topic' | 'action'
 export type PaletteCommand =
   | { readonly kind: 'select-channel'; readonly channelId: string }
   | { readonly kind: 'select-topic'; readonly topicId: string }
+  | { readonly kind: 'open-saved' }
   | { readonly kind: 'toggle-panel' }
   | { readonly kind: 'open-shortcuts' }
   | { readonly kind: 'copy-message-link' }
+  | { readonly kind: 'quote-message' }
   | { readonly kind: 'nav-prev' }
   | { readonly kind: 'nav-next' }
   | { readonly kind: 'nav-prev-unread' }
   | { readonly kind: 'nav-next-unread' }
+  | { readonly kind: 'jump-first-unread' }
 
 export type PaletteItem = {
   readonly id: string
@@ -51,12 +54,15 @@ export type PaletteTopicInput = {
 }
 
 export type PaletteActionAvailability = {
+  readonly openSaved?: boolean
   readonly togglePanel: boolean
   readonly copyMessageLink?: boolean
+  readonly quoteMessage?: boolean
   readonly navPrev: boolean
   readonly navNext: boolean
   readonly navPrevUnread: boolean
   readonly navNextUnread: boolean
+  readonly jumpFirstUnread?: boolean
 }
 
 export type PaletteSourceInput = {
@@ -105,6 +111,16 @@ export function buildPaletteItems(input: PaletteSourceInput): PaletteItem[] {
     })
   }
 
+  if (input.availability.openSaved) {
+    items.push({
+      id: 'action:open-saved',
+      group: 'action',
+      label: '保存済みを開く',
+      keywords: ['保存済み', '保存', 'saved'],
+      command: { kind: 'open-saved' },
+    })
+  }
+
   if (input.availability.togglePanel) {
     items.push({
       id: 'action:toggle-panel',
@@ -124,6 +140,17 @@ export function buildPaletteItems(input: PaletteSourceInput): PaletteItem[] {
       shortcut: formatShortcut('message-copy-link', platform),
       keywords: ['リンク', 'コピー', 'メッセージ', 'url', 'link', 'copy'],
       command: { kind: 'copy-message-link' },
+    })
+  }
+
+  if (input.availability.quoteMessage) {
+    items.push({
+      id: 'action:quote-message',
+      group: 'action',
+      label: 'メッセージを引用',
+      shortcut: formatShortcut('message-quote', platform),
+      keywords: ['引用', 'メッセージ', 'quote'],
+      command: { kind: 'quote-message' },
     })
   }
 
@@ -177,6 +204,16 @@ export function buildPaletteItems(input: PaletteSourceInput): PaletteItem[] {
       shortcut: formatShortcut('nav-next-unread', platform),
       keywords: ['次', '未読', 'unread'],
       command: { kind: 'nav-next-unread' },
+    })
+  }
+
+  if (input.availability.jumpFirstUnread) {
+    items.push({
+      id: 'action:jump-first-unread',
+      group: 'action',
+      label: '最初の未読へ移動',
+      keywords: ['最初', '未読', '移動', 'unread', 'first'],
+      command: { kind: 'jump-first-unread' },
     })
   }
 

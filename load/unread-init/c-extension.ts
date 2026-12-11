@@ -38,8 +38,24 @@ export function nextLook(source: CResults, names: string[]) {
   return next;
 }
 
-export function restoreExtension(path: string, selection: string) {
+export function readExtensionPins(parent: string, head: string, requestedRevision?: string) {
+  const pins = JSON.parse(readFileSync(join(parent, 'pins.json'), 'utf8')) as {
+    product?: { commit?: unknown }; aaEvidence?: unknown;
+  } | null;
+  const revision = pins?.product?.commit;
+  if (!pins || typeof revision !== 'string' || !/^[0-9a-f]{40}$/.test(revision)) {
+    throw new Error('extension pins.json must contain a full product commit SHA');
+  }
+  if (requestedRevision !== undefined && requestedRevision !== revision) {
+    throw new Error('--revision must match the commit pinned by the parent run');
+  }
+  if (head !== revision) throw new Error('extension requires HEAD to match the commit pinned by the parent run');
+  return { pins, revision };
+}
+
+export function restoreExtension(path: string, selection: string, revision: string) {
   const parent = realpathSync(path);
+  const { pins } = readExtensionPins(parent, revision);
   const selected = selection.split(',').map(s => s.trim());
   const read = (file: string) => readFileSync(join(parent, file), 'utf8');
   const source = JSON.parse(read('results.json')) as CResults;
@@ -56,5 +72,5 @@ export function restoreExtension(path: string, selection: string) {
     }
     return { name, pairs, pairText, pathText };
   });
-  return { parent, selected, source, look, inherited, pins: JSON.parse(read('pins.json')) };
+  return { parent, selected, source, look, inherited, pins };
 }

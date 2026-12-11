@@ -6,6 +6,7 @@ import { plansPerCell } from './c-plan-trial.ts';
 import { readCases, readStages } from './c-reads.ts';
 import type { Plan, PlanFlag } from './plans.ts';
 import { modes } from './reads.ts';
+import type { PlanNode } from './c-plan-review.ts';
 
 const point: CPoint = { operation: 'public', topics: 10000, members: 1000, stratum: 'original', lifecycle: true };
 const id = pointId(point);
@@ -17,13 +18,14 @@ function trial(flags: PlanFlag[], elapsed: number) {
   const oracle = Object.fromEntries(readStages(point).flatMap(stage => ['parents', 'topic-positions', ...readCases(point).map(q => q.name)]
     .map(key => [`${stage}/${key}`, []])));
   const relations = Object.fromEntries(readStages(point).map(stage => [stage, { [relation]: { relpages: 1, reltuples: 10 } }]));
-  const plan: Plan = { 'Execution Time': elapsed,
-    Plan: { 'Node Type': 'Seq Scan', 'Relation Name': relation, 'Actual Rows': 10, 'Actual Loops': 1 } };
+  const node: PlanNode = { 'Node Type': 'Seq Scan', 'Relation Name': relation, 'Actual Rows': 10, 'Actual Loops': 1, 'Plan Rows': 10 };
+  const plan: Plan = { 'Execution Time': elapsed, Plan: node };
   const reads = readStages(point).flatMap(stage => readCases(point).flatMap(query => modes.map(mode => ({
     stage, cell: query.name, mode, flags: stage === 'baseline' && query.name === 'counts' && mode === 'custom' ? flags : [],
     plans: Array.from({ length: plansPerCell }, () => [plan]),
   }))));
-  return { oracle, relations, reads };
+  return { oracle, relations, reads, bindings: {}, path: { plans: [[plan]] },
+    nested: { plans: [{ ...plan, 'Query Text': 'WITH admitted AS MATERIALIZED' }] } };
 }
 
 test('plan-only results use structural gates and have no timing verdict or samples', () => {

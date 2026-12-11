@@ -21,7 +21,9 @@ impl PoolConfig {
             match env::var(name) {
                 Ok(value) => Ok(Some(value)),
                 Err(env::VarError::NotPresent) => Ok(None),
-                Err(env::VarError::NotUnicode(_)) => Err(format!("{name} must be valid UTF-8")),
+                Err(env::VarError::NotUnicode(_)) => Err(format!(
+                    "{name} must be valid UTF-8; set it as UTF-8 text or unset it"
+                )),
             }
         }
         Self::configured_split(
@@ -84,14 +86,20 @@ impl PoolConfig {
             .acquire_timeout(self.acquire_timeout)
     }
 
-    pub async fn connect_app_pools(&self, url: &str) -> Result<AppPools, sqlx::Error> {
-        self.connect_split_with(url.parse()?).await
+    pub async fn connect_app_pools(
+        &self,
+        options: PgConnectOptions,
+    ) -> Result<AppPools, sqlx::Error> {
+        self.connect_split_with(options).await
     }
 
-    pub async fn connect_receipt_purger(&self, url: &str) -> Result<PgPool, sqlx::Error> {
+    pub async fn connect_receipt_purger(
+        &self,
+        options: PgConnectOptions,
+    ) -> Result<PgPool, sqlx::Error> {
         self.options()
             .max_connections(1)
-            .connect_with(session(url.parse()?))
+            .connect_with(session(options))
             .await
     }
 

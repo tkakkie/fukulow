@@ -248,6 +248,38 @@ pub(super) async fn count_missing(
     Ok(count as u64)
 }
 
+// Cast dates before the lookup so PostgreSQL can use created_at as an index bound.
+pub(super) const COUNT_MISSING_BATCH: &str = "SELECT key.message_id, count(*)
+     FROM unnest($2::uuid[], $3::uuid[], $4::text[]::timestamptz[], $5::text[])
+          AS key(channel_id, message_id, created_at, term)
+     WHERE (SELECT 1 FROM public.message_search_terms t
+            WHERE t.organization_id = $1 AND t.channel_id = key.channel_id
+              AND t.message_id = key.message_id AND t.term = key.term
+              AND t.created_at = key.created_at) IS NULL
+     GROUP BY key.message_id";
+
+pub(super) async fn count_missing_batch(
+    tx: &mut PgConnection,
+    org: Uuid,
+    keys: &[(&MessageRow, String)],
+) -> Result<Vec<(Uuid, i64)>, sqlx::Error> {
+    let channels: Vec<_> = keys.iter().map(|(message, _)| message.channel_id).collect();
+    let ids: Vec<_> = keys.iter().map(|(message, _)| message.id).collect();
+    let dates: Vec<_> = keys
+        .iter()
+        .map(|(message, _)| message.created_at.as_str())
+        .collect();
+    let terms: Vec<_> = keys.iter().map(|(_, term)| term.as_str()).collect();
+    sqlx::query_as(COUNT_MISSING_BATCH)
+        .bind(org)
+        .bind(channels)
+        .bind(ids)
+        .bind(dates)
+        .bind(terms)
+        .fetch_all(tx)
+        .await
+}
+
 pub(super) async fn insert_missing(
     tx: &mut PgConnection,
     org: Uuid,

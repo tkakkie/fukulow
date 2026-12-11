@@ -1,0 +1,53 @@
+name: self-hoster
+on:
+  pull_request:
+    paths:
+      - .github/workflows/self-hoster.yml
+      - .github/workflows/release.yml
+      - .node-version
+      - Dockerfile
+      - .dockerignore
+      - .env.example
+      - 'compose*.yml'
+      - 'deploy/**'
+      - 'scripts/**'
+      - docs/spec/deployment.md
+      - server/src/init.rs
+      - server/src/auth/end-all-sessions.sql
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: self-hoster-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .node-version }
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the first local release image with the CI layer cache
+        id: build-image
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            if (!process.env.ACTIONS_RESULTS_URL || !process.env.ACTIONS_RUNTIME_TOKEN) {
+              throw new Error("Actions cache credentials are not available");
+            }
+            await exec.exec("docker", ["buildx", "build", "--target", "release", "--load",
+              "--cache-from", "type=gha,scope=docker", "--provenance=false", "--sbom=false",
+              "--label", "org.opencontainers.image.version=0.0.0-acceptance.1", "-t", "fukulow-acceptance:0.0.0-acceptance.1", "."]);
+      - name: Build the second local release image
+        # Share source, schema and build layers to exercise bundle replacement within the job budget.
+        run: >-
+          docker buildx build --target release --load --provenance=false --sbom=false
+          --label org.opencontainers.image.version=0.0.0-acceptance.2 -t fukulow-acceptance:0.0.0-acceptance.2 .
+      - name: Verify bundles and run the self-hoster lifecycle
+        run: >-
+          node scripts/release-self-hoster.ts
+          v0.0.0-acceptance.1 fukulow-acceptance:0.0.0-acceptance.1
+          v0.0.0-acceptance.2 fukulow-acceptance:0.0.0-acceptance.2

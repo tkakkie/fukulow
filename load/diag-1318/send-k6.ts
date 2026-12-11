@@ -6,7 +6,7 @@ import { httpOutcome, publish, uuid } from '../seed.ts';
 import { walSendOutcome, walTransportCodes } from './wal-send-outcome.ts';
 
 const input = JSON.parse(open('/inputs/send.json')) as {
-  organization: string; channels: string[]; rate: number; seconds: number; walArrivalMs?: number;
+  organization: string; channels: string[]; rate: number; seconds: number; walArrivalMs?: number; residual?: boolean;
 };
 const bodies = new SharedArray<string>('Phase A W1 bodies', () => JSON.parse(open('/bodies.json')));
 const attempts = new Counter('stage_w_attempted'), accepted = new Counter('stage_w_accepted');
@@ -34,12 +34,16 @@ export default function () {
   const issued = Date.now();
   const response = publish('http://app:8080', input.organization, input.channels[i % input.channels.length], __ENV.STAGE_W_TOKEN, 0,
     {client_message_id: uuid(), body: bodies[i % bodies.length]}, 'stage-w');
+  const end = input.residual ? Date.now() : undefined;
   const outcome = walOutcomes ? walSendOutcome(response) : httpOutcome(response, 201);
   const ok = outcome === 'accepted';
-  const end = Date.now();
+  const finished = end ?? Date.now();
+  if (input.residual) {
+    console.log('RESIDUAL_SEND ' + JSON.stringify([i, issued, finished, response?.status ?? 0, response?.error_code ?? 0]));
+  }
   accepted.add(Number(ok));
-  inWindow.add(Number(ok && end < start + input.seconds * 1000));
-  if (ok) latency.add(end - issued);
+  inWindow.add(Number(ok && finished < start + input.seconds * 1000));
+  if (ok) latency.add(finished - issued);
   if (!ok && walOutcomes) {
     if (outcome === 429 || outcome === 500 || outcome === 503) walOutcomes.refusals[outcome].add(1);
     else if (typeof outcome === 'number') walOutcomes.transport.get(outcome)!.add(1);

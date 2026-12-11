@@ -31,22 +31,27 @@ export function connectNotifications(options: SessionNotifications & {
   const snapshots = new WeakMap<object, number>()
   const allowed = (channel: string) => sync.get().running && sync.get().organization === 'available' &&
     !access.isBlocked(channel)
-  let pendingShows: (() => void)[] = []
+  let pendingShows: { show(): void; current(): boolean }[] = []
   const readSession = options.readSession ?? (signal => api.getMe(undefined, signal))
-  const sessionCheck = createActivityTarget<(() => void)[]>({
+  const sessionCheck = createActivityTarget<typeof pendingShows>({
     timeoutMs: options.timeoutMs,
-    manualRetry: true,
+    random: options.random,
     canLoad: () => account.enabled() && pendingShows.length > 0,
     async load(signal) {
-      // A frame or page arriving after dispatch needs a check made with a newer cookie.
-      const shows = pendingShows
-      pendingShows = []
+      pendingShows = pendingShows.filter(entry => entry.current())
+      const shows = pendingShows.slice()
+      if (!shows.length) return { ok: true, data: shows }
+      // Only remove callbacks after a successful check. Later arrivals need their own check.
       const result = await readSession(signal)
       if (api.isSessionEnded(result)) options.reportAccess(result)
-      return { ok: true, data: acceptsSession(result) && result.ok ? shows : [] }
+      if (signal.aborted) return { ok: false, kind: 'network' }
+      if (!acceptsSession(result)) return { ok: true, data: [] }
+      return result.ok ? { ok: true, data: shows } : result
     },
-    accept(shows) { for (const show of shows) show() },
-    settled() { if (pendingShows.length) sessionCheck.invalidate() },
+    accept(shows) {
+      pendingShows.splice(0, shows.length)
+      for (const entry of shows) entry.show()
+    },
   })
 
   async function read<T>(channel: string, current: () => boolean, request: () => Promise<api.Result<T>>): Promise<api.Result<T>> {
@@ -69,7 +74,7 @@ export function connectNotifications(options: SessionNotifications & {
     allowed,
     readPosition: unread.heldReadPosition,
     deleted: sync.messageKnownDeleted,
-    confirmSession(show) { pendingShows.push(show); sessionCheck.invalidate() },
+    confirmSession(show, current) { pendingShows.push({ show, current }); sessionCheck.invalidate() },
     readEvents: (id, query, signal, current) => read(id, current, () => timeline.listChannelEvents(id, query, signal)),
     readMessage: (id, query, signal, current) => read(id, current, () => timeline.listMessages(id, query, signal)),
   })

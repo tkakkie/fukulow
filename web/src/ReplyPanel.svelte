@@ -7,7 +7,10 @@
   import type { Message, ReactionEmoji } from './api'
   import type { MessageEditAdapter } from './message-edit.svelte'
   import { canDeleteMessage, canEditMessage } from './message-permissions'
+  import { applyMentionToComposer } from './member-profile-composer'
+  import { applyQuoteToComposer } from './message-quote-composer'
   import type { ReactionsAdapter } from './reactions.svelte'
+  import type { SavedMessagesAdapter } from './saved-messages.svelte'
   import { resolvePostDeleteFocusId } from './reply-anchor'
   import { resolveRovingMessageId } from './composer-keys'
   import Composer from './Composer.svelte'
@@ -42,6 +45,7 @@
     topics = null,
     reactions = null,
     messageEdit = null,
+    savedMessages = null,
     canDeleteAny = false,
     dmSendDisabled = false,
     moveChain,
@@ -66,8 +70,10 @@
     members = [],
     onmentionrequest,
     onopenreplies,
+    formatQuote,
     oncopylink,
     onnavigate,
+    onopenprofile,
     onopenreactors,
     onopenreactionpicker,
     onrequestdelete,
@@ -75,12 +81,14 @@
     ongoToChannelList,
     onrecheckmembership,
     onswitchorganization,
+    oncomposerdisabledchange,
   }: {
     channel: ChannelSync
     replies: RepliesAdapter
     topics?: TopicsAdapter | null
     reactions?: ReactionsAdapter | null
     messageEdit?: MessageEditAdapter | null
+    savedMessages?: SavedMessagesAdapter | null
     canDeleteAny?: boolean
     dmSendDisabled?: boolean
     moveChain?: (channel: string, anchor: string, destination: MoveDestination) => Promise<MoveResult>
@@ -105,8 +113,10 @@
     members?: readonly Member[]
     onmentionrequest?: () => void
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
+    formatQuote?: (channelId: string, message: Message) => string | null
     oncopylink?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onnavigate?: (target: NavigationTarget) => void
+    onopenprofile?: (channelId: string, message: Message, memberId: string, fallbackName: string | undefined, opener: HTMLElement | null) => void
     onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
     onopenreactionpicker?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onrequestdelete?: (channelId: string, message: Message, senderName: string, afterDelete: () => void, opener?: HTMLElement | null) => void
@@ -114,6 +124,7 @@
     ongoToChannelList?: () => void
     onrecheckmembership?: () => void
     onswitchorganization?: () => void
+    oncomposerdisabledchange?: (disabled: boolean) => void
   } = $props()
 
   const s = $derived(channel.timeline)
@@ -496,6 +507,49 @@
   })
 
   const showReplyUnavailableBanner = $derived(searchReply && replyNotFound)
+  const composerDisabled = $derived(targetUnavailable || sendDisabled || Boolean(noLiveReplyReason))
+
+  $effect(() => {
+    oncomposerdisabledchange?.(composerDisabled)
+  })
+
+  export function quoteMessage(message: Message): boolean {
+    if (composerDisabled || !formatQuote || message.deleted) return false
+    const startChannelId = channelId
+    const startRootId = effectiveRootId
+    const startTopicId = effectiveTopicId
+    return applyQuoteToComposer({
+      quoteText: formatQuote(startChannelId, message),
+      getDraft: () => composerState.draft,
+      setDraft: (draft) => rc.setDraft(draft),
+      getComposer: () => composerRef,
+      isCurrent: () =>
+        channelId === startChannelId &&
+        effectiveRootId === startRootId &&
+        effectiveTopicId === startTopicId &&
+        !composerDisabled,
+      afterUpdate: tick,
+    })
+  }
+
+  export function insertMention(memberId: string): boolean {
+    if (composerDisabled || !memberId) return false
+    const startChannelId = channelId
+    const startRootId = effectiveRootId
+    const startTopicId = effectiveTopicId
+    return applyMentionToComposer({
+      memberId,
+      getDraft: () => composerState.draft,
+      setDraft: (draft) => rc.setDraft(draft),
+      getComposer: () => composerRef,
+      isCurrent: () =>
+        channelId === startChannelId &&
+        effectiveRootId === startRootId &&
+        effectiveTopicId === startTopicId &&
+        !composerDisabled,
+      afterUpdate: tick,
+    })
+  }
   const showReplyEmptyUnavailable = $derived(
     !showReplyUnavailableBanner && replyNotFound && visibleMessages.length === 0 && pending.length === 0,
   )
@@ -631,6 +685,7 @@
             deletedPlaceholder={m.deleted}
             searchMatch={searchReply && !searchLinkReply && m.id === anchorMessageId && !m.deleted}
             highlighted={searchLinkReply && m.id === anchorMessageId && !m.deleted}
+            senderId={m.deleted ? undefined : m.sender}
             senderName={m.deleted ? undefined : (resolveSenderName ? resolveSenderName(m.sender) : undefined)}
             createdAt={m.deleted ? undefined : m.created_at}
             editedAt={m.deleted ? null : m.edited_at}
@@ -651,15 +706,26 @@
             reactionAddDisabled={rowAddDisabled}
             reactionRemoveDisabled={rowRemoveDisabled}
             reactionError={!m.deleted && reactions ? reactions.errorFor(channelId, m.id) : null}
+            saved={!m.deleted && savedMessages ? savedMessages.isSaved(m.id) : false}
+            saveDisabled={targetUnavailable || (savedMessages ? savedMessages.isPending(m.id) : false)}
             focusable={!m.deleted}
             rovingTabindex={!m.deleted && rovingRowId === m.id ? 0 : -1}
             onopenreplies={!m.deleted && onopenreplies && !targetUnavailable
               ? (opener) => onopenreplies(m, opener)
               : undefined}
+            onquote={!m.deleted && formatQuote && !composerDisabled
+              ? () => { quoteMessage(m) }
+              : undefined}
             oncopylink={!m.deleted && oncopylink
               ? (opener) => oncopylink(channelId, m, opener)
               : undefined}
+            ontogglesave={!m.deleted && savedMessages && !targetUnavailable
+              ? () => { void savedMessages.toggleSave(channelId, m.id) }
+              : undefined}
             {onnavigate}
+            onopenprofile={!m.deleted && onopenprofile
+              ? (memberId, fallbackName, opener) => onopenprofile(channelId, m, memberId, fallbackName, opener)
+              : undefined}
             onopenreactors={!m.deleted && onopenreactors && !targetUnavailable
               ? (emoji, opener) => onopenreactors(channelId, m, emoji, opener)
               : undefined}
@@ -751,7 +817,7 @@
       placeholder="返信を入力"
       value={composerState.draft}
       error={composerState.composerError}
-      disabled={targetUnavailable || sendDisabled || Boolean(noLiveReplyReason)}
+      disabled={composerDisabled}
       submitDisabled={!canSendReply}
       oninput={(b) => rc.setDraft(b)}
       onsubmit={handleSubmit}

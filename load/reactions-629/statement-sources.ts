@@ -15,8 +15,8 @@ export function statementSources(arm: Arm): ReadonlyMap<string, string> {
 
 // Tokenize the syntax used by the pinned statements. Keep quoted text and operators intact.
 const tokens = (sql: string) => sql.trim().replace(/;$/, '').match(
-  /'(?:[^']|'')*'|"(?:[^"]|"")*"|\$[1-9]\d*|[a-z_][a-z_\d$]*|\d+(?:\.\d+)?|[~!@#%^&|`?+*/<>=:-]+|[^\s]/gi,
-) ?? [];
+  /--[^\r\n]*|'(?:[^']|'')*'|"(?:[^"]|"")*"|\$[1-9]\d*|[a-z_][a-z_\d$]*|\d+(?:\.\d+)?|[~!@#%^&|`?+*/<>=:-]+|[^\s]/gi,
+)?.filter(token => !token.startsWith('--')) ?? [];
 const parameter = /^\$[1-9]\d*$/;
 const literal = /^(?:'|\d|(?:true|false|null)$)/i;
 const collapsedList = '/*, ... */';

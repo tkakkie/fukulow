@@ -94,8 +94,8 @@ export async function createStack(resources: ReturnType<typeof ownership>, snaps
   };
   return {
     db, network, sql, admin, get bytes() { return templateBytes(); },
-    async read(database: string, query: string, signal: AbortSignal) {
-      return (await exec('docker', [...psql(database), '-c', query], {signal, timeout: 4000})).stdout.trim();
+    async read(database: string, query: string, signal: AbortSignal, timeout = 4000) {
+      return (await exec('docker', [...psql(database), '-c', query], {signal, timeout})).stdout.trim();
     },
     async diskFree(signal: AbortSignal) {
       return freeBytes((await exec('docker', diskArgs, {signal, timeout: 3000})).stdout);

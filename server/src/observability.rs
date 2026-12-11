@@ -30,10 +30,10 @@ const REVOCATION_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
 const TARGET: &str = "fukulow";
 pub(crate) const REVOCATION_MEASUREMENT_TARGET: &str = "fukulow_revocation_measurement";
 pub(crate) const RECEIPT_PURGE_MEASUREMENT_TARGET: &str = "fukulow_receipt_purge_measurement";
-static MEASURE_REVOCATIONS: LazyLock<bool> =
-    LazyLock::new(|| std::env::var("FUKULOW_REVOCATION_MEASUREMENT").as_deref() == Ok("1"));
-static MEASURE_RECEIPT_PURGE: LazyLock<bool> =
-    LazyLock::new(|| std::env::var("FUKULOW_RECEIPT_PURGE_MEASUREMENT").as_deref() == Ok("1"));
+static MEASURE_REVOCATIONS: LazyLock<Result<bool, String>> =
+    LazyLock::new(|| measurement_flag("FUKULOW_REVOCATION_MEASUREMENT", false));
+static MEASURE_RECEIPT_PURGE: LazyLock<Result<bool, String>> =
+    LazyLock::new(|| measurement_flag("FUKULOW_RECEIPT_PURGE_MEASUREMENT", false));
 static MEASUREMENT_EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
 static METRICS: LazyLock<Metrics> = LazyLock::new(Metrics::new);
 
@@ -50,8 +50,8 @@ pub fn init() -> Result<(), Box<dyn std::error::Error>> {
     }));
     subscriber(
         std::io::stderr,
-        revocation_measurement_enabled(),
-        *MEASURE_RECEIPT_PURGE,
+        *MEASURE_REVOCATIONS.as_ref().map_err(String::as_str)?,
+        *MEASURE_RECEIPT_PURGE.as_ref().map_err(String::as_str)?,
     )
     .try_init()?;
     Ok(())
@@ -92,7 +92,16 @@ where
 }
 
 pub(crate) fn revocation_measurement_enabled() -> bool {
-    *MEASURE_REVOCATIONS
+    *MEASURE_REVOCATIONS == Ok(true)
+}
+
+fn measurement_flag(name: &str, default: bool) -> Result<bool, String> {
+    match std::env::var(name).as_deref() {
+        Ok("1") => Ok(true),
+        Ok("0") => Ok(false),
+        Err(std::env::VarError::NotPresent) => Ok(default),
+        _ => Err(format!("{name} must be 0 or 1; correct it or unset it")),
+    }
 }
 
 pub(crate) fn measurement_ms() -> f64 {
@@ -419,13 +428,15 @@ tokio::task_local! {
 }
 
 #[cfg(test)]
-pub(crate) async fn test_admission_counts<T>(body: impl Future<Output = T>) -> (T, [u64; 2]) {
+pub(crate) async fn test_admission_counts<T, const N: usize>(
+    kinds: [Admission; N],
+    body: impl Future<Output = T>,
+) -> (T, [u64; N]) {
     let metrics = Arc::new(Metrics::new());
     let result = TEST_ADMISSIONS.scope(metrics.clone(), body).await;
     (
         result,
-        [Admission::WatermarkChannel, Admission::WatermarkGlobal]
-            .map(|kind| metrics.admissions[kind as usize].load(Relaxed)),
+        kinds.map(|kind| metrics.admissions[kind as usize].load(Relaxed)),
     )
 }
 

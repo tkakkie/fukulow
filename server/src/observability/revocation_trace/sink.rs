@@ -18,8 +18,10 @@ pub fn start() -> io::Result<Option<Drain>> {
     if !revocation_measurement_enabled() {
         return Ok(None);
     }
+    let events = super::super::measurement_flag("FUKULOW_REVOCATION_TRACE_EVENTS", true)
+        .map_err(io::Error::other)?;
     let path = std::env::var_os(SINK_ENV).ok_or_else(|| {
-        io::Error::other("FUKULOW_REVOCATION_TRACE_PATH is required for measurement")
+        io::Error::other("FUKULOW_REVOCATION_TRACE_PATH is missing: set it to a new file in a writable directory")
     })?;
     // A new file cannot alias stderr or be an existing FIFO or device.
     let sink = OpenOptions::new()
@@ -28,9 +30,11 @@ pub fn start() -> io::Result<Option<Drain>> {
         .mode(0o600)
         .open(path)
         .map_err(|error| {
-            io::Error::other(format!("could not create {SINK_ENV}: {}", error.kind()))
+            io::Error::other(format!(
+                "Could not create {SINK_ENV} ({}); set it to a new file in a writable directory",
+                error.kind()
+            ))
         })?;
-    let events = std::env::var("FUKULOW_REVOCATION_TRACE_EVENTS").as_deref() != Ok("0");
     let (recorder, thread) = Recorder::start(sink, events)?;
     *crate::lock_ignoring_poison(&RECORDER) = Some(recorder);
     Ok(Some(Drain(thread)))

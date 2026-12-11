@@ -1,7 +1,10 @@
 <script lang="ts">
-  import type { Channel, DmDiscovery, Member, Message, ReactionEmoji, SearchHit } from './api'
+  import type { Channel, DmDiscovery, Member, Message, ReactionEmoji, SavedMessage, SearchHit } from './api'
   import type { MessageEditAdapter } from './message-edit.svelte'
   import type { ReactionsAdapter } from './reactions.svelte'
+  import { formatUnavailableCountNotice } from './saved-messages'
+  import type { SavedMessagesAdapter } from './saved-messages.svelte'
+  import SavedMessagesView from './SavedMessagesView.svelte'
   import DmSendStatus from './DmSendStatus.svelte'
   import { formatAriaLabelWithShortcut } from './keymap-format'
   import type { MentionName } from './mentions'
@@ -19,6 +22,7 @@
   import type { UnreadAdapter } from './unread.svelte'
   import Button from './ui/Button.svelte'
   import ChannelUnavailableBanner from './ui/ChannelUnavailableBanner.svelte'
+  import Dialog from './ui/Dialog.svelte'
   import EmptyState from './ui/EmptyState.svelte'
   import OrganizationUnavailableBanner from './ui/OrganizationUnavailableBanner.svelte'
   import Skeleton from './ui/Skeleton.svelte'
@@ -40,6 +44,8 @@
     currentUnread = null,
     reactions = null,
     messageEdit = null,
+    savedMessages = null,
+    savedOpen = false,
     canDeleteAny = false,
     dmSendDisabled = false,
     activeTopicId = null,
@@ -66,18 +72,21 @@
     members = [],
     resolveSenderName,
     resolveSearchContext = () => '',
+    resolveSavedContext = () => '',
     resolveMentionName,
     searchInputRef = $bindable<HTMLInputElement | HTMLTextAreaElement | null>(null),
     searchResultsHeadingRef = $bindable<HTMLElement | null>(null),
+    savedHeadingRef = $bindable<HTMLElement | null>(null),
     mainHeadingRef = $bindable<HTMLElement | null>(null),
     panelToggleBtn = $bindable<HTMLButtonElement | null>(null),
     composerRef = $bindable<HTMLInputElement | HTMLTextAreaElement | null>(null),
     topicInputRef = $bindable<HTMLInputElement | HTMLTextAreaElement | null>(null),
-    timelineRef = $bindable<{ isPositioning(): boolean } | null>(null),
+    timelineRef = $bindable<{ isPositioning(): boolean; canJumpFirstUnread(): boolean; jumpToFirstUnread(): Promise<boolean>; quoteMessage(message: Message): boolean; insertMention(memberId: string): boolean } | null>(null),
     onsearchinput,
     onsearchsubmit,
     onclosesearch,
     onopensearchresult,
+    onopensaveditem,
     onloadmoresearch,
     onretrysearch,
     onbacktochannels,
@@ -87,8 +96,10 @@
     onmentionrequest,
     onopentopic,
     onopenreplies,
+    formatQuote,
     oncopylink,
     onnavigate,
+    onopenprofile,
     onopenreactors,
     onopenreactionpicker,
     onrequestdelete,
@@ -98,6 +109,8 @@
     onrecheckmembership,
     onswitchorganization,
     onpositioningchange,
+    oncomposerdisabledchange,
+    onfirstunreadavailablechange,
   }: {
     searchState?: SearchState
     searchOpen?: boolean
@@ -114,6 +127,8 @@
     currentUnread?: UnreadAdapter | null
     reactions?: ReactionsAdapter | null
     messageEdit?: MessageEditAdapter | null
+    savedMessages?: SavedMessagesAdapter | null
+    savedOpen?: boolean
     canDeleteAny?: boolean
     dmSendDisabled?: boolean
     activeTopicId?: string | null
@@ -140,18 +155,21 @@
     members?: readonly Member[]
     resolveSenderName?: (senderId: string) => string
     resolveSearchContext?: (hit: SearchHit) => string
+    resolveSavedContext?: (item: SavedMessage) => string
     resolveMentionName?: MentionName
     searchInputRef?: HTMLInputElement | HTMLTextAreaElement | null
     searchResultsHeadingRef?: HTMLElement | null
+    savedHeadingRef?: HTMLElement | null
     mainHeadingRef?: HTMLElement | null
     panelToggleBtn?: HTMLButtonElement | null
     composerRef?: HTMLInputElement | HTMLTextAreaElement | null
     topicInputRef?: HTMLInputElement | HTMLTextAreaElement | null
-    timelineRef?: { isPositioning(): boolean } | null
+    timelineRef?: { isPositioning(): boolean; canJumpFirstUnread(): boolean; jumpToFirstUnread(): Promise<boolean>; quoteMessage(message: Message): boolean; insertMention(memberId: string): boolean } | null
     onsearchinput?: (value: string) => void
     onsearchsubmit?: (value: string) => void
     onclosesearch?: () => void
     onopensearchresult?: (target: SearchTarget) => void
+    onopensaveditem?: (item: SavedMessage) => void
     onloadmoresearch?: () => void
     onretrysearch?: () => void
     onbacktochannels?: () => void
@@ -161,8 +179,10 @@
     onmentionrequest?: () => void
     onopentopic?: (topicId: string) => void
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
+    formatQuote?: (channelId: string, message: Message) => string | null
     oncopylink?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onnavigate?: (target: NavigationTarget) => void
+    onopenprofile?: (channelId: string, message: Message, memberId: string, fallbackName: string | undefined, opener: HTMLElement | null) => void
     onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
     onopenreactionpicker?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onrequestdelete?: (channelId: string, message: Message, senderName: string, afterDelete: () => void, opener?: HTMLElement | null) => void
@@ -172,7 +192,13 @@
     onrecheckmembership?: () => void
     onswitchorganization?: () => void
     onpositioningchange?: (positioning: boolean) => void
+    oncomposerdisabledchange?: (disabled: boolean) => void
+    onfirstunreadavailablechange?: (available: boolean) => void
   } = $props()
+
+  let confirmClearUnavailableOpen = $state(false)
+  let clearUnavailableBtnRef = $state<HTMLButtonElement | null>(null)
+  const savedState = $derived(savedMessages?.state ?? null)
 </script>
 
 <header class="main-card__header">
@@ -201,6 +227,23 @@
           bind:this={searchResultsHeadingRef}
         >
           検索結果
+        </h1>
+      {:else if savedOpen && savedState}
+        <span class="mobile-only">
+          <Button
+            variant="icon"
+            ariaLabel="チャンネル一覧へ戻る"
+            onclick={onbacktochannels}
+          >
+            ‹
+          </Button>
+        </span>
+        <h1
+          class="main-card__title"
+          tabindex="-1"
+          bind:this={savedHeadingRef}
+        >
+          保存済み
         </h1>
       {:else}
         <span class="mobile-only">
@@ -238,7 +281,7 @@
       {/if}
     </div>
     <div class="main-card__header-actions">
-      {#if !searchOpen && selected && currentChannel}
+      {#if !searchOpen && !savedOpen && selected && currentChannel}
         <small class="live-status" data-testid="live-status" data-live={currentLive}>
           {currentLive ? 'リアルタイム接続済み' : 'リアルタイムに接続中…'}
         </small>
@@ -267,6 +310,22 @@
       onopenresult={onopensearchresult}
       onloadmore={onloadmoresearch}
       onretry={onretrysearch}
+    />
+  </div>
+{:else if savedOpen && savedState && savedMessages && onopensaveditem}
+  <div class="main-card__body">
+    <SavedMessagesView
+      {savedState}
+      headingRef={savedHeadingRef}
+      resolveContext={resolveSavedContext}
+      resolveSender={resolveSenderName ?? ((id) => id)}
+      {resolveMentionName}
+      onopenitem={onopensaveditem}
+      onunsave={(channelId, messageId) => { void savedMessages.unsave(channelId, messageId) }}
+      onloadmore={() => { void savedMessages.loadMore() }}
+      onretry={() => savedMessages.retryList()}
+      onclearunavailable={() => { void savedMessages.clearUnavailable() }}
+      {onnavigate}
     />
   </div>
 {:else if selected && currentChannel}
@@ -303,16 +362,48 @@
         />
       </div>
     {/if}
+    {#if savedState?.clearUnavailableNotice && !organizationUnavailable && !currentTimelineUnavailable}
+      <div class="main-card__notice" data-testid="saved-clear-notice">
+        <StatusBanner tone="info" message={savedState.clearUnavailableNotice} />
+      </div>
+    {/if}
+    {#if savedState?.clearUnavailableError && !organizationUnavailable && !currentTimelineUnavailable}
+      <div class="main-card__notice">
+        <StatusBanner tone="danger" role="alert" message={savedState.clearUnavailableError} />
+      </div>
+    {/if}
+    {#if savedState?.actionError && !organizationUnavailable && !currentTimelineUnavailable}
+      <div class="main-card__notice" data-testid="saved-action-error">
+        <StatusBanner tone="danger" role="alert" message={savedState.actionError.message} />
+        {#if savedState.actionError.isLimit && savedState.unavailableCount > 0}
+          <div class="main-card__saved-unavailable">
+            <StatusBanner tone="info" message={formatUnavailableCountNotice(savedState.unavailableCount)} />
+            <div>
+              <Button
+                bind:buttonRef={clearUnavailableBtnRef}
+                variant="secondary"
+                disabled={savedState.clearingUnavailable}
+                onclick={() => { confirmClearUnavailableOpen = true }}
+              >
+                表示できない保存をまとめて解除
+              </Button>
+            </div>
+          </div>
+        {/if}
+      </div>
+    {/if}
     <div class="main-card__timeline">
       {#if activeTopicId && currentTopics}
         {#key `${selected.id}:${activeTopicId}`}
           <TopicView
+            bind:this={timelineRef}
             channel={currentChannel}
             topics={currentTopics}
             replies={currentReplies}
             unread={currentUnread}
             {reactions}
             {messageEdit}
+            {savedMessages}
             {canDeleteAny}
             archived={selectedArchived}
             channelId={selected.id}
@@ -334,8 +425,10 @@
             {onmentionrequest}
             bind:composerRef={composerRef}
             {onopenreplies}
+            {formatQuote}
             {oncopylink}
             {onnavigate}
+            {onopenprofile}
             {onopenreactors}
             {onopenreactionpicker}
             {onrequestdelete}
@@ -344,6 +437,8 @@
             {onrecheckmembership}
             {onswitchorganization}
             {onpositioningchange}
+            {oncomposerdisabledchange}
+            {onfirstunreadavailablechange}
           />
         {/key}
       {:else}
@@ -357,6 +452,7 @@
             unread={currentUnread}
             {reactions}
             {messageEdit}
+            {savedMessages}
             {canDeleteAny}
             {dmSendDisabled}
             channelId={selected.id}
@@ -378,8 +474,10 @@
             bind:topicInputRef={topicInputRef}
             {onopentopic}
             {onopenreplies}
+            {formatQuote}
             {oncopylink}
             {onnavigate}
+            {onopenprofile}
             {onopenreactors}
             {onopenreactionpicker}
             {onrequestdelete}
@@ -387,6 +485,8 @@
             {onrecheckmembership}
             {onswitchorganization}
             {onpositioningchange}
+            {oncomposerdisabledchange}
+            {onfirstunreadavailablechange}
           />
         {/key}
       {/if}
@@ -414,6 +514,21 @@
     <Skeleton rows={4} label="読み込み中" />
   </div>
 {/if}
+
+<Dialog
+  open={confirmClearUnavailableOpen}
+  busy={Boolean(savedState?.clearingUnavailable)}
+  title="表示できない保存をまとめて解除"
+  description="削除されたメッセージや閲覧できなくなったメッセージの保存をまとめて解除します。この操作は取り消せません。"
+  confirmLabel="解除する"
+  cancelLabel="キャンセル"
+  returnFocusFallback={clearUnavailableBtnRef ?? mainHeadingRef}
+  onconfirm={() => {
+    confirmClearUnavailableOpen = false
+    void savedMessages?.clearUnavailable()
+  }}
+  oncancel={() => { confirmClearUnavailableOpen = false }}
+/>
 
 <style>
   .main-card__header {
@@ -504,6 +619,13 @@
   .main-card__notice {
     flex-shrink: 0;
     padding: 0 var(--space-16) var(--space-8);
+    min-width: 0;
+  }
+
+  .main-card__saved-unavailable {
+    display: grid;
+    gap: var(--space-8);
+    margin-top: var(--space-8);
     min-width: 0;
   }
 

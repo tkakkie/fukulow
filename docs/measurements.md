@@ -10,7 +10,7 @@ Raw logs, artifacts and paths outside Git may be gone. [Check](../load/measureme
 
 - **Mac (M5):** development; #689, #519, #426 B7 and Mac-approved plans keep Mac conditions.
 - **Ubuntu (Zen 5/Zen 5c):** formal, default for new series since #796 PASS, no Mac comparison or gate. AC, masked sleep, performance governor, HOST-BUSY, fixed CPU sets, pre/post records. Automatic updates are off. OS, kernel and Docker are updated only between series, then this setup is re-checked and versions are recorded on that update's Issue. Formal series keep the #997 setup (#515 Q5).
-- **#796 PASS:** 3/3 formal runs valid at `2b441bd9`; spread TPS ≤ 0.68 % (limit 5 %), WAL/send ≤ 0.29 % (limit 2 %). [Full record](../load/measurements-archive.md#ubuntu-host-qualification-796-2026-11-25) · [Harness](../load/harness-core/README.md#796-frequency-validity-v3)
+- **#796 PASS:** 3/3 formal runs valid at `2b441bd9`. [Full record](../load/measurements-archive.md#ubuntu-host-qualification-796-2026-11-25) · [Harness](../load/harness-core/README.md#796-frequency-validity-v3)
 - Move series only with fresh Ubuntu baselines and criteria fixed first, never for Mac failures.
 
 ## Topic projection paging (#137)
@@ -83,16 +83,6 @@ Mac probe: `node load/dms-record.ts` with `DM_SOCKETS=10000`. For [formal accept
 
 Run `node load/invite-scan.ts` (Node, Docker, sqlx CLI, Rust). Warm shared Mac, ordered variants, short bursts. [Full record](../load/measurements-archive.md#invite-list-expiry-range-and-organization-locking-303-2026-11-14-jst)
 
-## Search engine and quality comparison (#153)
-
-2026-11-18 JST, frozen v2 at `df13a2c` (#510, #518). At 1,000,000 Messages, 5 concurrent searches and 28 classes, P2 PGroonga passed the measured subset (worst p95 309.9 ms). pg_trgm and pg_bigm missed latency (2568.7 / 1154.9 ms). Micro F1 for split-query/kana-query/literal was 0.830 / 0.829 / 0.639.
-
-Run `node load/search-engines/run.ts` and `node load/search-engines/quality/run.ts` at the frozen manifest. The [selection gate](decisions/process.md#rules-ci-and-ai-process) stays open for P2 security, DMs and deploy/restore. [Full record](../load/measurements-archive.md#search-engine-comparison-p2-definer-at-1m-153-2026-11-18-jst-mac)
-
-## PGroonga Message-send write cost (#153 M1)
-
-2026-11-20 JST at `31118ce`, Mac. **No material impact** on sends at 50–250/s, but at 250/s WAL/send rose 26–29 %, DB growth ~2.5× and peak DB CPU ~1.8×. Search uses d3r instead. [Full record](../load/measurements-archive.md#pgroonga-message-send-write-cost-153-m1-2026-11-20-jst-mac) · [Command and limits](../load/measurements-archive.md#pgroonga-m1-summary-153-moved-2026-12-08)
-
 ## d3r Message search (#689)
 
 2026-11-24 JST, Mac, source `293c6d4f`, manifest `d096806e…`. **Formal PASS at 1M Messages**, worst p95 203.5 ms. Completeness, denials and RLS passed. A custom fixture dump restored to a clean database with matching checksums and verified grants, RLS and terms. Production search stays disabled. The rise in p95 across rounds is tracked under #870. [Formal record](https://github.com/tkakkie/fukulow/issues/689#issuecomment-7119457760)
@@ -105,7 +95,7 @@ At the pinned source, run `node load/search-engines/d3r/run.ts --from-backfill=<
 
 ## Channel log send and replay (#515 slice 5)
 
-Mac-relative, B `b975ffa` vs A `f7fe08a`, harness `df695bc`, separate from #431. Night 1 (2026-11-19 JST) Part A FAIL 4/4. Night 2 (2026-11-20) Part B max accepted/s (≥ 0.90) FAIL hot-17 0.878, many-17 0.885, hot-16000 0.865. PASS many-16000 0.923. Part C REST replay INVALID in all cells. A mostly completed 8–28/1,000 at p95 2.9–4.9 s vs B 1.5–2.0 ms (A regression under investigation). Part D (#137 timeline) `boundary=Some(190000)` PASS at 49.0 ms. `boundary=None` INVALID (B spread 10.8 %). [Record](../load/measurements-archive.md#channel-log-send-and-replay-515-slice-5-2026-11-19-to-2026-11-20-jst-mac)
+Mac-relative, B `b975ffa` vs A `f7fe08a`, harness `df695bc`, separate from #431. Part A FAIL 4/4 (night 1). Part B max accepted/s (≥ 0.90) FAIL 3/4, PASS many-16000. Part C REST replay INVALID in all cells. Part D `boundary=Some(190000)` PASS, `boundary=None` INVALID. [Record](../load/measurements-archive.md#channel-log-send-and-replay-515-slice-5-2026-11-19-to-2026-11-20-jst-mac)
 
 Build, then run each night: `node load/slice5/run.ts --help`.
 
@@ -113,31 +103,15 @@ Mac diagnostics only. Night 3 stands (3 FAIL, 1 INVALID). [515-replay steps](../
 
 [#621 diagnostic WAL attribution and index-cost reproduction](../load/sql-probes/515-send/README.md#diagnostic-relation-wal-621).
 
-## Unread candidate bounds (#355)
-
-2026-11-16 JST (PR #448). Against `1662d5d`, Auto execution fell 0.178 → 0.117 ms for visible list and 5.477 → 3.677 ms for counts. Evidence for [bounding the grant lookup and materializing Topic candidates](decisions/messages.md#topics-replies-and-unread-planned-spec-p1-p8).
-
-Use `load/hot-plans/seed.sql` and `EXPLAIN (ANALYZE, BUFFERS)` on the before/after prepared SQL as `fukulow_app`, with JIT off in a read-only repeatable-read transaction. Warm shared Mac, overlapping medians, no accepted Mentions or sends. [Full record](../load/measurements-archive.md#unread-candidate-bounds-355-2026-11-16-jst)
-
 ## Unread counts probe (#519 A3, Mac, diagnostic)
 
-2026-11-23 JST. Stop rule only (no gate). Step 1 read p95 (current → final, ms) was 5.701 → 2.104 at cut 75, 9.155 → 2.439 at 150, 18.453 → 2.818 at 575 and 58.435 → 5.130 at 2150. Sends STOP. Median tps ratios were 0.898 send-only and 0.806 with the #820 UPDATE-first migration (limit 0.90). Median WAL/send ratios were 1.190 and 1.125 (limit 1.20). [Harness steps](../load/sql-probes/519-unread-counts/README.md#10-step-1-final-design-finalts) · [§14 record](https://github.com/tkakkie/fukulow/issues/519#issuecomment-7196020998) · [Ubuntu continuation](https://github.com/tkakkie/fukulow/issues/519#issuecomment-7117805873)
+2026-11-23 JST. Stop rule only (no gate). Step 1 read p95 (current → final) fell 5.701 → 2.104 ms at cut 75 and 58.435 → 5.130 ms at 2150. Sends STOP: median tps ratios 0.898 send-only, 0.806 with #820 (limit 0.90); WAL/send 1.190 / 1.125 (limit 1.20). [Harness steps](../load/sql-probes/519-unread-counts/README.md#10-step-1-final-design-finalts) · [§14 record](https://github.com/tkakkie/fukulow/issues/519#issuecomment-7196020998) · [Ubuntu continuation](https://github.com/tkakkie/fukulow/issues/519#issuecomment-7117805873)
 
 **H3 list counts (Ubuntu, diagnostic):** 2026-12-04, `8f7e3c91`, warm, one run. Plain median 7.99 → 2.670 ms. [Steps, conditions, raw data](../load/sql-probes/519-unread-counts/README.md#stored-h3-run-2026-12-04), SHA-256 `f5318cdb…`, until 2027-12-04 or while cited.
 
-## Lazy Topic read positions (#403, Mac)
-
-2026-11-28, `0d6ce046`, DB only, warm, 3 repeats. Lazy cut write time 28–36 % to over 99 % but slowed counts (10,000 Topics, reactivate: 534 → 12,085 ms). **Not adopted (2026-12-02):** eager and grant-time `initial_seq` stay. Write growth: #1330. [Record](../load/measurements-archive.md#lazy-topic-read-positions-403-2026-11-28-mac)
-
-## Bounded fan-out candidates (#354)
-
-2026-11-16 JST. Against `1662d5d`, forced Generic `access_rows` at 1,000 candidates fell 296.334 → 2.561 ms and `member_access` at 1,024 fell 84.613 → 1.981 ms, with more shared hits. Evidence for [bounding fan-out](decisions/realtime.md#real-time-delivery).
-
-Run `node load/hot-plans/fanout.ts <container> <database> <out>` on `load/hot-plans/seed.sql`. Warm Mac, no DMs or sends. Measured three five-pass rounds. Current harness takes 15 passes. [Full record](../load/measurements-archive.md#bounded-fan-out-candidates-354-2026-11-16-jst)
-
 ## Rust/wasm sync core (#466, #487)
 
-2026-11-21. [Rust/wasm default](decisions/web.md#web-client) accepted despite throttled cold `/` Timeline p95 +16% (#466, `d2fc5ea`). #487 (`c02e1a78`): `step()` p95 426 → 346 µs, 100 msg/s p95 1.94 → 1.70 ms, 18.19 → 18.35 MiB. #489 (2026-12-03, vs TS core `117e75a1`, cross-harness): steady **MISSED** 15.74 vs 11.47 MiB (+37.2%, limit +10%), rest MET/PASS; PR 1273 −0.30 MiB ([record](../load/measurements-archive.md#wasm-memory-re-measurement-489-2026-12-03-mac)). #954 preload (#962) MISSED, early list (#978) MET ([records](../load/measurements-archive.md#wasm-preload-954-2026-11-25)). #488 Map MISSED (`ff681721`); fix `3482ee02` met gates (`step()` p50 +1.0%, bulk −6 to −17%) ([record](../load/measurements-archive.md#wasm-merge-map-488-2026-11-27-mac)). #727 receive path S1/S2 NOT MET ([record](../load/measurements-archive.md#js--wasm-receive-path-727-2026-11-28-mac)).
+2026-11-21. [Rust/wasm default](decisions/web.md#web-client) accepted despite throttled cold `/` Timeline p95 +16% (#466, `d2fc5ea`). #487 (`c02e1a78`): `step()` p95 426 → 346 µs. Latest memory, #489 (2026-12-03, vs TS core `117e75a1`): steady **MISSED** 15.74 vs 11.47 MiB (+37.2%, limit +10%) ([record](../load/measurements-archive.md#wasm-memory-re-measurement-489-2026-12-03-mac)).
 
 Mac, Node 26.13.1. [Commands and record](../load/measurements-archive.md#rustwasm-sync-core-typed-deltas-487-2026-11-21-jst-mac)
 
@@ -153,25 +127,17 @@ Run `node load/pool-before-after.ts --out <dir>` at `ee36849` with the external 
 
 Run `load/reply-counts-run.ts --formal`. Warm loopback on shared Mac, no writes, subscribers or proxy/TLS. [Command and record](../load/measurements-archive.md#reply-count-http-p95-verification-409-2026-11-18-jst)
 
-## Revocation hold retry bursts (#592)
-
-2026-11-21 JST, `2bad2c7d`, send time (#622): `recheck` 4,096 ×3 PASS, 24/24 sends matched each, 0 in fault. 2026-11-20 4096 FAIL kept. Maintainer: backoff acceptable (≤ 4 holds; high counts: #668), no jitter.
-
-Run `node load/revocation-burst.ts --out <dir>`. [Record](../load/measurements-archive.md#revocation-hold-send-time-rerun-592-2026-11-21-jst-mac)
-
 ## Sign-in burst owner impact (#756, #359)
 
-2026-11-23 JST, server `b4796346`, harness `4e4b4b8b`: **aggregate PASS** (A0, B1–B5, C1, C2 ×3). One IP, 16 wrong passwords at 3 window opens: 5×401 each, 3 waiters on X's row (4 once, within 1 ms log stamps), waits 12.6–60.8 ms. Owner password change/revoke-others 39/39 204, ≤ 105.3 ms (C2 bound ≥ 205.9). 90/91 B1 owner sign-ins 429 (#757). Limits: no multi-IP attack, one Mac, 3 runs, clock ≤ ±1.52 ms, 10 ms `deadlock_timeout` logging; rehearsal B4 miss is no evidence.
+2026-11-23 JST, server `b4796346`, harness `4e4b4b8b`: **aggregate PASS** (A0, B1–B5, C1, C2 ×3). One IP, 16 wrong passwords at 3 window opens: 5×401 each, waits 12.6–60.8 ms. Owner password change/revoke-others 39/39 204, ≤ 105.3 ms (C2 bound ≥ 205.9). 90/91 B1 Owner sign-ins 429 (#757). Limits: no multi-IP attack, one Mac, 3 runs, clock ≤ ±1.52 ms.
 
 Run `node load/signin-owner-burst.ts --recorded` ×3 and its `-aggregate.ts`. [Record](../load/measurements-archive.md#sign-in-burst-owner-impact-756-359-2026-11-23-jst-mac)
 
 ## First display `/startup` (#955)
 
-2026-11-30 Mac: **INCONCLUSIVE**: T1, T3 MET, T2 15/16 (`/` throttled warm FCP +8 [4, 12] ms > 11.8). Risk [accepted](decisions/api.md#api-contract). [Record](../load/measurements-archive.md#955-first-display-ab-2026-11-30-mac)
+2026-11-30 Mac: **INCONCLUSIVE** (T2 15/16, throttled warm FCP +8 ms, [accepted](decisions/api.md#api-contract)). [Record](../load/measurements-archive.md#955-first-display-ab-2026-11-30-mac)
 
-#1173 slow/failing `/startup` (2026-12-04 Mac): C1, C2, C4, C5 MET; **C3 NOT MET 16/20** (D3, D4, T1; D1, D2 unthrottled); defect #1367. T1 p50 10.1–11.4 s vs B 0.13–1.67 s. [Record](../load/measurements-archive.md#slow-or-failing-startup-1173-2026-12-04-mac)
-
-#1184 Organization switch **MET**: p50 −181/−707 ms at 80/250 ms RTT. Old path +12–17 ms accepted (#1043).
+#1173 slow/failing `/startup` (2026-12-04 Mac): **C3 NOT MET 16/20**, other criteria MET; defect #1367. [Record](../load/measurements-archive.md#slow-or-failing-startup-1173-2026-12-04-mac)
 
 Before formal first-paint runs, gate rehearsals with `node web/scripts/first-paint-eligibility.ts <results.json>...` or, for #1367 rev 5, `node web/scripts/first-paint-startup-gate.ts --reh <rehearsal-dir>`.
 
@@ -197,3 +163,6 @@ Run `load/conn-setup/queue.ts`, then `load/launch.ts`. [Record](../load/measurem
 - [DM Q4 offered work and overhead](../load/measurements-archive.md#dm-q4-concurrent-offered-work-evidence-151-2026-11-15) (procedure, `load/dms-formal-run.ts`).
 - [Proxy comparison](../load/measurements-archive.md#proxy-comparison-harness-469-part-3--results-pending) (pending).
 - [Precompressed web assets](../load/measurements-archive.md#precompressed-web-asset-transfer-486-2026-11-17-jst) cut Wasm 131,573 → 103,813 B with [Brotli sidecars](decisions/auth.md#auth-accounts-and-tenancy).
+- [Lazy Topic read positions](../load/measurements-archive.md#lazy-topic-read-positions-403-2026-11-28-mac) (#403): not adopted, Eager stays; write growth: #1330.
+- [Revocation hold retry bursts](../load/measurements-archive.md#revocation-hold-send-time-rerun-592-2026-11-21-jst-mac) (#592): send-time rerun PASS; backoff acceptable at ≤ 4 holds, no jitter; high counts unverified (#668).
+- RLS mitigations (adopted): [Unread candidate bounds](../load/measurements-archive.md#unread-candidate-bounds-355-2026-11-16-jst) (#355), [bounded fan-out candidates](../load/measurements-archive.md#bounded-fan-out-candidates-354-2026-11-16-jst) (#354).

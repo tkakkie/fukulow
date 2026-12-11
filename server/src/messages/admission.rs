@@ -1,4 +1,4 @@
-use super::MessageError;
+use super::{MessageError, fifo};
 use crate::observability::{
     Admission as Rejection, admission,
     watermark_timing::{Caller, Outcome, Scope, Timer},
@@ -16,8 +16,12 @@ use tokio::{
 use uuid::Uuid;
 
 type ChannelKey = (Uuid, Uuid);
+#[cfg(test)]
+pub(super) static BEFORE_SEND_WAITER_RELEASE: crate::test_support::Gates<ChannelKey> =
+    crate::test_support::Gates::new();
+
 const ADMISSION_WAIT: Duration = Duration::from_secs(1);
-const SEND_ADMISSION_WAIT: Duration = Duration::from_secs(30);
+pub(super) const SEND_ADMISSION_WAIT: Duration = Duration::from_secs(30);
 pub(super) const CHANNEL_QUEUE_CAP: usize = 256;
 pub(super) const GLOBAL_QUEUE_CAP: usize = 2_048;
 pub(super) const WORK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -51,33 +55,71 @@ struct Queued {
 pub(super) struct SendWaiter {
     admission: Arc<Admission>,
     key: ChannelKey,
+    fifo: Option<fifo::Ticket>,
 }
 
 impl SendWaiter {
+    pub(super) fn key(&self) -> ChannelKey {
+        self.key
+    }
+
+    pub(super) fn enqueue(&mut self, dispatcher: &Arc<fifo::Dispatcher>) {
+        self.fifo = Some(dispatcher.enqueue(self.key));
+    }
+
+    pub(super) fn mark_move(&mut self) {
+        if let Some(turn) = &mut self.fifo {
+            turn.mark_move();
+        }
+    }
+
     pub(super) async fn acquire(self) -> Result<SendPermit, MessageError> {
         self.enter_channel().await?.admit().await
     }
 
-    pub(super) async fn enter_channel(self) -> Result<SendLane, MessageError> {
-        // Wait outside the pool for as long as the former pool acquire budget.
-        let deadline = Instant::now() + SEND_ADMISSION_WAIT;
-        let mut permit = self.admission.channel_permit(self.key);
-        permit
-            .acquire_channel(None, deadline)
-            .await
-            .map_err(|_| MessageError::AdmissionRejected)?;
+    pub(super) async fn enter_channel(mut self) -> Result<SendLane, MessageError> {
+        let (permit, deadline, idle) = if let Some(ticket) = &mut self.fifo {
+            ticket.enter().await?;
+            (None, ticket.deadline(), Some(ticket.idle()))
+        } else {
+            // Wait outside the pool for as long as the former pool acquire budget.
+            let deadline = Instant::now() + SEND_ADMISSION_WAIT;
+            let mut permit = self.admission.channel_permit(self.key);
+            permit
+                .acquire_channel(None, deadline)
+                .await
+                .map_err(|_| MessageError::AdmissionRejected)?;
+            (Some(permit), deadline, None)
+        };
         Ok(SendLane {
+            admission: self.admission.clone(),
+            key: self.key,
             permit,
             deadline,
-            _queued: self,
+            idle,
+            queued: Some(self),
         })
+    }
+
+    pub(super) fn group_lane(&self, deadline: Instant, turn: &fifo::Ticket) -> SendLane {
+        SendLane {
+            admission: self.admission.clone(),
+            key: self.key,
+            permit: None,
+            deadline,
+            idle: Some(turn.idle()),
+            queued: None,
+        }
     }
 }
 
 pub(super) struct SendLane {
-    permit: Permit,
+    admission: Arc<Admission>,
+    key: ChannelKey,
+    permit: Option<Permit>,
     deadline: Instant,
-    _queued: SendWaiter,
+    idle: Option<fifo::Idle>,
+    queued: Option<SendWaiter>,
 }
 
 impl SendLane {
@@ -85,22 +127,68 @@ impl SendLane {
         self.deadline
     }
 
-    pub(super) async fn admit(mut self) -> Result<SendPermit, MessageError> {
-        self.permit
+    pub(super) fn is_ordered(&self) -> bool {
+        self.permit.is_none()
+    }
+
+    pub(super) fn records_expiry(&self) -> bool {
+        // The batch records expiry for each collected job.
+        self.queued.is_some()
+    }
+
+    pub(super) async fn admit(self) -> Result<SendPermit, MessageError> {
+        self.admit_with(None).await
+    }
+
+    pub(super) async fn admit_with(
+        mut self,
+        group: Option<&fifo::Ticket>,
+    ) -> Result<SendPermit, MessageError> {
+        // FIFO owns the Channel during preparation without taking its semaphore.
+        let mut permit = match self.permit.take() {
+            Some(permit) => permit,
+            None => {
+                let mut permit = self.admission.channel_permit(self.key);
+                permit.record_rejections = self.records_expiry();
+                permit
+                    .acquire_channel(None, self.deadline)
+                    .await
+                    .map_err(|_| MessageError::AdmissionRejected)?;
+                permit.hold = group
+                    .or_else(|| self.queued.as_ref().and_then(|waiter| waiter.fifo.as_ref()))
+                    .map(fifo::Ticket::hold);
+                drop(self.idle.take());
+                permit
+            }
+        };
+        permit
             .acquire_global(None, self.deadline)
             .await
             .map_err(|_| MessageError::AdmissionRejected)?;
         if Instant::now() >= self.deadline {
-            admission(Rejection::SendGlobal);
+            if permit.record_rejections {
+                admission(Rejection::SendGlobal);
+            }
             return Err(MessageError::AdmissionRejected);
         }
-        // The queue reservation ends here, while both execution slots stay held.
-        Ok(SendPermit(self.permit))
+        // Reservations end at admission. Group reservations are owned by the
+        // dispatcher and are settled individually before the checkout.
+        Ok(SendPermit {
+            permit,
+            _turn: self.queued.as_mut().and_then(|waiter| waiter.fifo.take()),
+        })
     }
 }
 
 impl Drop for SendWaiter {
     fn drop(&mut self) {
+        #[cfg(test)]
+        if let Some(gate) = BEFORE_SEND_WAITER_RELEASE.take(&self.key) {
+            tokio::runtime::Handle::current().block_on(async {
+                let _ = tokio::time::timeout(Duration::from_secs(10), gate.pause()).await;
+            });
+        }
+        drop(self.fifo.take());
         let mut queued = lock_ignoring_poison(&self.admission.queued);
         queued.total -= 1;
         if let Some(count) = queued.channels.get_mut(&self.key) {
@@ -120,27 +208,38 @@ struct Slots {
 struct Permit {
     admission: Arc<Admission>,
     key: ChannelKey,
+    record_rejections: bool,
+    hold: Option<fifo::Hold>,
     slots: Option<Arc<Slots>>,
     channel: Option<OwnedSemaphorePermit>,
     global: Option<OwnedSemaphorePermit>,
 }
 
-pub(super) struct SendPermit(Permit);
+pub(super) struct SendPermit {
+    permit: Permit,
+    // Release the physical permits before the next FIFO head can run.
+    _turn: Option<fifo::Ticket>,
+}
 
 pub(super) struct CheckedOutSendPermit {
-    _permit: Permit,
+    _permit: SendPermit,
 }
 
 impl SendPermit {
+    #[cfg(test)]
+    pub(super) fn take_turn(&mut self) -> Option<fifo::Ticket> {
+        self._turn.take()
+    }
+
     pub(super) async fn checkout(
         self,
     ) -> Result<(crate::database::Checkout, CheckedOutSendPermit), sqlx::Error> {
         let connection = crate::database::acquire_from(
-            &self.0.admission.send_admitted,
+            &self.permit.admission.send_admitted,
             crate::database::PoolKind::SendAdmitted,
         )
         .await?;
-        Ok((connection, CheckedOutSendPermit { _permit: self.0 }))
+        Ok((connection, CheckedOutSendPermit { _permit: self }))
     }
 }
 
@@ -149,6 +248,25 @@ pub(super) struct WatermarkPermit {
 }
 
 impl Admission {
+    pub(super) async fn retry_send_in_turn(
+        self: &Arc<Self>,
+        key: ChannelKey,
+        deadline: Instant,
+        turn: &fifo::Ticket,
+    ) -> Result<SendPermit, InternalError> {
+        let mut permit = self.channel_permit(key);
+        permit.acquire_channel(None, deadline).await?;
+        permit.hold = Some(turn.hold());
+        permit.acquire_global(None, deadline).await?;
+        if Instant::now() >= deadline {
+            return Err(InternalError::Deadline);
+        }
+        Ok(SendPermit {
+            permit,
+            _turn: None,
+        })
+    }
+
     pub(super) async fn close_admitted_pool(&self) {
         self.send_admitted.close().await;
     }
@@ -180,6 +298,13 @@ impl Admission {
     #[cfg(test)]
     pub(super) fn available_permits(&self) -> usize {
         self.send.available_permits() + self.watermark.available_permits()
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_channel_send_held(&self, organization: Uuid, channel: Uuid) -> bool {
+        lock_ignoring_poison(&self.channels)
+            .get(&(organization, channel))
+            .is_some_and(|slots| slots.send.available_permits() == 0)
     }
 
     #[cfg(test)]
@@ -237,6 +362,7 @@ impl Admission {
         Ok(SendWaiter {
             admission: self.clone(),
             key,
+            fifo: None,
         })
     }
 
@@ -315,6 +441,8 @@ impl Admission {
         Permit {
             admission: self.clone(),
             key,
+            record_rejections: true,
+            hold: None,
             slots: Some(slots),
             channel: None,
             global: None,
@@ -342,7 +470,7 @@ impl Permit {
         let acquired = acquire(
             self.channel_slots(send)?,
             deadline,
-            rejection,
+            self.record_rejections.then_some(rejection),
             caller,
             Scope::Channel,
         )
@@ -373,7 +501,14 @@ impl Permit {
         } else {
             Rejection::WatermarkGlobal
         };
-        let acquired = acquire(global, deadline, rejection, caller, Scope::Global).await;
+        let acquired = acquire(
+            global,
+            deadline,
+            self.record_rejections.then_some(rejection),
+            caller,
+            Scope::Global,
+        )
+        .await;
         #[cfg(test)]
         if !send && acquired.is_err() {
             probe::refused("global_rejection");
@@ -388,7 +523,7 @@ impl Permit {
 async fn acquire(
     semaphore: &Arc<Semaphore>,
     deadline: Instant,
-    rejection: Rejection,
+    rejection: Option<Rejection>,
     caller: Option<Caller>,
     scope: Scope,
 ) -> Result<OwnedSemaphorePermit, InternalError> {
@@ -404,7 +539,9 @@ async fn acquire(
     match result {
         Ok(Ok(permit)) => Ok(permit),
         _ => {
-            admission(rejection);
+            if let Some(rejection) = rejection {
+                admission(rejection);
+            }
             Err(InternalError::Saturated)
         }
     }
@@ -423,6 +560,8 @@ impl Drop for Permit {
         {
             channels.remove(&self.key);
         }
+        drop(channels);
+        drop(self.hold.take());
     }
 }
 

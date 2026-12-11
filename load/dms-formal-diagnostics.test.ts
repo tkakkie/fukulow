@@ -171,6 +171,7 @@ test('only SSH pool-overhead runs build the baseline image during measurement se
 
 test('Ubuntu requires the existing restore reserve on both mounted volumes after DB stop', async t => {
   const {directory,write,records}=fixture(t);
+  const probeRemovals:string[][]=[],copyRemovals:string[][]=[];
   fakeAvailable(t,120);
   for (const [output, copies] of [
     ['100 1073741824\n100 1073741824\n',1],
@@ -190,6 +191,8 @@ test('Ubuntu requires the existing restore reserve on both mounted volumes after
           assert.equal(args[args.indexOf('--cpuset-cpus')+1],cpus);
         }
         if (args[0]==='inspect')return args.includes('{{.State.Running}}')?'true\n':inspect+'\n';
+        if (args[0]==='ps')return 'space-id';
+        if (args[0]==='rm')probeRemovals.push(args);
         return args[0]==='start'?output:'';
       },
       exec:async ({args})=>{
@@ -197,6 +200,8 @@ test('Ubuntu requires the existing restore reserve on both mounted volumes after
           assert.equal(args[args.indexOf('--cpuset-cpus')+1],cpus);
           copied++;
         }
+        if (args[0]==='ps')return {code:0,stdout:'copy-id'};
+        if (args[0]==='rm')copyRemovals.push(args);
         return {code:0,stdout:args[0]==='inspect'?args.includes('{{.State.Running}}')?'true':inspect:''};
       },
     });
@@ -204,6 +209,8 @@ test('Ubuntu requires the existing restore reserve on both mounted volumes after
     else await assert.rejects(restore,/Storage headroom (insufficient|unreadable)/);
     assert.equal(copied,copies);
   }
+  assert.deepEqual(probeRemovals,Array(3).fill(['rm','-fv',config.id+'-space-4']));
+  assert.deepEqual(copyRemovals,[['rm','-fv',config.id+'-copy-4']]);
   assert.deepEqual(records().map(record=>record.snapshotFreeBytes),[100*GiB,99*GiB,100*GiB]);
   for(const helper of ['space','copy'])assert.deepEqual(JSON.parse(fs.readFileSync(`${directory}/placement-${helper}-4.json`,'utf8')).effective,placementFixture('server').effective);
 });
@@ -223,7 +230,7 @@ test('Ubuntu restore preserves a placement failure through both Docker cleanup a
       }
       if(args[0]==='ps')return 'container-id';
       if(args[0]==='rm') {
-        assert.deepEqual(args,['rm','-f',config.id+'-space-4']);
+        assert.deepEqual(args,['rm','-fv',config.id+'-space-4']);
         removals.push(signal);
         throw new DOMException('Cleanup timed out','AbortError');
       }

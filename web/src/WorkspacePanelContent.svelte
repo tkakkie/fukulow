@@ -2,6 +2,7 @@
   import type { Channel, DmDiscovery, Member, Message, ReactionEmoji } from './api'
   import type { MessageEditAdapter } from './message-edit.svelte'
   import type { ReactionsAdapter } from './reactions.svelte'
+  import type { SavedMessagesAdapter } from './saved-messages.svelte'
   import type { TimelineSearchVisit } from './timeline-send'
   import type { channelMembersAdapter } from './channel-members.svelte'
   import ChannelMembers from './ChannelMembers.svelte'
@@ -23,6 +24,7 @@
   let {
     mode,
     activeTab,
+    organizationId,
     selected,
     currentChannel = null,
     currentTopics = null,
@@ -30,6 +32,7 @@
     currentUnread = null,
     reactions = null,
     messageEdit = null,
+    savedMessages = null,
     canDeleteAny = false,
     dmSendDisabled = false,
     channelMemberModel,
@@ -54,11 +57,14 @@
     resolveSenderName,
     resolveMentionName,
     replyComposerRef = $bindable<HTMLInputElement | HTMLTextAreaElement | null>(null),
+    replyPanelRef = $bindable<{ quoteMessage(message: Message): boolean; insertMention(memberId: string): boolean } | null>(null),
     onannounce,
     onmentionrequest,
     onopenreplies,
+    formatQuote,
     oncopylink,
     onnavigate,
+    onopenprofile,
     onopenreactors,
     onopenreactionpicker,
     onrequestdelete,
@@ -72,9 +78,11 @@
     onrename,
     onarchive,
     onrestore,
+    oncomposerdisabledchange,
   }: {
     mode: 'reply' | 'tabs'
     activeTab: PanelTabId
+    organizationId?: string
     selected?: Channel | DmDiscovery
     currentChannel?: ChannelSync | null
     currentTopics?: TopicsAdapter | null
@@ -82,6 +90,7 @@
     currentUnread?: UnreadAdapter | null
     reactions?: ReactionsAdapter | null
     messageEdit?: MessageEditAdapter | null
+    savedMessages?: SavedMessagesAdapter | null
     canDeleteAny?: boolean
     dmSendDisabled?: boolean
     channelMemberModel?: ReturnType<typeof channelMembersAdapter>
@@ -106,11 +115,14 @@
     resolveSenderName?: (senderId: string) => string
     resolveMentionName?: MentionName
     replyComposerRef?: HTMLInputElement | HTMLTextAreaElement | null
+    replyPanelRef?: { quoteMessage(message: Message): boolean; insertMention(memberId: string): boolean } | null
     onannounce?: (message: string) => void
     onmentionrequest?: () => void
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
+    formatQuote?: (channelId: string, message: Message) => string | null
     oncopylink?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onnavigate?: (target: NavigationTarget) => void
+    onopenprofile?: (channelId: string, message: Message, memberId: string, fallbackName: string | undefined, opener: HTMLElement | null) => void
     onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
     onopenreactionpicker?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onrequestdelete?: (channelId: string, message: Message, senderName: string, afterDelete: () => void, opener?: HTMLElement | null) => void
@@ -124,6 +136,7 @@
     onrename: (name: string) => Promise<string | null>
     onarchive: () => Promise<string | null>
     onrestore: () => Promise<string | null>
+    oncomposerdisabledchange?: (disabled: boolean) => void
   } = $props()
 
   const channelUnavailable = $derived(organizationUnavailable || currentTimelineUnavailable)
@@ -132,11 +145,13 @@
 {#if mode === 'reply'}
   {#if currentReplies && currentChannel && selected && activeReplyMessageId}
     <ReplyPanel
+      bind:this={replyPanelRef}
       channel={currentChannel}
       replies={currentReplies}
       topics={currentTopics}
       {reactions}
       {messageEdit}
+      {savedMessages}
       {canDeleteAny}
       {dmSendDisabled}
       {moveChain}
@@ -161,8 +176,10 @@
       {members}
       {onmentionrequest}
       {onopenreplies}
+      {formatQuote}
       {oncopylink}
       {onnavigate}
+      {onopenprofile}
       {onopenreactors}
       {onopenreactionpicker}
       {onrequestdelete}
@@ -170,6 +187,7 @@
       {ongoToChannelList}
       {onrecheckmembership}
       {onswitchorganization}
+      {oncomposerdisabledchange}
     />
   {:else if replyTargetStatus === 'loading'}
     <Skeleton rows={3} label="返信のつながりを読み込み中" />
@@ -187,14 +205,16 @@
     />
   {/if}
 {:else if activeTab === 'topics'}
-  {#if currentTopics && selected}
+  {#if currentTopics && selected?.kind === 'channel'}
     <TopicList
+      {organizationId}
       {resolveMentionName}
       topics={currentTopics}
       unread={currentUnread}
       channelId={selected.id}
       {activeTopicId}
       unavailable={channelUnavailable}
+      revoked={Boolean(currentChannel?.revoked)}
       {onselecttopic}
       onstartnewtopic={channelUnavailable || sendDisabled ? undefined : onstartnewtopic}
     />

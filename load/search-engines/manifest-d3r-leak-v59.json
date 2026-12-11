@@ -1,5 +1,5 @@
 {
-  "sha256": "10ed285ebee11e6298e25dbe0e6877b16ba22fc41f813f179daba4452d04130c",
+  "sha256": "add2f34f03a1c0fba90a3078ab041f5336add6d818c395fa40890b61ecc14b54",
   "frozen": {
     "version": 59,
     "schemaCommit": "66e6e266477b1a860358b1d735ad271e7d4f6489",
@@ -135,7 +135,7 @@
     "sourceHashes": [
       {
         "path": ".gitattributes",
-        "sha256": "e1dc5629b3b2b4a32b061c772d8f2dba00a63f3766e55098a2797c40dce62e81"
+        "sha256": "e96d23e2a7448c2f81d805693f44b911683e398e48c13efd449bae55bb6c9568"
       },
       {
         "path": ".node-version",
@@ -299,11 +299,11 @@
       },
       {
         "path": "load/search-engines/d3r/manifest.ts",
-        "sha256": "69ba78c8f7e2bf368dc106fb51daaef12c849a5294052dcce000ef0746e5345a"
+        "sha256": "ed42d7642ffccf9cd0d9c509481799a825d1a1cae1ef21357fbbb5c26bbcc4ae"
       },
       {
         "path": "load/search-engines/d3r/path.ts",
-        "sha256": "9fb976932a2bf67cab013f6b874d2e4d2c0773b90867e78da89b21880450f1c4"
+        "sha256": "a6fe707da1b0eea6f27898315e9b1517357a29e694e9eb6c992ea7e12da56cad"
       },
       {
         "path": "load/search-engines/d3r/rls.ts",
@@ -343,7 +343,7 @@
       },
       {
         "path": "load/search-engines/manifest.ts",
-        "sha256": "10d7cd562cd66386229f0831d76e04d6a00709189d422f62e26be31bd35b23f8"
+        "sha256": "fabcb85d22d55d4abccc7a9d5d1badaf35add52eb21890a9dd37061a7f85c9f9"
       },
       {
         "path": "load/search-engines/pgroonga.sql",
@@ -391,7 +391,7 @@
       },
       {
         "path": "load/search-engines/summarize.ts",
-        "sha256": "8eb8bb73db2e5a4752bc52f3fc555432c0d15e2b09f12347df58199444bd3ca2"
+        "sha256": "30eedc896f953bd124e26f0a7516d77e58f13a6077a2aa4e59aba3bce119eee3"
       },
       {
         "path": "load/search-engines/trgm.sql",
@@ -587,7 +587,7 @@
       },
       {
         "path": "server/src/auth.rs",
-        "sha256": "0e30f98500b305c21fd6f29e4f6640482b0cf1f5559a10abebd91468f13c7a3f"
+        "sha256": "f3e0c067be62a579363fa8cfccddf801f1f64149b12036bfef682b52a16020e1"
       },
       {
         "path": "server/src/auth/authorization.rs",
@@ -611,7 +611,7 @@
       },
       {
         "path": "server/src/auth/organization_auth.rs",
-        "sha256": "d99ae890ac5769f3c558c3e695b133f7484b069f9606c2bf620eed5b0cb33a78"
+        "sha256": "bb048c0cbb55819fe34a1bc28312ed9868da9bc48c49d7535da1f8fef416e4ce"
       },
       {
         "path": "server/src/auth/organizations.rs",
@@ -619,11 +619,11 @@
       },
       {
         "path": "server/src/channels.rs",
-        "sha256": "f5c4428d09221c776a9acef0d2cf2ea632f30611178cfcc748a94e437ec8d81c"
+        "sha256": "c240bc4c9732cf65cd25a4922735d5be7a0d2c0c5890600b99d992f1ae34c155"
       },
       {
         "path": "server/src/channels/visibility.rs",
-        "sha256": "094d87f326d7550649a317094e3d68d4780f1654ac5af3aaf980cd8167b47b9f"
+        "sha256": "843e7e6f5fc0a300c3e67d17258d652bd45463ab326efe642b9c2f8cb2973979"
       },
       {
         "path": "server/src/database/context.rs",

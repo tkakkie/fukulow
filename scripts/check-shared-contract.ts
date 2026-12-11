@@ -54,6 +54,7 @@ export const sharedCodes: Record<string, ('core' | 'web')[]> = {
   reaction_limit: ['web'],
   reaction_writes_disabled: ['web'],
   reply_chain_not_found: ['web'],
+  saved_message_limit: ['web'],
   search_query_too_short: ['web'],
   search_timeout: ['web'],
   search_unavailable: ['web'],

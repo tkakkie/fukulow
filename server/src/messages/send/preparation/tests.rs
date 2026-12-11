@@ -208,6 +208,15 @@ async fn cancelled_preparation_keeps_reservations_until_worker_stops() {
 
 #[tokio::test]
 async fn panicking_preparation_releases_reservations_without_unknown_commit_credit() {
+    preparation_panic(false).await;
+}
+
+#[tokio::test]
+async fn fifo_panicking_preparation_releases_the_head_and_memory() {
+    preparation_panic(true).await;
+}
+
+async fn preparation_panic(fifo: bool) {
     let prep = Preparation::default();
     let admission = Admission::for_test(4, 8);
     let work = Work::default();
@@ -215,7 +224,15 @@ async fn panicking_preparation_releases_reservations_without_unknown_commit_cred
     let channel = Uuid::new_v4();
     let key = Uuid::new_v4();
     let gate = pause_preparation(key);
-    let lane = new_lane(&admission, org, channel).await;
+    let dispatcher = Arc::new(crate::messages::fifo::Dispatcher::default());
+    let next_lane = || async {
+        let mut waiter = admission.reserve_send(org, channel).unwrap();
+        if fifo {
+            waiter.enqueue(&dispatcher);
+        }
+        waiter.enter_channel().await.unwrap()
+    };
+    let lane = next_lane().await;
     let task = tokio::spawn({
         let (prep, work) = (prep.clone(), work.clone());
         async move { prep.prepare(lane, input(key), &work).await }
@@ -229,7 +246,75 @@ async fn panicking_preparation_releases_reservations_without_unknown_commit_cred
     assert_eq!(prep.workers.available_permits(), 2);
     assert_eq!(prep.retained.available_permits(), 8);
     assert_eq!(admission.queued_sends(), 0);
-    drop(new_lane(&admission, org, channel).await);
+    assert_eq!(admission.available_permits(), 12);
+    if fifo {
+        assert_eq!(dispatcher.depth(), 0);
+    }
+    drop(
+        tokio::time::timeout(Duration::from_secs(1), next_lane())
+            .await
+            .unwrap(),
+    );
+}
+
+#[tokio::test]
+async fn fifo_preparation_expiry_releases_the_head_while_the_worker_winds_down() {
+    use crate::messages::{admission::SEND_ADMISSION_WAIT, fifo::Dispatcher};
+
+    let prep = Preparation::default();
+    let admission = Admission::for_test(4, 8);
+    let dispatcher = Arc::new(Dispatcher::default());
+    let work = Work::default();
+    let org = Uuid::new_v4();
+    let channel = Uuid::new_v4();
+    let key = Uuid::new_v4();
+    let gate = pause_preparation(key);
+    let enqueue = || {
+        let mut waiter = admission.reserve_send(org, channel).unwrap();
+        waiter.enqueue(&dispatcher);
+        waiter
+    };
+    let lane = enqueue().enter_channel().await.unwrap();
+    let preparing = tokio::spawn({
+        let (prep, work) = (prep.clone(), work.clone());
+        async move { prep.prepare(lane, input(key), &work).await }
+    });
+    gate.entered().await;
+    // Even the physical permit for this Channel is free while its head prepares.
+    drop(
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            admission.acquire(org, channel, None),
+        )
+        .await
+        .unwrap()
+        .unwrap(),
+    );
+
+    tokio::time::pause();
+    tokio::time::advance(SEND_ADMISSION_WAIT - Duration::from_secs(1)).await;
+    let mut following = std::pin::pin!(enqueue().enter_channel());
+    assert_pending(following.as_mut()).await;
+    // Cross the timer's scheduling tick while the gated blocking worker is active.
+    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::time::resume();
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(5), preparing)
+            .await
+            .unwrap()
+            .unwrap(),
+        Err(MessageError::AdmissionRejected)
+    ));
+    drop(following.await.unwrap());
+    assert_eq!(admission.queued_sends(), 0);
+    assert_eq!(dispatcher.depth(), 0);
+    assert_eq!(prep.retained.available_permits(), RETAINED - 1);
+    assert_pending(std::pin::pin!(work.drained())).await;
+    gate.release();
+    tokio::time::timeout(Duration::from_secs(5), work.drained())
+        .await
+        .unwrap();
+    assert_eq!(prep.retained.available_permits(), RETAINED);
 }
 
 #[tokio::test]
@@ -276,4 +361,65 @@ async fn preparation_and_global_wait_share_remaining_channel_deadline() {
     assert_eq!(prep.retained.available_permits(), 8);
     assert_eq!(admission.queued_sends(), 0);
     drop(permits);
+}
+
+#[tokio::test]
+async fn send_group_weights_large_unicode_and_reserves_at_most_two_tickets() {
+    let prep = Preparation::default();
+    let admission = Admission::for_test(4, 8);
+    let work = Work::default();
+    let org = Uuid::new_v4();
+    let large = "\u{fdfa}".repeat(4000);
+    let byte_weight = group_bytes(&large);
+    assert_eq!(group_tickets(byte_weight), Some(1));
+    assert_eq!(group_tickets(2 * byte_weight), Some(2));
+    assert_eq!(group_tickets(3 * byte_weight), None);
+    assert_eq!(group_tickets(8 * group_bytes(&"x".repeat(4000))), Some(1));
+
+    let group = |size| {
+        (0..size)
+            .map(|_| {
+                let mut send = input(Uuid::new_v4());
+                send.body.clone_from(&large);
+                ((Uuid::new_v4(), 0), send)
+            })
+            .collect()
+    };
+    let too_large = prep
+        .prepare_group(
+            new_lane(&admission, org, Uuid::new_v4()).await,
+            &work,
+            group(3),
+        )
+        .await;
+    assert!(matches!(
+        too_large,
+        Err(MessageError::Internal(
+            crate::database::InternalError::Invariant
+        ))
+    ));
+    assert_eq!(prep.retained.available_permits(), 8);
+    let retained_group = prep
+        .prepare_group(
+            new_lane(&admission, org, Uuid::new_v4()).await,
+            &work,
+            group(2),
+        )
+        .await
+        .unwrap();
+    assert_eq!(prep.retained.available_permits(), 6);
+    let other = prep
+        .prepare(
+            new_lane(&admission, org, Uuid::new_v4()).await,
+            input(Uuid::new_v4()),
+            &work,
+        )
+        .await
+        .unwrap();
+    assert_eq!(prep.retained.available_permits(), 5);
+    let (permit, prepared) = retained_group.admit().await.unwrap();
+    assert_eq!(prepared.len(), 2);
+    assert_eq!(prep.retained.available_permits(), 7);
+    drop((prepared, permit, other));
+    assert_eq!(prep.retained.available_permits(), 8);
 }

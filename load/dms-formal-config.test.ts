@@ -35,6 +35,14 @@ test('config validates deadline timezone and raw opt-in',t=>{
   assert.equal(readConfig(file,checkout).deadline,Date.parse(future));assert.equal(readConfig(file,checkout).downloadRaw,true);
 });
 
+test('config rejects operator-supplied pool layout', t => {
+  const path = temporary(t), file = path+'/config.env';
+  for (const layout of ['single', 'split']) {
+    writeFileSync(file, env(path, `DM_FORMAL_POOL_LAYOUT=${layout}\n`), {mode:0o600});
+    assert.throws(() => readConfig(file, checkout), /Unknown, duplicate or malformed env entry/);
+  }
+});
+
 test('scenario config selects main, held200 and explicit deferred stubs',t=>{
   const path=temporary(t),file=path+'/private.env';
   for(const scenario of ['main','held200','hot-DM','pool-overhead']) {
@@ -133,4 +141,44 @@ test('formal comparisons accept separate full local image pins; B7 and pilots us
   assert.throws(()=>readRunConfig([file,'--pilot'],checkout),/immutable local image ID/);
   writeFileSync(file,env(path,base+`DM_FORMAL_PILOT_IMAGE=${testImage.imageId}\n`));
   assert.deepEqual(localImagePins(readRunConfig([file,'--pilot'],checkout)),{candidate:testImage});
+});
+
+test('formal rehearsal is explicit, fixed to the passing pilot pins, workload and one pair', async t => {
+  const { rehearsalPatch, rehearsalSha } = await import('./dms-formal-rehearsal.ts');
+  const path = temporary(t), file = path+'/config.env';
+  const base = env(path, 'DM_FORMAL_TARGET=local\nDM_FORMAL_SCENARIO=pool-overhead\n' +
+    `DM_FORMAL_REVIEWED_PATCH_SHA256=${rehearsalPatch}\n`).replace('a'.repeat(40),rehearsalSha);
+  writeFileSync(file,base,{mode:0o600});
+  const flag = '--formal-rehearsal';
+  const config = readRunConfig([file,flag],checkout);
+  assert.deepEqual([config.formalRehearsal,config.attempts,config.mode,config.loadScale,config.pilotSeconds],
+    [true,1,'formal','1/25',30]);
+  assert.equal(config.pilot,false);
+  assert.equal(config.seedRehearsal,undefined);
+  assert.equal(readRunConfig([file,'--prepare-image',flag],checkout).prepareImage,true);
+  assert.equal(readRunConfig([file,'--check-start-space',flag],checkout).checkStartSpace,true);
+  assert.equal(readRunConfig([file],checkout).formalRehearsal,undefined);
+  for (const option of ['--pilot','--seed-diagnostic','--seed-diagnostic-baseline','--seed-diagnostic-rehearsal',
+    '--seed-diagnostic-baseline-rehearsal','--rehearsal','--smoke',flag]) {
+    for (const flags of [[flag,option],[option,flag],['--prepare-image',flag,option],['--check-start-space',flag,option]])
+      assert.throws(()=>readRunConfig([file,...flags],checkout),/Expected/);
+  }
+  assert.throws(()=>readRunConfig([file,'--rehearsal'],checkout),/Expected/);
+  for (const extra of ['DM_FORMAL_MODE=smoke','DM_FORMAL_MODE=rehearsal','DM_FORMAL_ATTEMPTS=3',
+    'DM_FORMAL_LOAD_SCALE=1/50','DM_FORMAL_PILOT_SECONDS=31','DM_FORMAL_GENERATOR_CPU=2',
+    'DM_FORMAL_BASELINE_SHA='+'b'.repeat(40)]) {
+    writeFileSync(file,base+extra+'\n');
+    assert.throws(()=>readRunConfig([file,flag],checkout),extra);
+  }
+  for (const text of [base.replace(rehearsalSha,'b'.repeat(40)),base.replace(rehearsalPatch,'b'.repeat(64)),
+    base.replace('TARGET=local','TARGET=ssh')]) {
+    writeFileSync(file,text);
+    assert.throws(()=>readRunConfig([file,flag],checkout),/requires/);
+  }
+  const baselineId='sha256:'+'2'.repeat(64);
+  writeFileSync(file,base+`DM_FORMAL_IMAGE_ID=${testImage.imageId}\nDM_FORMAL_BASELINE_IMAGE_ID=${baselineId}\n`);
+  assert.deepEqual(localImagePins(readRunConfig([file,flag],checkout)),{
+    candidate:{...testImage,revision:rehearsalSha},
+    baseline:{imageId:baselineId,revision:rehearsalSha,patchSha256:rehearsalPatch},
+  });
 });

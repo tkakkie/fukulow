@@ -185,7 +185,11 @@ test('keyboard path: create Topic, open Topic view, send a Message, and return t
   await expect(page.getByTestId('live-status')).toHaveAttribute('data-live', 'true')
   await expect(messageComposer(page)).toBeFocused()
 
-  // Shift+Tab from Composer textarea into Topic name input, type Topic name, press Enter to return to textarea
+  // Shift+Tab from Composer textarea -> format buttons -> Topic name input, type Topic name, press Enter to return to textarea
+  await page.keyboard.press('Shift+Tab')
+  await expect(page.locator('#main-content').getByRole('button', { name: 'インラインコードにする', exact: true })).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(page.locator('#main-content').getByRole('button', { name: '太字にする', exact: true })).toBeFocused()
   await page.keyboard.press('Shift+Tab')
   await expect(topicNameInput(page)).toBeFocused()
   await page.keyboard.type('キーボード議題')
@@ -201,7 +205,9 @@ test('keyboard path: create Topic, open Topic view, send a Message, and return t
   await expect(summaryButton).toContainText('1件›')
   const topicId = await summaryButton.getAttribute('data-topic-id')
 
-  // Shift+Tab twice from textarea -> Topic name input -> Topic summary line, then Enter to open Topic view
+  // Shift+Tab from textarea -> format buttons -> Topic name input -> Topic summary line, then Enter to open Topic view
+  await page.keyboard.press('Shift+Tab')
+  await page.keyboard.press('Shift+Tab')
   await page.keyboard.press('Shift+Tab')
   await expect(topicNameInput(page)).toBeFocused()
   await page.keyboard.press('Shift+Tab')
@@ -221,9 +227,19 @@ test('keyboard path: create Topic, open Topic view, send a Message, and return t
   await expect(topicRows.last()).toContainText('キーボードからの追記')
   await expect(topicRows.last()).toHaveAttribute('tabindex', '0')
 
-  // Shift+Tab from Topic textarea -> active row's copy-link action -> roving Message row -> panel toggle -> チャンネルへ戻る, then Enter to return to summary line
+  // Shift+Tab from Topic textarea -> format buttons -> active row's save, copy-link & quote actions -> sender profile button -> roving Message row -> panel toggle -> チャンネルへ戻る, then Enter to return to summary line
+  await page.keyboard.press('Shift+Tab')
+  await expect(page.locator('#main-content').getByRole('button', { name: 'インラインコードにする', exact: true })).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(page.locator('#main-content').getByRole('button', { name: '太字にする', exact: true })).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(topicRows.last().getByRole('button', { name: '保存', exact: true })).toBeFocused()
   await page.keyboard.press('Shift+Tab')
   await expect(topicRows.last().getByRole('button', { name: 'リンクをコピー', exact: true })).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(topicRows.last().getByRole('button', { name: '引用', exact: true })).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(topicRows.last().locator('button.ui-message-row__sender')).toBeFocused()
   await page.keyboard.press('Shift+Tab')
   await expect(topicRows.last()).toBeFocused()
   await page.keyboard.press('Shift+Tab')

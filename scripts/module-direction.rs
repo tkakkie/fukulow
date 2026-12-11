@@ -28,8 +28,10 @@ use rustc_span::{
 };
 use std::{collections::HashSet, process::ExitCode};
 
-const MODULES: [&str; 11] = [
+const MODULES: [&str; 13] = [
+    "attachments",
     "auth",
+    "blobs",
     "channels",
     "messages",
     "realtime",
@@ -41,7 +43,7 @@ const MODULES: [&str; 11] = [
     "bot",
     "server",
 ];
-const ALLOWED_EDGES: [(&str, &str); 21] = [
+const ALLOWED_EDGES: [(&str, &str); 27] = [
     ("realtime", "messages"),
     ("realtime", "channels"),
     ("realtime", "auth"),
@@ -53,6 +55,12 @@ const ALLOWED_EDGES: [(&str, &str); 21] = [
     ("fukulow_client_core", "fukulow_api"),
     ("bot", "fukulow_client_core"),
     ("bot", "fukulow_api"),
+    ("attachments", "database"),
+    ("attachments", "auth"),
+    ("attachments", "channels"),
+    ("attachments", "messages"),
+    ("attachments", "blobs"),
+    ("attachments", "shutdown"),
     ("auth", "database"),
     ("channels", "database"),
     ("messages", "database"),

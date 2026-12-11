@@ -3,7 +3,7 @@ import type { MessageStateEvent } from '../../web/src/api-schema.d.ts';
 import { elapsedWall, logs } from './diagnostics.ts';
 import { g3, poolCutToleranceMs } from './plan.ts';
 import { enclosingCuts, histogramDelta, poolCuts, poolResources } from './pool.ts';
-import { checkedTicks, collectTicks, cpuIntervals, processProbe } from './process-series.ts';
+import { checkedTicks, collectTicks, cpuIntervals, processProbe, processSampleMs } from './process-series.ts';
 import { watchChannel } from './watch.ts';
 import { fixed, sender, type Context } from './write-load.ts';
 import { impactSlots, impactLanes, type Scale } from './workload.ts';
@@ -64,7 +64,7 @@ export async function impactArm(context: Context, profile: Scale, mixed: boolean
     const start = zero + warmupSeconds * 1000;
     const end = start + measuredSeconds * 1000;
     const wallFrom = performance.timeOrigin + start;
-    const sampler = collectTicks(start, 1000, () => end, signal, probe.impact);
+    const sampler = collectTicks(start, processSampleMs, () => end, signal, probe.impact);
     const job = fixed(context, send, slots, 'typical',
       Object.fromEntries(impactLanes(profile, mixed).map(lane => [lane.operation, lane.rate])),
       end - zero + g3.tailSeconds * 1000, zero);
@@ -86,7 +86,7 @@ export async function impactArm(context: Context, profile: Scale, mixed: boolean
     const throughDrain = enclosingCuts(cuts, wallFrom, drained);
     const poolTimeouts = throughDrain.every(rows => rows.length) ?
       throughDrain.reduce((total, rows) => total + rows.at(-1)!.timeouts, 0) : undefined;
-    const cells = checkedTicks(ticks, start, 1000, measuredSeconds + 1, 3);
+    const cells = checkedTicks(ticks, start, processSampleMs, measuredSeconds + 1, 3);
     const timestamps = ticks.map(row => (row.started + row.finished) / 2);
     return {accepted: result.accepted.map(row => row.entry), editedAtMismatch, raw: {
       ...await probe.health(),

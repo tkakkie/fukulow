@@ -12,10 +12,19 @@ export { IME_COMPOSING_KEY_CODE, isImeComposing, type KeyEventLike }
 
 /**
  * True when a Composer keydown event should submit the Message (`docs/ui.md` §6, §9):
- * plain `Enter` without modifiers, not `defaultPrevented`, and not while the IME is composing.
+ * plain `Enter` without modifiers, not repeated, not `defaultPrevented`, and not while the IME is composing.
  */
 export function shouldSubmitOnEnter(event: KeyEventLike): boolean {
+  if (event.repeat) return false
   return matchComposerShortcut(event, false) === 'composer-send'
+}
+
+/**
+ * True when a repeated plain `Enter` keydown reaches the Composer (e.g. holding `Enter` on a format button
+ * after focus returns to the textarea): prevent default so it neither submits nor inserts a newline.
+ */
+export function isRepeatedSubmitEnter(event: KeyEventLike): boolean {
+  return Boolean(event.repeat) && matchComposerShortcut(event, false) === 'composer-send'
 }
 
 /**
@@ -88,6 +97,16 @@ export function shouldCopyLinkFromRowKey(event: KeyEventLike): boolean {
   return matchMessageRowShortcut(event) === 'message-copy-link'
 }
 
+/** Plain `Q` on a focused Message row quotes it into the current Composer (`docs/ui.md` §9). */
+export function shouldQuoteFromRowKey(event: KeyEventLike): boolean {
+  return matchMessageRowShortcut(event) === 'message-quote'
+}
+
+/** Plain `S` on a focused Message row saves or unsaves the Message (`docs/ui.md` §9). */
+export function shouldToggleSaveFromRowKey(event: KeyEventLike): boolean {
+  return matchMessageRowShortcut(event) === 'message-toggle-save'
+}
+
 /** Plain `E` on a focused Message row starts inline Edit when edit writes are enabled and allowed. */
 export function shouldEditFromRowKey(
   event: KeyEventLike,
@@ -146,6 +165,20 @@ export function mentionKey(event: KeyEventLike): 'accept' | 'next' | 'previous' 
   if (event.defaultPrevented || isImeComposing(event) || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return null
   switch (event.key) {
     case 'Enter': return 'accept'
+    case 'ArrowDown': return 'next'
+    case 'ArrowUp': return 'previous'
+    case 'Escape': return 'dismiss'
+    default: return null
+  }
+}
+
+/** The emoji autocomplete consumes keys only while its suggestion list is open. */
+export function emojiKey(event: KeyEventLike): 'accept' | 'next' | 'previous' | 'dismiss' | null {
+  if (event.defaultPrevented || isImeComposing(event) || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return null
+  switch (event.key) {
+    case 'Enter':
+    case 'Tab':
+      return 'accept'
     case 'ArrowDown': return 'next'
     case 'ArrowUp': return 'previous'
     case 'Escape': return 'dismiss'

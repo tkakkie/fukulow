@@ -23,17 +23,7 @@ pub(crate) async fn search_scopes(
     member: (Uuid, i64),
     filter: Option<&[Uuid]>,
 ) -> Result<Option<Vec<(Uuid, ChannelKind)>>, sqlx::Error> {
-    let filter_sql = if filter.is_some() {
-        "c.id=ANY($4) AND "
-    } else {
-        ""
-    };
-    let sql = format!(
-        "SELECT c.id, c.kind FROM ({}) u LEFT JOIN channels c ON c.organization_id=$1 \
-         AND {filter_sql}({})",
-        auth::member_queries::current_member_sql(false),
-        visible_channel_sql(),
-    );
+    let sql = search_scopes_sql(filter.map(|_| "$4"));
     let query = sqlx::query_as(&sql)
         .bind(organization)
         .bind(member.0)
@@ -48,6 +38,18 @@ pub(crate) async fn search_scopes(
             .filter_map(|(id, kind)| id.zip(kind))
             .collect()
     }))
+}
+
+// The optional array is a trusted SQL expression. The LEFT JOIN preserves a
+// current Member with no visible Channels, so callers can distinguish lost Membership.
+pub(crate) fn search_scopes_sql(channel_ids: Option<&str>) -> String {
+    let filter = channel_ids.map_or_else(String::new, |ids| format!("c.id=ANY({ids}) AND "));
+    format!(
+        "SELECT c.id, c.kind FROM ({}) u LEFT JOIN channels c ON c.organization_id=$1 \
+         AND {filter}({})",
+        auth::member_queries::current_member_sql(false),
+        visible_channel_sql(),
+    )
 }
 
 fn visibility_sql(member_sql: &str, channel_parameter: &str) -> String {
@@ -177,6 +179,11 @@ pub(crate) fn member_visibility_sql(lock: bool) -> String {
         "SELECT visible FROM ({}) visibility",
         visibility_sql(&auth::member_queries::current_member_sql(lock), "$4")
     )
+}
+
+/// Bind Organization, Member and revision. The Channel is a trusted outer column.
+pub(crate) fn correlated_visibility_sql(channel: &str) -> String {
+    visibility_sql(&auth::member_queries::current_member_sql(false), channel)
 }
 
 #[cfg(test)]

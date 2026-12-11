@@ -7,7 +7,10 @@
   import type { Message, ReactionEmoji } from './api'
   import type { MessageEditAdapter } from './message-edit.svelte'
   import { canDeleteMessage, canEditMessage } from './message-permissions'
+  import { applyMentionToComposer } from './member-profile-composer'
+  import { applyQuoteToComposer } from './message-quote-composer'
   import type { ReactionsAdapter } from './reactions.svelte'
+  import type { SavedMessagesAdapter } from './saved-messages.svelte'
   import { resolvePostDeleteFocusId } from './reply-anchor'
   import { resolveRovingMessageId } from './composer-keys'
   import Composer from './Composer.svelte'
@@ -28,6 +31,8 @@
   import { timelineSendAdapter } from './timeline-send.svelte'
   import type { ViewportTicket } from './viewport-controller'
   import { createTimelineViewController, type TimelineRowWindow } from './timeline-view'
+  import { resolveFirstUnreadTarget, type FirstUnreadAnchor } from './first-unread-jump'
+  import { firstUnreadJumpAdapter } from './first-unread-jump.svelte'
   import type { TopicsAdapter } from './topics.svelte'
   import type { SearchPresentation } from './search-anchor.svelte'
   import type { UnreadAdapter } from './unread.svelte'
@@ -49,6 +54,7 @@
     unread = null,
     reactions = null,
     messageEdit = null,
+    savedMessages = null,
     canDeleteAny = false,
     archived = false,
     channelId,
@@ -69,8 +75,10 @@
     onmentionrequest,
     composerRef = $bindable(null),
     onopenreplies,
+    formatQuote,
     oncopylink,
     onnavigate,
+    onopenprofile,
     onopenreactors,
     onopenreactionpicker,
     onrequestdelete,
@@ -80,6 +88,8 @@
     onrecheckmembership,
     onswitchorganization,
     onpositioningchange,
+    oncomposerdisabledchange,
+    onfirstunreadavailablechange,
   }: {
     channel: ChannelSync
     topics: TopicsAdapter
@@ -87,6 +97,7 @@
     unread?: UnreadAdapter | null
     reactions?: ReactionsAdapter | null
     messageEdit?: MessageEditAdapter | null
+    savedMessages?: SavedMessagesAdapter | null
     canDeleteAny?: boolean
     archived?: boolean
     channelId: string
@@ -107,8 +118,10 @@
     onmentionrequest?: () => void
     composerRef?: HTMLInputElement | HTMLTextAreaElement | null
     onopenreplies?: (message: Message, opener?: HTMLElement | null) => void
+    formatQuote?: (channelId: string, message: Message) => string | null
     oncopylink?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onnavigate?: (target: NavigationTarget) => void
+    onopenprofile?: (channelId: string, message: Message, memberId: string, fallbackName: string | undefined, opener: HTMLElement | null) => void
     onopenreactors?: (channelId: string, message: Message, emoji: ReactionEmoji, opener?: HTMLElement | null) => void
     onopenreactionpicker?: (channelId: string, message: Message, opener?: HTMLElement | null) => void
     onrequestdelete?: (channelId: string, message: Message, senderName: string, afterDelete: () => void, opener?: HTMLElement | null) => void
@@ -118,6 +131,8 @@
     onrecheckmembership?: () => void
     onswitchorganization?: () => void
     onpositioningchange?: (positioning: boolean) => void
+    oncomposerdisabledchange?: (disabled: boolean) => void
+    onfirstunreadavailablechange?: (available: boolean) => void
   } = $props()
 
   const currentChannelId = $derived(channelId)
@@ -144,6 +159,8 @@
   // The visit stops waiting for its entry position (loading timeout or own send) and opens at the bottom, as after a failed boundary.
   let entryPositionAbandoned = $state(false)
   let scrolledFirstUnreadId = $state<string | null>(null)
+  let scrolledFirstUnreadSeq = $state<number | null>(null)
+  let scrolledFirstUnreadBoundary = $state<number | null>(null)
   const entry = $derived(uState?.entry?.scope.topicId === currentTopicId ? uState.entry : null)
   const uGeneration = $derived(uState?.generation ?? null)
   const entryId = $derived(entry?.id ?? null)
@@ -158,12 +175,16 @@
         (entry.needsOlder || (entry.firstUnread !== null && !hasFirstUnreadInView && scrolledFirstUnreadId !== entry.firstUnread.id)),
     ),
   )
+  const hasVisitMarker = $derived(
+    scrolledFirstUnreadId !== null && scrolledFirstUnreadBoundary !== null,
+  )
   const firstUnreadMessageId = $derived(
     !search && !skipUnreadVisit && !entryPositionAbandoned && entry &&
-      entry.boundary !== null &&
-      (entry.unreadAtEntry ?? 0) > 0 &&
-      !needsOlderUnreadPage &&
-      (entry.firstUnread || scrolledFirstUnreadId)
+      (hasVisitMarker ||
+        (entry.boundary !== null &&
+          (entry.unreadAtEntry ?? 0) > 0 &&
+          !needsOlderUnreadPage &&
+          entry.firstUnread !== null))
       ? (scrolledFirstUnreadId ?? entry.firstUnread?.id ?? null)
       : null,
   )
@@ -209,6 +230,7 @@
       untrack(() => {
         handleTimelineContainerScroll(element, scrollController, viewport.pinned)
         reportPresented()
+        firstUnreadJump.refresh()
       })
     },
   })
@@ -232,6 +254,17 @@
   let enteredTarget = false
   const topicStopped = $derived(Boolean(uState?.stopped || topicScope?.stopped))
   const focusableMessageIds = $derived(view.messages.map((m) => m.id))
+  const visitBoundary = $derived(scrolledFirstUnreadBoundary ?? entry?.boundary ?? null)
+  const firstUnreadAnchor = $derived<FirstUnreadAnchor | null>(
+    firstUnreadMessageId !== null && entry && visitBoundary !== null
+      ? {
+          id: firstUnreadMessageId,
+          createdSeq: scrolledFirstUnreadSeq ?? entry.firstUnread?.created_seq ?? null,
+          boundary: visitBoundary,
+        }
+      : null,
+  )
+  const retainedFloor = $derived(search ? null : (view.before ?? null))
   let mountedIds = $state<string[]>([])
   const rovingRowId = $derived(resolveRovingMessageId(focusableMessageIds.filter(id => mountedIds.includes(id)), activeRowId))
 
@@ -304,6 +337,30 @@
     },
   })
 
+  const firstUnreadJump = firstUnreadJumpAdapter({
+    viewport,
+    getVisitKey: () => entryId,
+    getWindowKey: () =>
+      `topic:${currentChannelId}:${topicId}:${topics.topicWindowGeneration?.(topicId) ?? tState?.generation ?? 0}`,
+    isActive: () => firstUnreadJumpActive,
+    getAnchor: () => firstUnreadAnchor,
+    getRows: () => view.messages,
+    getRetainedFloor: () => retainedFloor,
+    getAllRowIds: () => focusableMessageIds,
+    getMountedIds: () => mountedIds,
+    getScrollEl: () => scrollEl,
+    getRowWindow: () => rowWindow,
+    hasOlder: () => view.hasMore,
+    isLoadingOlder: () => view.loading,
+    hasOlderError: () => view.error,
+    captureAnchor: captureCurrentAnchor,
+    loadOlder: (loadOptions) => topics.loadTopic(topicId, loadOptions),
+    setActiveRowId: (id) => {
+      activeRowId = id
+    },
+    afterUpdate: tick,
+  })
+
 
 
   function retryInitial() {
@@ -318,7 +375,30 @@
     onpositioningchange?.(positioning)
   })
 
-  $effect(() => () => scrollController.destroy())
+  $effect(() => () => {
+    scrollController.destroy()
+    firstUnreadJump.destroy()
+  })
+
+  $effect(() => {
+    void firstUnreadJumpActive
+    void firstUnreadAnchor
+    void view.messages
+    void retainedFloor
+    void focusableMessageIds
+    void mountedIds
+    void view.hasMore
+    void view.loading
+    void view.error
+    void tState?.generation
+    void scrollEl
+    void entryId
+    untrack(() => firstUnreadJump.refresh())
+  })
+
+  $effect(() => {
+    onfirstunreadavailablechange?.(firstUnreadJump.direction !== null)
+  })
   onMount(() => {
     const id = topicId, release = topics.releaseTopic
     return () => release(id)
@@ -435,6 +515,37 @@
   const canPosition = $derived(!targetUnavailable && !loadFailed)
   // Keep rows mounted for positioning. Error and unavailable states show the loaded rows (§5, §8).
   const positioning = $derived(canPosition && !initialScrollApplied && (awaitingEntryPosition || firstUnreadMessageId !== null))
+  const firstUnreadJumpActive = $derived(
+    Boolean(
+      !search &&
+        !targetUnavailable &&
+        initialScrollApplied &&
+        !positioning &&
+        firstUnreadAnchor !== null &&
+        viewSelected &&
+        !awaitingInitialSenders,
+    ),
+  )
+  const resolvedFirstUnreadTarget = $derived(
+    resolveFirstUnreadTarget({
+      active: firstUnreadJumpActive,
+      anchor: firstUnreadAnchor,
+      rows: view.messages,
+      hasOlder: view.hasMore,
+      retainedFloor,
+    }),
+  )
+  const displayFirstUnreadId = $derived(
+    positioning
+      ? firstUnreadMessageId
+      : resolvedFirstUnreadTarget.status === 'retained'
+        ? resolvedFirstUnreadTarget.messageId
+        : null,
+  )
+
+  export function isPositioning(): boolean {
+    return positioning
+  }
 
   $effect(() => {
     const scopeKey = `${currentChannelId}/${currentTopicId}${searchId ? ':search' : ''}`
@@ -448,6 +559,8 @@
       lastScrollEntryId = currentEntryId
       initialScrollApplied = false
       scrolledFirstUnreadId = null
+      scrolledFirstUnreadSeq = null
+      scrolledFirstUnreadBoundary = null
       entryPositionAbandoned = false
       pendingScrollAction = null
     }
@@ -516,6 +629,11 @@
         }
         if (deferred.action === 'scroll_first_unread' && targetFirstUnreadId) {
           scrolledFirstUnreadId = targetFirstUnreadId
+          scrolledFirstUnreadSeq =
+            entry?.firstUnread?.id === targetFirstUnreadId
+              ? entry.firstUnread.created_seq
+              : (view.messages.find((m) => m.id === targetFirstUnreadId)?.created_seq ?? null)
+          scrolledFirstUnreadBoundary = entry?.boundary ?? null
         }
         if (deferred.action === 'scroll_bottom' || deferred.action === 'scroll_first_unread') {
           // Opening at the bottom ends this visit's wait, so a boundary resolving later neither marks nor moves it (`docs/ui.md` §8).
@@ -569,6 +687,47 @@
   const topicUnavailableEmpty = $derived(
     topicUnavailable && view.messages.length === 0 && pending.length === 0,
   )
+  const composerDisabled = $derived(targetUnavailable || sendDisabled)
+
+  $effect(() => {
+    oncomposerdisabledchange?.(composerDisabled)
+  })
+
+  export function canJumpFirstUnread(): boolean {
+    return firstUnreadJump.direction !== null
+  }
+
+  export function jumpToFirstUnread(): Promise<boolean> {
+    return firstUnreadJump.jump()
+  }
+
+  export function quoteMessage(message: Message): boolean {
+    if (composerDisabled || !formatQuote || message.deleted) return false
+    const startChannelId = currentChannelId
+    const startTopicId = topicId
+    return applyQuoteToComposer({
+      quoteText: formatQuote(startChannelId, message),
+      getDraft: () => composerState.draft,
+      setDraft: (draft) => tc.setDraft(draft),
+      getComposer: () => composerRef,
+      isCurrent: () => currentChannelId === startChannelId && topicId === startTopicId && !composerDisabled,
+      afterUpdate: tick,
+    })
+  }
+
+  export function insertMention(memberId: string): boolean {
+    if (composerDisabled || !memberId) return false
+    const startChannelId = currentChannelId
+    const startTopicId = topicId
+    return applyMentionToComposer({
+      memberId,
+      getDraft: () => composerState.draft,
+      setDraft: (draft) => tc.setDraft(draft),
+      getComposer: () => composerRef,
+      isCurrent: () => currentChannelId === startChannelId && topicId === startTopicId && !composerDisabled,
+      afterUpdate: tick,
+    })
+  }
   const showInitialSkeleton = $derived(
     !topicUnavailableEmpty &&
       !positioning &&
@@ -593,6 +752,7 @@
     scroll: 'topic-view__scroll',
     scrollPositioning: 'topic-view__scroll--positioning',
     older: 'topic-view__older',
+    firstUnread: 'topic-view__first-unread',
     newBelow: 'topic-view__new-below',
     composer: 'topic-view__composer',
   }}
@@ -618,6 +778,8 @@
   pinned={pin.pinned}
   newerCount={Math.max(scrollView.belowCount, view.newerCount ?? 0)}
   onjumptobottom={() => void jumpToBottom().catch(console.error)}
+  firstUnreadDirection={firstUnreadJump.direction}
+  onjumpfirstunread={() => void firstUnreadJump.jump().catch(console.error)}
   {confirmReplaceId}
   returnFocusFallback={composerRef}
   onconfirmreplace={handleConfirmReplace}
@@ -661,7 +823,7 @@
         onfocuslost={() => focusTarget(composerRef)}
       >
         {#snippet children(m)}
-          {#if firstUnreadMessageId === m.id}
+          {#if displayFirstUnreadId === m.id}
             <ReadMarker />
           {/if}
           {@const rowReactions = reactions ? reactions.displayReactions(currentChannelId, m) : []}
@@ -684,6 +846,7 @@
             unavailable: targetUnavailable || Boolean(channel.revoked),
           })}
           <MessageRow
+            senderId={m.sender}
             senderName={resolveSenderName ? resolveSenderName(m.sender) : undefined}
             createdAt={m.created_at}
             editedAt={m.edited_at}
@@ -706,15 +869,26 @@
             reactionAddDisabled={rowAddDisabled}
             reactionRemoveDisabled={rowRemoveDisabled}
             reactionError={reactions ? reactions.errorFor(currentChannelId, m.id) : null}
+            saved={savedMessages ? savedMessages.isSaved(m.id) : false}
+            saveDisabled={targetUnavailable || (savedMessages ? savedMessages.isPending(m.id) : false)}
             focusable
             rovingTabindex={rovingRowId === m.id ? 0 : -1}
             onopenreplies={onopenreplies && !targetUnavailable
               ? (opener) => onopenreplies(m, opener)
               : undefined}
+            onquote={formatQuote && !composerDisabled
+              ? () => { quoteMessage(m) }
+              : undefined}
             oncopylink={oncopylink
               ? (opener) => oncopylink(currentChannelId, m, opener)
               : undefined}
+            ontogglesave={savedMessages && !targetUnavailable
+              ? () => { void savedMessages.toggleSave(currentChannelId, m.id) }
+              : undefined}
             {onnavigate}
+            onopenprofile={onopenprofile
+              ? (memberId, fallbackName, opener) => onopenprofile(currentChannelId, m, memberId, fallbackName, opener)
+              : undefined}
             onopenreactors={onopenreactors && !targetUnavailable
               ? (emoji, opener) => onopenreactors(currentChannelId, m, emoji, opener)
               : undefined}
@@ -801,7 +975,7 @@
       placeholder="トピックにメッセージを入力"
       value={composerState.draft}
       error={composerState.composerError}
-      disabled={targetUnavailable || sendDisabled}
+      disabled={composerDisabled}
       submitDisabled={!topicName}
       oninput={(b) => tc.setDraft(b)}
       onsubmit={handleSubmit}

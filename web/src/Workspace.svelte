@@ -5,8 +5,12 @@
   import { MediaQuery } from 'svelte/reactivity'
   import { BREAKPOINT_QUERIES, resolveViewportClass, type ViewportClass } from './breakpoints'
   import type { MentionName } from './mentions'
+  import { shouldCloseOnEscape } from './composer-keys'
+  import { resolveMemberProfile } from './member-profile'
+  import { formatQuotedMessage } from './message-quote'
+  import { matchesPaletteQuoteView, type PaletteQuoteView } from './message-quote-composer'
   import { senderName } from './authors'
-  import type { Channel, ChannelVisibility, DmDiscovery, Identity, Message, ReactionEmoji } from './api'
+  import type { Channel, ChannelVisibility, DmDiscovery, Identity, Message, ReactionEmoji, SavedMessage } from './api'
   import type { ChannelCreationBlocked } from './channel-creation'
   import Logo from './Logo.svelte'
   import type { Organization } from './api-schema.d.ts'
@@ -59,6 +63,7 @@
   import CopyLinkDialog from './ui/CopyLinkDialog.svelte'
   import DeleteMessageDialog from './ui/DeleteMessageDialog.svelte'
   import Dialog from './ui/Dialog.svelte'
+  import MemberProfilePopover from './ui/MemberProfilePopover.svelte'
   import Panel from './ui/Panel.svelte'
   import ReactionPickerDialog from './ui/ReactionPickerDialog.svelte'
   import ReactorListDialog from './ui/ReactorListDialog.svelte'
@@ -243,10 +248,38 @@
   let drawerOpen = $state(false)
   let paletteOpen = $state(false)
   let paletteReturnFocusTarget = $state<FocusableTarget | null>(null)
-  let paletteFocusedMessage = $state<{ channelId: string; message: Message } | null>(null)
+  type PaletteFocusedMessage = {
+    channelId: string
+    message: Message
+    messageTopicId: string | null
+    view: PaletteQuoteView
+  }
+  let paletteFocusedMessage = $state<PaletteFocusedMessage | null>(null)
   let shortcutListOpen = $state(false)
   let reactionPickerTarget = $state<{ channelId: string; messageId: string } | null>(null)
   const reactorListState = $derived(session.reactorList?.state ?? null)
+
+  type ProfilePopoverTarget = {
+    readonly token: number
+    readonly organizationId: string
+    readonly channelId: string
+    readonly messageId: string
+    readonly messageTopicId: string | null
+    readonly openTopicId: string | null
+    readonly replyAnchorId: string | null
+    readonly surface: 'main' | 'reply'
+    readonly memberId: string
+    readonly fallbackName?: string
+    readonly anchorEl: HTMLElement | null
+    readonly openerEl: HTMLElement | null
+  }
+  let profilePopover = $state<ProfilePopoverTarget | null>(null)
+  let profilePopoverToken = 0
+  let profilePopoverDmError = $state<string | null>(null)
+  let profilePopoverRef = $state<{ closeWithFocusReturn(): void } | null>(null)
+  let popoverDmOrigin: { readonly token: number; readonly organizationId: string; allowed: boolean } | null = null
+  let mainComposerDisabled = $state(false)
+  let replyComposerDisabled = $state(false)
 
   function resolveWorkspaceMessage(channelId: string, messageId: string): Message | null {
     if (selected?.id !== channelId) return null
@@ -322,11 +355,30 @@
     }
   }
 
+  function isAuthorizedPopoverDmHandoff(): boolean {
+    const channelId = s.selectedId
+    if (!channelId || !popoverDmOrigin || !popoverDmOrigin.allowed || !profilePopover) return false
+    if (
+      popoverDmOrigin.token !== profilePopover.token ||
+      popoverDmOrigin.token !== profilePopoverToken ||
+      popoverDmOrigin.organizationId !== currentOrganizationId ||
+      organizationUnavailable
+    ) {
+      return false
+    }
+    return dmState?.selected === channelId || dmState?.recovered === channelId
+  }
+
   $effect(() => {
     void selectedChannelId
     void organizationUnavailable
     session.reactorList?.close()
     reactionPickerTarget = null
+    untrack(() => {
+      if (!isAuthorizedPopoverDmHandoff()) {
+        closeProfilePopover()
+      }
+    })
     session.messageLink?.dismissCopyDialog()
     session.messageEdit?.onNavigate(selectedChannelId)
     session.messageDelete?.onNavigate(selectedChannelId)
@@ -335,6 +387,33 @@
   $effect(() => {
     void nav.state.revision
     session.messageLink?.dismissCopyDialog()
+  })
+
+  function isProfilePopoverTargetValid(popover: ProfilePopoverTarget): boolean {
+    const dmHandoff = isAuthorizedPopoverDmHandoff()
+    if (
+      popover.organizationId !== currentOrganizationId ||
+      organizationUnavailable ||
+      (selectedChannelId !== popover.channelId && !dmHandoff) ||
+      (popover.surface === 'main' && (route?.topicId ?? null) !== popover.openTopicId) ||
+      searchOpen ||
+      (popover.surface === 'reply' &&
+        ((!dmHandoff && activeReplyMessageId !== popover.replyAnchorId) ||
+          Boolean(currentRepliesState?.moveInvalidated)))
+    ) {
+      return false
+    }
+    if (dmHandoff) return true
+    const live = resolveWorkspaceMessage(popover.channelId, popover.messageId)
+    return Boolean(live && !live.deleted && (live.topic_id ?? null) === popover.messageTopicId)
+  }
+
+  $effect(() => {
+    const popover = profilePopover
+    if (!popover) return
+    if (!isProfilePopoverTargetValid(popover)) {
+      closeProfilePopover()
+    }
   })
 
   $effect(() => {
@@ -368,11 +447,13 @@
   let mainComposerRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
   let mainHeadingRef = $state<HTMLElement | null>(null)
   let mainTopicInputRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
-  let mainTimelineRef = $state<{ isPositioning(): boolean } | null>(null)
+  let mainTimelineRef = $state<{ isPositioning(): boolean; canJumpFirstUnread(): boolean; jumpToFirstUnread(): Promise<boolean>; quoteMessage(message: Message): boolean; insertMention(memberId: string): boolean } | null>(null)
   let replyComposerRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
+  let replyPanelRef = $state<{ quoteMessage(message: Message): boolean; insertMention(memberId: string): boolean } | null>(null)
   let searchInputRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
   let channelListSearchInputRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
   let searchResultsHeadingRef = $state<HTMLElement | null>(null)
+  let savedHeadingRef = $state<HTMLElement | null>(null)
   let panelToggleBtn = $state<HTMLButtonElement | null>(null)
   let paletteBtnRef = $state<HTMLButtonElement | null>(null)
   let panelHeadingRef = $state<HTMLElement | null>(null)
@@ -383,6 +464,9 @@
 
   const searchState = $derived(workspaceSearch.state)
   const searchOpen = $derived(workspaceSearch.open)
+  const savedOpen = $derived(
+    Boolean(route?.organizationId === currentOrganizationId && route?.saved && !organizationUnavailable && !searchOpen),
+  )
   const effectiveMobileLevel = $derived(awaitingDmIdentity ? 'view' : resolveMobileLevel(route, () => searchOpen))
   const mainViewSelected = $derived(
     !isPhone || effectiveMobileLevel === 'view',
@@ -477,6 +561,16 @@
   })
   let initialDisplayCompletedKey = $state('')
   let reportedPositioning = $state<{ key: string; positioning: boolean }>({ key: '', positioning: false })
+  let reportedFirstUnread = $state<{ key: string; available: boolean }>({ key: '', available: false })
+  const canJumpFirstUnread = $derived(
+    Boolean(
+      !searchOpen &&
+        !organizationUnavailable &&
+        initialDisplayViewKey &&
+        reportedFirstUnread.key === initialDisplayViewKey &&
+        reportedFirstUnread.available,
+    ),
+  )
   const activeViewPositioning = $derived(
     Boolean(
       initialDisplayViewKey &&
@@ -499,7 +593,7 @@
   )
   const firstDisplayReached = $derived.by(() => {
     if (organizationUnavailable) return false
-    if (searchOpen) return true
+    if (searchOpen || savedOpen) return true
     if (selected && currentChannel) {
       if (route?.topicId && currentTopics) {
         const topicStatus = session.navigationTargets?.state.topic.status ?? 'idle'
@@ -531,8 +625,83 @@
     }
   })
   $effect(() => {
-    if (firstDisplayReached) members?.scheduleActivate()
+    if (firstDisplayReached) {
+      members?.scheduleActivate()
+      session.savedMessages?.loadAfterFirstPaint()
+    }
   })
+
+  let lastSavedOpenSession: SessionModel | null = null
+  let lastSavedOpenState = false
+  $effect(() => {
+    const currentSession = session
+    const isOpen = savedOpen
+    if (lastSavedOpenSession !== currentSession) {
+      lastSavedOpenSession = currentSession
+      lastSavedOpenState = false
+    }
+    if (isOpen === lastSavedOpenState) return
+    lastSavedOpenState = isOpen
+    if (isOpen) {
+      currentSession.savedMessages?.openView()
+      onannounce?.('保存済み')
+    } else {
+      currentSession.savedMessages?.closeView()
+    }
+  })
+
+  $effect(() => {
+    const saved = session.savedMessages
+    if (!savedOpen || !saved) return
+    const items = saved.state.items
+    if (items.length === 0) return
+    const missingChannels: string[] = []
+    const missingTopics: Array<{ channelId: string; topicId: string }> = []
+    const listSettled = channelListStatus === 'ready' || channelListStatus === 'error'
+    for (const item of items) {
+      if (item.channel_kind === 'dm') continue
+      const channelId = item.message.channel_id
+      if (listSettled) {
+        const knownChannel =
+          s.channels.some((c) => c.id === channelId) ||
+          s.archivedList?.channels.some((c) => c.id === channelId) ||
+          s.openChannel?.id === channelId
+        if (!knownChannel) missingChannels.push(channelId)
+      }
+      const topicId = item.message.topic_id
+      if (topicId) {
+        const knownTopic = session.topics(channelId).state.topics.some(
+          (t) => t.topicId === topicId && Boolean(t.baseline?.summary.name),
+        )
+        if (!knownTopic) missingTopics.push({ channelId, topicId })
+      }
+    }
+    if (missingChannels.length > 0 || missingTopics.length > 0) {
+      saved.resolveMissingContext(missingChannels, missingTopics)
+    }
+  })
+
+  function resolveSavedContext(item: SavedMessage): string {
+    const channelId = item.message.channel_id
+    if (item.channel_kind === 'dm') {
+      const peer = dmState?.rows.find((row) => row.identity.id === channelId)?.identity.peer
+      if (!peer) return 'ダイレクトメッセージ'
+      return `ダイレクトメッセージ: ${peer.name}${peer.active ? '' : '（無効）'}`
+    }
+    const channelName =
+      s.channels.find((c) => c.id === channelId)?.name ??
+      s.archivedList?.channels.find((c) => c.id === channelId)?.name ??
+      (s.openChannel?.id === channelId ? s.openChannel.name : undefined) ??
+      session.savedMessages?.state.resolvedChannelNames.get(channelId)
+    const base = channelName ? `# ${channelName}` : 'チャンネル'
+    const topicId = item.message.topic_id
+    if (!topicId) return base
+    const topicName =
+      session.topics(channelId).state.topics
+        .find((t) => t.topicId === topicId)?.baseline?.summary.name ??
+      session.savedMessages?.state.resolvedTopicNames.get(`${channelId}:${topicId}`)
+    return topicName ? `${base} › ${topicName}` : base
+  }
 
   function resolveSender(senderId: string): string {
     if (resolveSenderName) return resolveSenderName(senderId)
@@ -668,7 +837,7 @@
         return
       }
       if (state.focus === 'list') focusIfVisible(channelListHeadingRef)
-      else if (state.focus === 'heading') focusTarget(panelHeadingRef)
+      else if (state.focus === 'heading') focusTarget(savedOpen ? savedHeadingRef : panelHeadingRef)
       else if (state.focus === 'reply-composer') {
         if (!focusTarget(replyComposerRef ?? document.querySelector<HTMLElement>('#panel-content textarea'))) {
           focusTarget(panelHeadingRef)
@@ -794,7 +963,162 @@
     onCloseDrawer: () => { drawerOpen = false },
   })
 
+  function closeProfilePopover() {
+    if (!profilePopover) return
+    profilePopoverToken += 1
+    profilePopover = null
+    profilePopoverDmError = null
+    if (popoverDmOrigin) {
+      popoverDmOrigin.allowed = false
+    }
+  }
+
+  function handleOpenProfile(
+    surface: 'main' | 'reply',
+    channelId: string,
+    message: Message,
+    memberId: string,
+    fallbackName: string | undefined,
+    opener: HTMLElement | null,
+  ) {
+    if (!currentOrganizationId || organizationUnavailable || message.deleted) return
+    if (profilePopover && opener && profilePopover.openerEl === opener) {
+      if (profilePopoverRef) {
+        profilePopoverRef.closeWithFocusReturn()
+      } else {
+        closeProfilePopover()
+      }
+      return
+    }
+    profilePopoverToken += 1
+    profilePopoverDmError = null
+    if (popoverDmOrigin) {
+      popoverDmOrigin.allowed = false
+    }
+    profilePopover = {
+      token: profilePopoverToken,
+      organizationId: currentOrganizationId,
+      channelId,
+      messageId: message.id,
+      messageTopicId: message.topic_id ?? null,
+      openTopicId: route?.topicId ?? null,
+      replyAnchorId: surface === 'reply' ? activeReplyMessageId : null,
+      surface,
+      memberId,
+      fallbackName,
+      anchorEl: opener,
+      openerEl: opener,
+    }
+  }
+
+  const profilePopoverData = $derived.by(() => {
+    if (!profilePopover) return null
+    const surfaceComposerDisabled =
+      profilePopover.surface === 'reply' ? replyComposerDisabled : mainComposerDisabled
+    const composerDisabled = Boolean(
+      organizationUnavailable ||
+        currentTimeline?.status === 'unavailable' ||
+        sendDisabled ||
+        searchOpen ||
+        surfaceComposerDisabled,
+    )
+    return resolveMemberProfile({
+      memberId: profilePopover.memberId,
+      directoryMembers: members?.state.members ?? [],
+      authorIdentities,
+      fallbackName: profilePopover.fallbackName,
+      caller: organization,
+      dmAvailable: Boolean(session.dms) && !organizationUnavailable,
+      composerDisabled,
+    })
+  })
+
+  function handleProfileMention() {
+    const target = profilePopover
+    if (!target) return
+    const memberId = target.memberId
+    const surface = target.surface
+    closeProfilePopover()
+    if (surface === 'reply') {
+      replyPanelRef?.insertMention(memberId)
+    } else {
+      mainTimelineRef?.insertMention(memberId)
+    }
+  }
+
+  function isProfilePopoverCurrent(token: number, organizationId: string): boolean {
+    return Boolean(
+      profilePopover &&
+        profilePopover.token === token &&
+        profilePopover.organizationId === organizationId &&
+        isProfilePopoverTargetValid(profilePopover),
+    )
+  }
+
+  async function handleProfileOpenDm() {
+    const target = profilePopover
+    const dms = session.dms
+    if (!target || !dms) return
+    const startToken = target.token
+    const startOrgId = target.organizationId
+    const startChannels = channels
+    const origin = { token: startToken, organizationId: startOrgId, allowed: false }
+    popoverDmOrigin = origin
+    profilePopoverDmError = null
+    let navigated = false
+    const canSelect = () => {
+      const allowed = isProfilePopoverCurrent(startToken, startOrgId)
+      origin.allowed = allowed
+      if (!allowed && popoverDmOrigin === origin) popoverDmOrigin = null
+      return allowed
+    }
+    await workspace.openDm(
+      () => dms.open(target.memberId, false, canSelect),
+      () => dms.state.selected,
+      () => startChannels.state.selectedId,
+      (id) => {
+        if (!dms.state.rows.some(row => row.identity.id === id) || dms.state.recoveryPeer) return
+        if (
+          !origin.allowed ||
+          popoverDmOrigin !== origin ||
+          profilePopoverToken !== startToken ||
+          !isProfilePopoverCurrent(startToken, startOrgId) ||
+          currentOrganizationId !== startOrgId ||
+          organizationUnavailable
+        ) {
+          if (popoverDmOrigin === origin) {
+            origin.allowed = false
+            popoverDmOrigin = null
+          }
+          return
+        }
+        popoverDmOrigin = null
+        navigated = true
+        closeProfilePopover()
+        handleSelectChannel(id)
+      },
+    )
+    if (navigated) return
+    if (!isProfilePopoverCurrent(startToken, startOrgId)) {
+      if (!dms.state.recoveryPeer && popoverDmOrigin === origin) {
+        popoverDmOrigin = null
+      }
+      return
+    }
+    const err = dms.state.message ?? ''
+    if (err) {
+      if (!dms.state.recoveryPeer && popoverDmOrigin === origin) {
+        popoverDmOrigin = null
+      }
+      profilePopoverDmError = err
+    } else if (!dms.state.recoveryPeer) {
+      if (popoverDmOrigin === origin) popoverDmOrigin = null
+      closeProfilePopover()
+    }
+  }
+
   function handleOpenDm(member: string, renew = false) {
+    popoverDmOrigin = null
     return workspace.openDm(
       () => session.dms?.open(member, renew),
       () => session.dms?.state.selected,
@@ -803,7 +1127,23 @@
     )
   }
   $effect(() => {
-    workspace.syncRecoveredDm(dmState?.recovered, () => s.selectedId, id => untrack(() => handleSelectChannel(id)))
+    workspace.syncRecoveredDm(dmState?.recovered, () => s.selectedId, (id) => untrack(() => {
+      if (popoverDmOrigin && popoverDmOrigin.organizationId === currentOrganizationId) {
+        const origin = popoverDmOrigin
+        popoverDmOrigin = null
+        if (
+          !origin.allowed ||
+          profilePopoverToken !== origin.token ||
+          !isProfilePopoverCurrent(origin.token, origin.organizationId) ||
+          organizationUnavailable
+        ) {
+          origin.allowed = false
+          return
+        }
+        closeProfilePopover()
+      }
+      handleSelectChannel(id)
+    }))
   })
 
   function handleSelectTopic(topicId: string) {
@@ -901,6 +1241,8 @@
       if (focusIfVisible(searchInputRef) || focusIfVisible(searchResultsHeadingRef)) {
         return true
       }
+    } else if (savedOpen) {
+      if (focusIfVisible(savedHeadingRef)) return true
     } else if (focusIfVisible(mainComposerRef) || focusIfVisible(mainHeadingRef)) {
       return true
     }
@@ -929,7 +1271,7 @@
 
   function handleCopyMessageLink(channelId: string, message: Message, opener?: HTMLElement | null) {
     if (!currentOrganizationId || !session.messageLink || message.deleted) return
-    const origin = typeof window !== 'undefined' ? window.location.origin : ''
+    const origin = typeof window !== 'undefined' ? (window.location?.origin ?? '') : ''
     const startRevision = navigation.get().revision
     const startOrganizationId = currentOrganizationId
     void session.messageLink.copyLink({
@@ -948,20 +1290,110 @@
     })
   }
 
+  function formatQuote(channelId: string, message: Message): string | null {
+    if (!currentOrganizationId || organizationUnavailable || message.deleted) return null
+    const origin = typeof window !== 'undefined' ? (window.location?.origin ?? '') : ''
+    return formatQuotedMessage({
+      body: message.body,
+      mentions: message.mentions,
+      resolveMentionName,
+      origin,
+      organizationId: currentOrganizationId,
+      channelId,
+      messageId: message.id,
+      createdSeq: message.created_seq,
+    })
+  }
+
+  function currentPaletteQuoteView(surface: 'main' | 'reply'): PaletteQuoteView {
+    return {
+      organizationId: currentOrganizationId ?? '',
+      channelId: selected?.id ?? '',
+      topicId: route?.topicId ?? null,
+      replyAnchorId: activeReplyMessageId,
+      surface,
+      searchOpen,
+    }
+  }
+
+  $effect(() => {
+    const target = paletteFocusedMessage
+    if (!target) return
+    if (!matchesPaletteQuoteView(target.view, currentPaletteQuoteView(target.view.surface))) {
+      paletteFocusedMessage = null
+    }
+  })
+
+  function canQuotePaletteTarget(target: PaletteFocusedMessage | null): boolean {
+    if (!target || !currentOrganizationId || organizationUnavailable || sendDisabled) return false
+    if (!matchesPaletteQuoteView(target.view, currentPaletteQuoteView(target.view.surface))) return false
+    if (currentTimeline?.status === 'unavailable') return false
+    const live = resolveWorkspaceMessage(target.channelId, target.message.id)
+    if (!live || live.deleted || (live.topic_id ?? null) !== target.messageTopicId) return false
+    const composer = target.view.surface === 'reply' ? replyComposerRef : mainComposerRef
+    return Boolean(composer && !composer.disabled)
+  }
+
+  function handleQuoteFromPalette(target: PaletteFocusedMessage | null) {
+    if (!target || !canQuotePaletteTarget(target)) return
+    const live = resolveWorkspaceMessage(target.channelId, target.message.id)
+    if (!live || live.deleted || (live.topic_id ?? null) !== target.messageTopicId) return
+    if (target.view.surface === 'reply') {
+      replyPanelRef?.quoteMessage(live)
+    } else {
+      mainTimelineRef?.quoteMessage(live)
+    }
+  }
+
   function handleNavigateInApp(target: NavigationTarget) {
     drawerOpen = false
     workspaceSearch.model?.close()
     nav.openUrl(target)
   }
 
+  function handleOpenSaved() {
+    if (!currentOrganizationId || organizationUnavailable) return
+    drawerOpen = false
+    workspaceSearch.model?.close()
+    const pushed = nav.navigate({ type: 'saved', organizationId: currentOrganizationId })
+    if (pushed === false && savedOpen) {
+      session.savedMessages?.openView()
+      void tick().then(() => { focusTarget(savedHeadingRef) })
+    }
+  }
+
+  function handleOpenSavedItem(item: SavedMessage) {
+    if (!currentOrganizationId || organizationUnavailable) return
+    drawerOpen = false
+    workspaceSearch.model?.close()
+    nav.openUrl({
+      organizationId: currentOrganizationId,
+      channelId: item.message.channel_id,
+      topicId: item.message.topic_id ?? null,
+      panel: null,
+      messageLink: {
+        messageId: item.message.id,
+        createdSeq: item.message.created_seq,
+      },
+    })
+  }
+
   function openPalette(opener: FocusableTarget | null) {
-    let focused: { channelId: string; message: Message } | null = null
-    if (selected && typeof document !== 'undefined') {
+    let focused: PaletteFocusedMessage | null = null
+    if (selected && currentOrganizationId && typeof document !== 'undefined') {
       const row = document.activeElement?.closest('.ui-message-row')
       const messageId = row?.closest('[data-message-id]')?.getAttribute('data-message-id')
       if (messageId) {
         const message = resolveWorkspaceMessage(selected.id, messageId)
-        if (message && !message.deleted) focused = { channelId: selected.id, message }
+        const surface: 'main' | 'reply' = row?.closest('#panel-content') ? 'reply' : 'main'
+        if (message && !message.deleted) {
+          focused = {
+            channelId: selected.id,
+            message,
+            messageTopicId: message.topic_id ?? null,
+            view: currentPaletteQuoteView(surface),
+          }
+        }
       }
     }
     paletteFocusedMessage = focused
@@ -1030,8 +1462,11 @@
       dmRows: dmState?.rows,
       channelUnreadCounts: captureChannelUnreadCounts(),
       topicUnreadCounts: selectedChannelUnreadState?.topics,
+      canOpenSaved: Boolean(currentOrganizationId && !organizationUnavailable && session.savedMessages),
       canTogglePanel: canTogglePanel(),
       canCopyMessageLink: Boolean(paletteFocusedMessage && currentOrganizationId && !organizationUnavailable),
+      canQuoteMessage: canQuotePaletteTarget(paletteFocusedMessage),
+      canJumpFirstUnread,
       panelOpen,
       platform: keymapPlatform,
     })
@@ -1040,11 +1475,18 @@
   const commandActions: WorkspaceCommandActions = {
     openPalette: () => openPalette(null),
     closePalette,
+    openSaved: handleOpenSaved,
     openShortcuts: () => { shortcutListOpen = true },
     copyMessageLink: () => {
       const target = paletteFocusedMessage
       if (!target) return
       void handleCopyMessageLink(target.channelId, target.message, paletteReturnFocusTarget instanceof HTMLElement ? paletteReturnFocusTarget : null)
+    },
+    quoteMessage: () => {
+      handleQuoteFromPalette(paletteFocusedMessage)
+    },
+    jumpFirstUnread: () => {
+      void mainTimelineRef?.jumpToFirstUnread().catch(console.error)
     },
     togglePanel,
     closePanel,
@@ -1070,12 +1512,20 @@
         if (!focused) return
         void handleCopyMessageLink(focused.channelId, focused.message, returnTarget instanceof HTMLElement ? returnTarget : null)
       },
+      quoteMessage: () => {
+        handleQuoteFromPalette(focused)
+      },
     })
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
     // A modal dialog is the topmost layer and handles its own Escape / Tab (docs/ui.md §9).
     if (typeof document !== 'undefined' && document.querySelector('dialog:modal')) {
+      return
+    }
+    if (profilePopover && shouldCloseOnEscape(e)) {
+      e.preventDefault()
+      profilePopoverRef?.closeWithFocusReturn()
       return
     }
     if (
@@ -1149,6 +1599,17 @@
       >
         ⌕
       </Button>
+      {#if session.savedMessages}
+        <Button
+          variant="icon"
+          ariaLabel="保存済み"
+          ariaCurrent={savedOpen ? 'page' : undefined}
+          disabled={organizationUnavailable || !currentOrganizationId}
+          onclick={handleOpenSaved}
+        >
+          ★
+        </Button>
+      {/if}
     </div>
 
     <div class="rail__bottom">
@@ -1243,6 +1704,8 @@
       {currentUnread}
       reactions={session.reactions ?? null}
       messageEdit={session.messageEdit ?? null}
+      savedMessages={session.savedMessages ?? null}
+      {savedOpen}
       {canDeleteAny}
       {dmSendDisabled}
       activeTopicId={route?.topicId ?? null}
@@ -1269,9 +1732,11 @@
       members={members?.state.members ?? []}
       resolveSenderName={resolveSender}
       resolveSearchContext={workspaceSearch.resolveContext}
+      resolveSavedContext={resolveSavedContext}
       {resolveMentionName}
       bind:searchInputRef={searchInputRef}
       bind:searchResultsHeadingRef={searchResultsHeadingRef}
+      bind:savedHeadingRef={savedHeadingRef}
       bind:mainHeadingRef={mainHeadingRef}
       bind:panelToggleBtn={panelToggleBtn}
       bind:composerRef={mainComposerRef}
@@ -1281,6 +1746,7 @@
       onsearchsubmit={(value) => handleSubmitSearch(value, 'main')}
       onclosesearch={handleCloseSearch}
       onopensearchresult={(target) => workspaceSearch.openSearchResult(target)}
+      onopensaveditem={handleOpenSavedItem}
       onloadmoresearch={() => workspaceSearch.loadMore()}
       onretrysearch={() => workspaceSearch.retry()}
       onbacktochannels={() => {
@@ -1292,8 +1758,11 @@
       onmentionrequest={() => { void members?.load() }}
       onopentopic={handleSelectTopic}
       onopenreplies={handleOpenReplies}
+      {formatQuote}
       oncopylink={handleCopyMessageLink}
       onnavigate={handleNavigateInApp}
+      onopenprofile={(channelId, message, memberId, fallbackName, opener) =>
+        handleOpenProfile('main', channelId, message, memberId, fallbackName, opener)}
       onopenreactors={session.reactorList ? handleOpenReactors : undefined}
       onopenreactionpicker={session.reactions?.writesEnabled ? handleOpenReactionPicker : undefined}
       onrequestdelete={session.messageDelete?.writesEnabled ? handleRequestDelete : undefined}
@@ -1308,6 +1777,12 @@
       onswitchorganization={otherOrg && onselectorganization ? () => onselectorganization(otherOrg.organization_id) : undefined}
       onpositioningchange={(positioning) => {
         reportedPositioning = { key: initialDisplayViewKey, positioning }
+      }}
+      onfirstunreadavailablechange={(available) => {
+        reportedFirstUnread = { key: initialDisplayViewKey, available }
+      }}
+      oncomposerdisabledchange={(disabled) => {
+        mainComposerDisabled = disabled
       }}
     />
   </main>
@@ -1330,6 +1805,7 @@
         <WorkspacePanelContent
           mode={route?.panel?.startsWith('reply:') ? 'reply' : 'tabs'}
           activeTab={activePanelTab}
+          organizationId={currentOrganizationId ?? undefined}
           {selected}
           {currentChannel}
           {currentTopics}
@@ -1337,6 +1813,7 @@
           {currentUnread}
           reactions={session.reactions ?? null}
           messageEdit={session.messageEdit ?? null}
+          savedMessages={session.savedMessages ?? null}
           {canDeleteAny}
           {dmSendDisabled}
           {channelMemberModel}
@@ -1361,11 +1838,15 @@
           resolveSenderName={resolveSender}
           {resolveMentionName}
           bind:replyComposerRef={replyComposerRef}
+          bind:replyPanelRef={replyPanelRef}
           {onannounce}
           onmentionrequest={() => { void members?.load() }}
           onopenreplies={handleOpenReplies}
+          {formatQuote}
           oncopylink={handleCopyMessageLink}
           onnavigate={handleNavigateInApp}
+          onopenprofile={(channelId, message, memberId, fallbackName, opener) =>
+            handleOpenProfile('reply', channelId, message, memberId, fallbackName, opener)}
           onopenreactors={session.reactorList ? handleOpenReactors : undefined}
           onopenreactionpicker={session.reactions?.writesEnabled ? handleOpenReactionPicker : undefined}
           onrequestdelete={session.messageDelete?.writesEnabled ? handleRequestDelete : undefined}
@@ -1384,6 +1865,9 @@
           onrename={(name) => (selected?.kind === 'channel' ? channels.rename(selected.id, name) : Promise.resolve(null))}
           onarchive={() => (selected?.kind === 'channel' ? channels.archive(selected.id) : Promise.resolve(null))}
           onrestore={() => (selected?.kind === 'channel' ? channels.restore(selected.id) : Promise.resolve(null))}
+          oncomposerdisabledchange={(disabled) => {
+            replyComposerDisabled = disabled
+          }}
         />
       </Panel>
     </div>
@@ -1410,6 +1894,22 @@
     url={copyLinkDialog?.url ?? ''}
     returnFocusFallback={copyLinkDialog?.opener ?? mainComposerRef}
     onclose={() => { session.messageLink?.dismissCopyDialog() }}
+  />
+  <MemberProfilePopover
+    bind:this={profilePopoverRef}
+    open={profilePopover !== null && profilePopoverData !== null}
+    displayName={profilePopoverData?.displayName ?? ''}
+    roleLabel={profilePopoverData?.roleLabel ?? null}
+    canOpenDm={profilePopoverData?.canOpenDm ?? false}
+    canMention={profilePopoverData?.canMention ?? false}
+    dmBusy={dmState?.busy ?? false}
+    dmError={profilePopoverDmError}
+    anchorEl={profilePopover?.anchorEl ?? null}
+    openerEl={profilePopover?.openerEl ?? null}
+    returnFocusFallback={profilePopover?.surface === 'reply' ? (replyComposerRef ?? mainComposerRef) : mainComposerRef}
+    onopendm={() => { void handleProfileOpenDm() }}
+    onmention={handleProfileMention}
+    onclose={closeProfilePopover}
   />
   {#if session.reactorList && reactorListState}
     <ReactorListDialog

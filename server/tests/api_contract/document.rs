@@ -17,9 +17,9 @@ pub(super) const HTTP_METHODS: [&str; 8] = [
     "get", "put", "post", "delete", "options", "head", "patch", "trace",
 ];
 // Every operation documents the common shutdown response.
-pub(super) const EXPECTED_API_OPERATIONS: usize = 59;
+pub(super) const EXPECTED_API_OPERATIONS: usize = 67;
 // Capacity refusals share the existing 503 Response Object with shutdown.
-const EXPECTED_RESPONSE_OBJECT_COUNT: usize = 454;
+const EXPECTED_RESPONSE_OBJECT_COUNT: usize = 514;
 
 pub(super) fn committed_openapi() -> Value {
     serde_json::from_str(include_str!("../../../openapi.json")).unwrap()
@@ -84,7 +84,14 @@ fn every_openapi_operation_id_is_unique() {
 #[test]
 fn every_openapi_operation_has_one_stable_domain_tag() {
     let document = generated_openapi();
-    let domains = ["auth", "channels", "messages", "realtime", "system"];
+    let domains = [
+        "attachments",
+        "auth",
+        "channels",
+        "messages",
+        "realtime",
+        "system",
+    ];
     let mut count = 0;
     for (path, item) in document["paths"].as_object().unwrap() {
         for (method, operation) in item.as_object().unwrap() {
@@ -100,6 +107,84 @@ fn every_openapi_operation_has_one_stable_domain_tag() {
         }
     }
     assert_eq!(count, EXPECTED_API_OPERATIONS);
+}
+
+#[test]
+fn attachment_upload_contract_describes_raw_bytes_and_errors() {
+    let document = committed_openapi();
+    let operation = &document["paths"]["/api/v1/orgs/{org}/channels/{channel_id}/attachments/{client_upload_id}"]
+        ["put"];
+    assert_eq!(operation["tags"], json!(["attachments"]));
+    assert_eq!(operation["security"], json!([{"cookie":[]}, {"bearer":[]}]));
+    assert_eq!(
+        operation["requestBody"]["content"]["application/octet-stream"]["schema"],
+        json!({"type":"string","format":"binary"})
+    );
+    for name in ["Content-Length", "X-Attachment-Filename"] {
+        assert!(
+            operation["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|param| {
+                    param["name"] == name && param["in"] == "header" && param["required"] == true
+                })
+        );
+    }
+    for code in [
+        "400", "401", "404", "408", "409", "411", "413", "429", "500", "503",
+    ] {
+        assert_error_body_ref(&operation["responses"][code]);
+    }
+}
+
+#[test]
+fn attachment_download_contract_covers_conditionals_and_binary_responses() {
+    let document = committed_openapi();
+    let path = &document["paths"]["/api/v1/orgs/{org}/attachments/{id}"];
+    for method in ["get", "head"] {
+        let operation = &path[method];
+        assert_eq!(operation["tags"], json!(["attachments"]));
+        assert_eq!(operation["security"], json!([{"cookie":[]}, {"bearer":[]}]));
+        let responses = &operation["responses"];
+        assert!(responses["304"].get("content").is_none());
+        assert!(responses["304"]["headers"]["ETag"].is_object());
+        let headers = &responses["200"]["headers"];
+        for name in [
+            "Content-Disposition",
+            "Content-Length",
+            "Accept-Ranges",
+            "ETag",
+            "Cache-Control",
+            "Content-Security-Policy",
+            "X-Content-Type-Options",
+            "Cross-Origin-Resource-Policy",
+        ] {
+            assert!(headers[name].is_object(), "{method}: {name}");
+        }
+    }
+    let get = &path["get"]["responses"];
+    for status in ["200", "206"] {
+        for media_type in [
+            "application/octet-stream",
+            "image/png",
+            "image/jpeg",
+            "image/gif",
+            "image/webp",
+        ] {
+            assert_eq!(
+                get[status]["content"][media_type]["schema"],
+                json!({"type":"string","format":"binary"})
+            );
+        }
+    }
+    for status in ["400", "401", "404", "416", "429", "500", "503"] {
+        assert_error_body_ref(&get[status]);
+    }
+    assert!(get["416"]["headers"]["Content-Range"].is_object());
+    assert!(path["head"]["responses"]["200"].get("content").is_none());
+    assert!(path["head"]["responses"]["206"].is_null());
+    assert!(path["head"]["responses"]["416"].is_null());
 }
 
 #[test]
@@ -166,22 +251,36 @@ async fn check_openapi_routes(
     Ok(checked)
 }
 
-async fn offline_app() -> Router {
+async fn offline_state() -> fukulow_server::AppState {
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
         .unwrap();
     pool.close().await;
-    app(app_state(pool), Default::default())
+    app_state(pool)
+}
+
+async fn offline_app() -> Router {
+    app(offline_state().await, Default::default())
 }
 
 #[tokio::test]
 async fn every_committed_openapi_operation_is_routed() {
-    let router = offline_app().await;
+    use fukulow_server::{attachments::Uploads, blobs::fs::FsBlobStore};
+    use std::os::unix::fs::DirBuilderExt;
+
+    let directory = std::env::temp_dir().join(format!("fukulow-api-{}", Uuid::new_v4()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .unwrap();
+    let store = FsBlobStore::new(directory.clone()).await.unwrap();
+    let mut state = offline_state().await;
+    state.attachment_uploads = Some(Uploads::new(store, Default::default()));
+    let router = app(state, Default::default());
     let committed = committed_openapi();
-    assert_eq!(
-        check_openapi_routes(router, committed["paths"].as_object().unwrap()).await,
-        Ok(EXPECTED_API_OPERATIONS)
-    );
+    let routes = check_openapi_routes(router, committed["paths"].as_object().unwrap()).await;
+    std::fs::remove_dir_all(directory).unwrap();
+    assert_eq!(routes, Ok(EXPECTED_API_OPERATIONS));
 }
 
 #[tokio::test]

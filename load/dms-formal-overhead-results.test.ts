@@ -5,13 +5,30 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node
 import { reportOverheadArm } from './dms-formal-overhead-results.ts';
 import { overheadClasses } from './dms-formal-overhead.ts';
 import { waitEdges, occupancyEdges } from './dms-formal-pool.ts';
+import { poolLayoutManifest } from './dms-formal-pool-layout.ts';
 import { scaledLoad } from './dms-formal-local.ts';
 import { ubuntuGeneratorAddress } from './dms-formal-network.ts';
 import { ubuntuRelative } from './dms-formal-platform.ts';
-import { placementFixture } from './dms-formal-run-fixture.ts';
+import { placementFixture, temporary } from './dms-formal-run-fixture.ts';
+import { rehearsalLabel } from './dms-formal-rehearsal.ts';
 const from=1800000000000,to=from+300000,sha='a'.repeat(40),image='sha256:'+'c'.repeat(64);
+
+for (const marker of [{ formalRehearsal: true }, { label: rehearsalLabel }]) {
+  test('overhead reduction rejects a rehearsal context with ' + Object.keys(marker)[0], async t => {
+    const directory = temporary(t);
+    writeFileSync(directory + '/overhead-context.json', JSON.stringify({
+      ...marker, acceptance: false, window: { from, to }, epoch: from - 600_000,
+    }));
+    const exec = t.mock.fn(async () => ({ code: 0, stdout: '' }));
+    const report = await reportOverheadArm(directory, exec);
+    assert.deepEqual(report.reasons, ['Rehearsal is never comparison evidence']);
+    assert.deepEqual(report.metrics, {});
+    assert.equal(exec.mock.callCount(), 0);
+  });
+}
+
 for(const arm of ['B','C'])
-for(const fault of [...['app','db','generator'].flatMap(role=>['empty','short','directory','symlink','missing','manifest-missing','manifest-incomplete','manifest-bytes'].map(kind=>role+'-'+kind)),'none','app-log','db-log','generator-log','generator-config','generator-restart','resources','coverage','pool_stats','restart','start-time','errors','dropped','snapshot','offered','toolchains','sha','image','class','ubuntu-none','ubuntu-caddy','ubuntu-k6','ubuntu-copy'])test('overhead reduction evidence: '+arm+' '+fault,async t=>{
+for(const fault of [...['app','db','generator'].flatMap(role=>['empty','short','directory','symlink','missing','manifest-missing','manifest-incomplete','manifest-bytes'].map(kind=>role+'-'+kind)),'none','app-log','db-log','generator-log','generator-config','generator-restart','resources','coverage','pool_stats','restart','start-time','errors','dropped','snapshot','offered','toolchains','sha','image','class','ubuntu-none','ubuntu-caddy','ubuntu-k6','ubuntu-copy',...(arm==='C'?['layout-missing','layout-invalid','layout-mismatch']:[])])test('overhead reduction evidence: '+arm+' '+fault,async t=>{
   const directory=mkdtempSync(tmpdir()+'/overhead-results-');t.after(()=>rmSync(directory,{recursive:true,force:true}));
   const save=(name:string,value:unknown)=>writeFileSync(directory+'/'+name,JSON.stringify(value));
   const ubuntu=fault.startsWith('ubuntu-'), host={machine:'f'.repeat(64),kernel:'linux test x64'};
@@ -34,6 +51,9 @@ for(const fault of [...['app','db','generator'].flatMap(role=>['empty','short','
   const generator={k6:'k6',...(ubuntu?{host}:{})};
   save('overhead-context.json',{epoch,generatorBefore:generator,generatorAfter:generator,arm,sha,patchSha256:'a'.repeat(64),expectedImage:image,window:{from,to},generator:{host:ubuntu?host:'gen',configurations},toolchains:{node:'26.13.0',sha},
     ...(ubuntu?{label:ubuntuRelative,target:'local',ubuntuMachine:host.machine,loadScale:'1/1',load:scaledLoad('1/1')}:{})});
+  if (arm === 'C' && fault !== 'layout-missing') {
+    save(poolLayoutManifest, {poolLayout:fault==='layout-invalid'?'auto':fault==='layout-mismatch'?'split':'single'});
+  }
   save('overhead-restore.json',{snapshot:'snapshot',expectedSnapshot:fault==='snapshot'?'different':'snapshot',
     ...(ubuntu?{placement:{space:placementFixture('server'),...(fault==='ubuntu-copy'?{}:{copy:placementFixture('server')})}}:{})});
   const log=(role:string,path:string,manifest:string,content:string)=>{
@@ -72,5 +92,7 @@ for(const fault of [...['app','db','generator'].flatMap(role=>['empty','short','
   }
   else if(ubuntu){assert.equal(result.infrastructureFailure,true);assert.match(result.reasons.join(),/Ubuntu .*placement evidence/);}
   else if(fault==='none' || (arm==='B' && fault==='pool_stats')){assert.deepEqual(result.reasons,[]);assert.equal(result.metrics['send.p95'],1);assert.equal(result.samples.send,1000);}
+  else if(fault.startsWith('layout-')) assert.deepEqual(result.reasons,[fault==='layout-mismatch'
+    ? 'send_preflight, send_admitted: Missing pool_stats lines' : 'Missing or invalid expected pool layout']);
   else {assert.ok(result.reasons.length,fault);if(/^(app|db|generator)-(empty|short|directory|symlink|missing|manifest-)/.test(fault))assert.match(result.reasons.join('; '),/log|ENOENT/i);}
 });

@@ -14,6 +14,7 @@ export interface MiniDomEventInit {
   altKey?: boolean
   ctrlKey?: boolean
   metaKey?: boolean
+  repeat?: boolean
   isComposing?: boolean
   keyCode?: number
   deltaY?: number
@@ -33,6 +34,7 @@ export class MiniDomEvent {
   altKey: boolean
   ctrlKey: boolean
   metaKey: boolean
+  repeat: boolean
   isComposing: boolean
   keyCode: number
   deltaY: number
@@ -48,6 +50,7 @@ export class MiniDomEvent {
     this.altKey = init?.altKey ?? false
     this.ctrlKey = init?.ctrlKey ?? false
     this.metaKey = init?.metaKey ?? false
+    this.repeat = init?.repeat ?? false
     this.isComposing = init?.isComposing ?? false
     this.keyCode = init?.keyCode ?? 0
     this.deltaY = init?.deltaY ?? 0
@@ -428,7 +431,12 @@ export class MiniElement extends MiniNode {
   scrollIntoView() {}
   selectionStart: number | null = 0
   selectionEnd: number | null = 0
-  setSelectionRange(start: number, end = start) { this.selectionStart = start; this.selectionEnd = end }
+  selectionDirection: 'forward' | 'backward' | 'none' | null = 'none'
+  setSelectionRange(start: number, end = start, direction: 'forward' | 'backward' | 'none' = 'none') {
+    this.selectionStart = start
+    this.selectionEnd = end
+    this.selectionDirection = direction
+  }
   scrollTo({ top }: ScrollToOptions) {
     const before = this.scrollTop
     this.scrollTop = Math.max(0, Math.min(top ?? 0, this.scrollHeight - this.clientHeight))
@@ -513,6 +521,11 @@ export class MiniElement extends MiniNode {
 
   get isModal(): boolean {
     return this.tagName === 'DIALOG' && this.open && this._modal
+  }
+
+  show(): void {
+    this._modal = false
+    this.attrs.set('open', '')
   }
 
   showModal(): void {

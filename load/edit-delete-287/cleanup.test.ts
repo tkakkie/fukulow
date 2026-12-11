@@ -7,24 +7,39 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { claim } from '../startup-1367-diag/host.ts';
-import { CleanupUnconfirmed, ownedProject } from './cleanup.ts';
+import { CleanupUnconfirmed, ownedProject, projectLabel } from './cleanup.ts';
 import { interruptible, withScratch } from './local.ts';
 
 const id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+const otherOwner = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+const app = 'a'.repeat(64), db = 'b'.repeat(64), migrate = 'c'.repeat(64);
+const colliding = 'a'.repeat(12) + 'd'.repeat(52);
+const unrelated = 'e'.repeat(64);
+const ownedResources = [app, db, migrate, 'network', 'volume'];
+type Resource = { id: string; owner?: string; running?: boolean };
 
-function fakeDocker() {
-  const live = {container: new Set<string>(), network: new Set<string>(), volume: new Set<string>()};
+function fakeDocker(defaultShort = true) {
+  const live = {container: [] as Resource[], network: [] as Resource[], volume: [] as Resource[]};
   const removed: string[] = [];
-  const cli = ([kind, command, ...rest]: string[]) => {
+  const list = (rows: Resource[], showShort: boolean) => rows.map(row => showShort ? row.id.slice(0, 12) : row.id).join('\n');
+  const cli = (args: string[]) => {
+    const [kind, command, ...rest] = args;
+    const showShort = defaultShort && !args.includes('--no-trunc');
+    if (kind === 'ps') return list(live.container.filter(row => row.running), showShort);
     const rows = live[kind as keyof typeof live];
     if (command === 'ls') {
-      assert.deepEqual(rest.slice(-2), ['--filter', `label=io.fukulow.edit-delete-287=${id}`]);
-      return [...rows].filter(name => name !== 'foreign').join('\n');
+      assert.deepEqual(rest.slice(-2), ['--filter', `label=${projectLabel}=${id}`]);
+      return list(rows.filter(row => row.owner === id && (kind !== 'container' || row.running || rest.includes('-a'))),
+        kind === 'container' && showShort);
     }
+    assert.equal(command, 'rm');
     for (const name of rest.filter(arg => arg !== '-fv')) {
-      assert.notEqual(name, 'foreign');
-      assert.ok(rows.delete(name));
-      removed.push(name);
+      // Docker can resolve a short ID only when its prefix is unique.
+      const matches = rows.filter(row => kind === 'container' ? row.id.startsWith(name) : row.id === name);
+      assert.equal(matches.length, 1, `Expected an unambiguous Docker ID: ${name}`);
+      const [row] = matches;
+      rows.splice(rows.indexOf(row), 1);
+      removed.push(row.id);
     }
     return '';
   };
@@ -32,7 +47,10 @@ function fakeDocker() {
 }
 
 const create = (live: ReturnType<typeof fakeDocker>['live']) => {
-  for (const [kind, rows] of Object.entries(live)) { rows.add(kind); rows.add('foreign'); }
+  live.container.push({id: app, owner: id, running: true}, {id: db, owner: id, running: true},
+    {id: migrate, owner: id}, {id: colliding, owner: otherOwner, running: true});
+  live.network.push({id: 'network', owner: id}, {id: 'foreign', owner: otherOwner});
+  live.volume.push({id: 'volume', owner: id}, {id: 'foreign', owner: otherOwner});
 };
 
 if (process.argv[2] === '--cleanup-child') {
@@ -55,6 +73,26 @@ if (process.argv[2] === '--cleanup-child') {
   }
   process.disconnect?.();
 } else {
+  test('owned running containers pass when Docker defaults to short or full IDs', () => {
+    for (const defaultShort of [true, false]) {
+      const {project, live} = fakeDocker(defaultShort);
+      live.container.push({id: app, owner: id, running: true}, {id: db, owner: id, running: true});
+      assert.deepEqual(project.foreignRunningContainers(), []);
+    }
+  });
+
+  for (const [kind, foreign] of [['colliding', colliding], ['unrelated', unrelated]] as const) {
+    for (const owner of [undefined, otherOwner]) {
+      test(`flags only the ${kind} foreign ID ${owner ? 'with another owner label' : 'without an owner label'}`, () => {
+        for (const defaultShort of [true, false]) {
+          const {project, live} = fakeDocker(defaultShort);
+          live.container.push({id: app, owner: id, running: true}, {id: foreign, owner, running: true});
+          assert.deepEqual(project.foreignRunningContainers(), [foreign]);
+        }
+      });
+    }
+  }
+
   test('scoped resources are removed on success and on failure', async () => {
     for (const fail of [false, true]) {
       const {project, live, removed} = fakeDocker();
@@ -64,8 +102,10 @@ if (process.argv[2] === '--cleanup-child') {
       });
       if (fail) await assert.rejects(doing, /fixture failed/);
       else await doing;
-      assert.deepEqual(removed, ['container', 'network', 'volume']);
-      for (const remaining of Object.values(live)) assert.deepEqual([...remaining], ['foreign']);
+      assert.deepEqual(removed, ownedResources);
+      assert.deepEqual(live.container.map(row => row.id), [colliding]);
+      assert.deepEqual(live.network.map(row => row.id), ['foreign']);
+      assert.deepEqual(live.volume.map(row => row.id), ['foreign']);
     }
   });
 
@@ -89,7 +129,7 @@ if (process.argv[2] === '--cleanup-child') {
       child.kill(signal);
       assert.deepEqual(await finished, [0, null]);
       assert.deepEqual(readdirSync(parent), ['removed']);
-      assert.equal(readFileSync(join(parent, 'removed'), 'utf8'), 'container,network,volume');
+      assert.deepEqual(readFileSync(join(parent, 'removed'), 'utf8').split(','), ownedResources);
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       rmSync(parent, {recursive: true, force: true});

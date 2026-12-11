@@ -20,6 +20,10 @@
 /load/search-engines/manifest-b1-v17.json text eol=lf
 /load/search-engines/manifest-b1-v18.json text eol=lf
 /load/search-engines/manifest-b1-v19.json text eol=lf
+/load/search-engines/manifest-b1-v20.json text eol=lf
+/load/search-engines/manifest-b1-v21.json text eol=lf
+/load/search-engines/manifest-b1-v22.json text eol=lf
+/load/search-engines/manifest-b1-v23.json text eol=lf
 /load/search-engines/manifest-v1.json text eol=lf
 /load/search-engines/manifest-v11.json text eol=lf
 /load/search-engines/manifest-v12.json text eol=lf
@@ -83,3 +87,7 @@
 /server/migrations/202611200410_channel_archive.sql text eol=lf
 /server/migrations/202611200621_send_receipt_null_topic.sql text eol=lf
 /server/migrations/202611200654_section_placement_channel_lookup.sql text eol=lf
+/server/migrations/202612110001_saved_messages.sql text eol=lf
+/server/migrations/202612110002_attachment_storage.sql text eol=lf
+/server/migrations/202612110003_attachment_upload.sql text eol=lf
+/server/migrations/202612110004_attachment_download.sql text eol=lf

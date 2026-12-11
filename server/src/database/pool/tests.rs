@@ -256,13 +256,10 @@ fn pool_configuration_defaults_bounds_and_overrides() {
 
 #[fukulow_test::test]
 async fn receipt_purger_uses_one_connection_with_app_session_settings(pool: PgPool) {
-    use sqlx::ConnectOptions;
-
     let app = crate::test_app_pool(pool).await;
-    let url = app.connect_options().to_url_lossy();
     let purger = PoolConfig::configured(Some("100"), Some("1000"))
         .unwrap()
-        .connect_receipt_purger(url.as_str())
+        .connect_receipt_purger((*app.connect_options()).clone())
         .await
         .unwrap();
     assert_eq!(purger.options().get_max_connections(), 1);

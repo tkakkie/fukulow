@@ -17,21 +17,27 @@ export function watchWorkspaceAuthors(input: {
   selectedId: () => string | undefined
 }) {
   const ids: string[] = []
-  for (const line of input.topicLines ?? []) {
-    ids.push(line.kind === 'message' ? line.message.sender : line.latestMessage.sender)
+  const collectMessageIds = (message: Message) => {
+    ids.push(message.sender)
+    for (const mention of message.mentions ?? []) {
+      ids.push(mention.member_id)
+    }
   }
-  for (const message of input.timelineMessages() ?? []) ids.push(message.sender)
+  for (const line of input.topicLines ?? []) {
+    collectMessageIds(line.kind === 'message' ? line.message : line.latestMessage)
+  }
+  for (const message of input.timelineMessages() ?? []) collectMessageIds(message)
   const topicId = input.topicId()
   if (topicId) {
-    for (const message of input.routedTopicMessages(topicId) ?? []) ids.push(message.sender)
+    for (const message of input.routedTopicMessages(topicId) ?? []) collectMessageIds(message)
   }
-  for (const message of input.replyMessages() ?? []) ids.push(message.sender)
-  for (const message of input.searchMessages() ?? []) ids.push(message.sender)
-  for (const line of input.searchLines() ?? []) if (line.kind === 'topic') ids.push(line.latestMessage.sender)
+  for (const message of input.replyMessages() ?? []) collectMessageIds(message)
+  for (const message of input.searchMessages() ?? []) collectMessageIds(message)
+  for (const line of input.searchLines() ?? []) if (line.kind === 'topic') collectMessageIds(line.latestMessage)
   if (input.isSearchOpen()) {
-    for (const hit of input.searchHits() ?? []) ids.push(hit.message.sender)
+    for (const hit of input.searchHits() ?? []) collectMessageIds(hit.message)
   }
   const replyAnchor = input.replyAnchor()
-  if (replyAnchor) ids.push(replyAnchor.sender)
+  if (replyAnchor) collectMessageIds(replyAnchor)
   input.authors()?.watch(ids, input.selectedId())
 }

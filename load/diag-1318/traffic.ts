@@ -10,6 +10,7 @@ import { docker } from '../slice5/stack.ts';
 import { count } from './counters.ts';
 import type { ownership } from './ownership.ts';
 import { k6Image } from './stack.ts';
+import { requestPrefix, sendRecorder } from './residual-traffic.ts';
 
 export function parseTraffic(stdout: string, offered: number) {
   const lines = stdout.split('\n').filter(line => line.startsWith('STAGE_W_RESULT '));
@@ -29,36 +30,47 @@ export function parseTraffic(stdout: string, offered: number) {
 }
 
 export async function prepareTraffic(resources: ReturnType<typeof ownership>, network: string, dir: string, bodies: string,
-  input: {organization: string; channels: string[]; token: string; rate: number; seconds: number; walArrivalMs?: number},
+  input: {organization: string; channels: string[]; token: string; rate: number; seconds: number; walArrivalMs?: number; residual?: boolean},
   verify: (id: string, role: 'client') => void, signal: AbortSignal) {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const {token, ...spec} = input;
   writeFileSync(join(dir, 'send.json'), JSON.stringify(spec), {flag: 'wx', mode: 0o600});
   const gate = join(dir, 'start');
+  const timed = input.residual ? ['--out', 'json=/recording/k6-raw.ndjson', '--system-tags', 'name,scenario'] : [];
   const address = '127.0.0.1';
   const port = '6565';
   const id = await resources.create('container', ['--pull', 'never', '--network', network, ...containerCpuArgs('client'),
     '--mount', `type=bind,source=${root},target=/work,readonly`, '--mount', `type=bind,source=${dir},target=/inputs,readonly`,
+    ...(input.residual ? ['--mount', `type=bind,source=${dir},target=/recording`, '--log-driver', 'none'] : []),
     '--mount', `type=bind,source=${bodies},target=/bodies.json,readonly`,
     '--user', `${process.getuid!()}:${process.getgid!()}`, '-e', `STAGE_W_TOKEN=${token}`, '-p', `${address}::${port}`, '--entrypoint', '/bin/sh',
     k6Image, '-c', 'while [ ! -f /inputs/start ]; do sleep 0.05; done; exec k6 "$@"', 'k6',
     'run', '--paused', '--address', `0.0.0.0:${port}`, '--quiet', '--log-format', 'raw', '--log-output', 'stdout',
-    '/work/load/diag-1318/send-k6.ts']);
-  let output = '', starts = 0;
+    ...timed, '/work/load/diag-1318/send-k6.ts']);
+  let output = '', starts = 0, recordError: unknown;
+  const recorder = input.residual ? sendRecorder(join(dir, 'sends.ndjson')) : undefined;
   const child = spawn('docker', ['start', '--attach', id], {signal, stdio: ['ignore', 'pipe', 'inherit']});
   let begin!: (start: number) => void;
   let noStart!: (error: unknown) => void;
   const start = new Promise<number>((resolve, reject) => { begin = resolve; noStart = reject; });
   void start.catch(() => {});
   createInterface({input: child.stdout}).on('line', line => {
-    output += line + '\n';
+    if (recorder && line.startsWith(requestPrefix)) {
+      try {
+        assert.ok(recorder.sends.length < input.rate * input.seconds, 'too many Send records');
+        recorder.add(line.slice(requestPrefix.length));
+      } catch (error) { recordError ??= error; }
+      return;
+    }
+    if (!input.residual || output.length < 2 ** 20 || /^(STAGE_W_START |WAL_CHECK_RESULT )/.test(line)) output += line + '\n';
     const match = /^STAGE_W_START (\d+)$/.exec(line);
     if (match) { starts++; begin(Number(match[1])); }
   });
   const result = new Promise<string>((resolve, reject) => {
     child.once('error', e => { noStart(e); reject(e); });
     child.once('close', code => {
-      if (code === 0 && starts === 1) resolve(output);
+      if (recordError) reject(recordError);
+      else if (code === 0 && starts === 1) resolve(output);
       else {
         const error = new Error('k6 failed or omitted its scenario start');
         noStart(error);
@@ -79,7 +91,7 @@ export async function prepareTraffic(resources: ReturnType<typeof ownership>, ne
       await Promise.race([waitForK6(url, initSignal), result.then(() => {
         throw new Error('k6 exited before the window was released');
       })]);
-      return {id, start, result, async release() {
+      return {id, start, result, sends: recorder?.sends ?? [], checkRecorder() { if (recordError) throw recordError; }, async release() {
         const res = await fetch(url, {
           method: 'PATCH', signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
           headers: {'Content-Type': 'application/json'},

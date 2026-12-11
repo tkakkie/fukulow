@@ -41,8 +41,11 @@ export type WorkspaceLayerState = {
 export type WorkspaceCommandSnapshot = WorkspaceColumnNavContext & {
   readonly channels: readonly PaletteChannelInput[]
   readonly topics: readonly PaletteTopicInput[]
+  readonly canOpenSaved?: boolean
   readonly canTogglePanel: boolean
   readonly canCopyMessageLink?: boolean
+  readonly canQuoteMessage?: boolean
+  readonly canJumpFirstUnread?: boolean
   readonly panelOpen: boolean
   readonly platform: KeymapPlatform
 }
@@ -57,8 +60,11 @@ export type WorkspaceShortcutContext = {
 export type WorkspaceCommandActions = {
   readonly openPalette: () => void
   readonly closePalette: () => void
+  readonly openSaved?: () => void
   readonly openShortcuts: () => void
   readonly copyMessageLink?: () => void
+  readonly quoteMessage?: () => void
+  readonly jumpFirstUnread?: () => void
   readonly togglePanel: () => void
   readonly closePanel: () => void
   readonly closeDrawer: () => void
@@ -125,8 +131,11 @@ export type WorkspaceCommandSnapshotInput = Omit<
   readonly selected?: WorkspaceCommandSelectedInput
   readonly currentTopics?: readonly WorkspaceCommandTopicInput[]
   readonly channelUnreadCounts?: Readonly<Record<string, number | null>>
+  readonly canOpenSaved?: boolean
   readonly canTogglePanel: boolean
   readonly canCopyMessageLink?: boolean
+  readonly canQuoteMessage?: boolean
+  readonly canJumpFirstUnread?: boolean
   readonly panelOpen: boolean
   readonly platform: KeymapPlatform
 }
@@ -214,8 +223,11 @@ export function buildCommandSnapshot(input: WorkspaceCommandSnapshotInput): Work
     ...navContext,
     channels: loadedChannels,
     topics: loadedTopics,
+    canOpenSaved: input.canOpenSaved,
     canTogglePanel: input.canTogglePanel,
     canCopyMessageLink: input.canCopyMessageLink,
+    canQuoteMessage: input.canQuoteMessage,
+    canJumpFirstUnread: input.canJumpFirstUnread,
     panelOpen: input.panelOpen,
     platform: input.platform,
   }
@@ -231,12 +243,15 @@ export function resolveWorkspaceCommandPlan(snapshot: WorkspaceCommandSnapshot):
 
   return {
     availability: {
+      openSaved: Boolean(snapshot.canOpenSaved && !snapshot.organizationUnavailable),
       togglePanel: snapshot.canTogglePanel,
       copyMessageLink: Boolean(snapshot.canCopyMessageLink),
+      quoteMessage: Boolean(snapshot.canQuoteMessage),
       navPrev: prev !== null,
       navNext: next !== null,
       navPrevUnread: prevUnread !== null,
       navNextUnread: nextUnread !== null,
+      jumpFirstUnread: Boolean(snapshot.canJumpFirstUnread),
     },
     navTargets: { prev, next, prevUnread, nextUnread },
   }
@@ -281,6 +296,10 @@ export function dispatchWorkspacePaletteCommand(
       if (snapshot.organizationUnavailable) return false
       actions.selectTopic(command.topicId)
       return true
+    case 'open-saved':
+      if (!plan.availability.openSaved || !actions.openSaved) return false
+      actions.openSaved()
+      return true
     case 'toggle-panel':
       if (!plan.availability.togglePanel) return false
       actions.togglePanel()
@@ -292,6 +311,10 @@ export function dispatchWorkspacePaletteCommand(
       if (!plan.availability.copyMessageLink || !actions.copyMessageLink) return false
       actions.copyMessageLink()
       return true
+    case 'quote-message':
+      if (!plan.availability.quoteMessage || !actions.quoteMessage) return false
+      actions.quoteMessage()
+      return true
     case 'nav-prev':
       return navigateColumnTarget(plan.navTargets.prev, actions)
     case 'nav-next':
@@ -300,6 +323,10 @@ export function dispatchWorkspacePaletteCommand(
       return navigateColumnTarget(plan.navTargets.prevUnread, actions)
     case 'nav-next-unread':
       return navigateColumnTarget(plan.navTargets.nextUnread, actions)
+    case 'jump-first-unread':
+      if (!plan.availability.jumpFirstUnread || !actions.jumpFirstUnread) return false
+      actions.jumpFirstUnread()
+      return true
   }
 }
 

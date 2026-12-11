@@ -82,31 +82,41 @@
     untrack(() => onmounted(ids))
   })
   function attach(node: HTMLElement, id: string) { return window.attach(node, id) }
+  function rowContainer(id: string) {
+    return list?.querySelector<HTMLElement>(`[data-window-id="${CSS.escape(id)}"]`)
+  }
   function messageRow(id: string) {
     return list?.querySelector<HTMLElement>(`[data-window-id="${CSS.escape(id)}"] .ui-message-row`)
   }
 
-  export async function reveal(id: string, focus = false, align: 'start' | 'end' = 'start', ticket?: ViewportTicket) {
+  export async function reveal(id: string, focus = false, align: 'start' | 'end' | 'marker' = 'start', ticket?: ViewportTicket) {
+    const windowAlign = align === 'end' ? 'end' : 'start'
     if (viewport) {
       const controller = viewport
       const placement = ticket ?? controller.beginNavigation()
       await controller.reveal(placement, {
-        mount: () => window.reveal(id, align, placement),
+        mount: () => window.reveal(id, windowAlign, placement),
         find: () => messageRow(id),
+        ...(align === 'marker'
+          ? {
+              scrollTarget: () =>
+                rowContainer(id)?.querySelector<HTMLElement>('[data-read-marker="true"]') ?? rowContainer(id),
+            }
+          : {}),
         finish: () => window.finishReveal(placement),
         afterUpdate: tick,
-        align,
+        align: windowAlign,
       }, focus)
       return
     }
     const mounted = messageRow(id)
-    if (mounted && focus) { mounted.focus(); return }
+    if (mounted && focus && align !== 'marker') { mounted.focus(); return }
     revealing = true
-    window.reveal(id, align)
+    window.reveal(id, windowAlign)
     await tick()
     if (focus) {
       if (typeof requestAnimationFrame !== 'undefined') await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
-      window.reveal(id, align)
+      window.reveal(id, windowAlign)
       await tick()
       list?.querySelector<HTMLElement>(`[data-window-id="${CSS.escape(id)}"] .ui-message-row`)?.focus({ preventScroll: true })
     }

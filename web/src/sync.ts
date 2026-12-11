@@ -72,10 +72,15 @@ export type PendingMessageState = {
 export type TimelineState = {
   status: 'loading' | 'ready' | 'unavailable' | 'error'
   messages: Message[]
+  oldestSeq?: number | null
   pending: PendingMessageState[]
   hasOlder: boolean
   loadingOlder: boolean
   olderError: boolean
+}
+
+export type LoadOlderOptions = {
+  readonly shouldPublishError?: () => boolean
 }
 
 type SyncListener = (changedChannels: ReadonlySet<string>, records?: ReadonlyMap<string, Message[]>,
@@ -119,6 +124,8 @@ export function createSync(options: SyncOptions) {
   const channelListeners = new Map<string, Set<() => void>>()
   const timelines = new Map<string, ReturnType<typeof timeline>>()
   const olderErrors = new Set<string>()
+  const olderErrorGuards = new Map<number, () => boolean>()
+  const windowEpochs = new Map<string, number>()
   const pendingTopics = new Map<string, string>()
   const composerDrafts = createComposerDrafts({
     organizationId: options.organizationId,
@@ -212,19 +219,33 @@ export function createSync(options: SyncOptions) {
       clearMessageFormatCache()
       for (const channel of olderErrors) extraChanged.add(channel)
       olderErrors.clear()
+      olderErrorGuards.clear()
+      windowEpochs.clear()
       pendingTopics.clear()
       notifyChangedComposers = composerDrafts.resetSession(input.type === 'stop' ? 'stop' : 'start')
     } else {
+      if (input.type === 'history_result' || input.type === 'drop_request') {
+        olderErrorGuards.delete(input.request)
+      }
       if (input.type === 'history_failed') {
         const req = previousRequest
+        const guard = olderErrorGuards.get(input.request)
+        olderErrorGuards.delete(input.request)
         if (req?.type === 'history' && req.page === 'before' && !req.stale) {
           const next = state.channels[req.channel]
-          if (state.running && next && next.state !== 'unavailable' && putOlderError(req.channel, true)) {
+          if (guard?.() !== false && state.running && next && next.state !== 'unavailable' && putOlderError(req.channel, true)) {
             extraChanged.add(req.channel)
           }
         }
       }
+      if (input.type === 'refresh' || input.type === 'channel_reset' || input.type === 'unwatch' || input.type === 'channel_unavailable') {
+        windowEpochs.set(input.channel, (windowEpochs.get(input.channel) ?? 0) + 1)
+      }
       for (const channel of result.changedChannels) {
+        const before = previous.channels[channel], after = state.channels[channel]
+        if (before?.latest !== after?.latest || (before?.cursor != null && after?.cursor === null)) {
+          windowEpochs.set(channel, (windowEpochs.get(channel) ?? 0) + 1)
+        }
         const activeIds = new Set(state.channels[channel]?.pending.map(p => p.clientMessageId) ?? [])
         for (const p of previous.channels[channel]?.pending ?? []) {
           if (!activeIds.has(p.clientMessageId)) {
@@ -574,6 +595,7 @@ export function createSync(options: SyncOptions) {
           // Content visibility depends on the base; subscription confirmation drives the separate live indicator.
           status: c?.state === 'unavailable' ? 'unavailable' : c?.historyError ? 'error' : c && c.cursor !== null ? 'ready' : 'loading',
           messages: revoked ? [] : (c?.messages ?? []).filter(message => !message.deleted),
+          oldestSeq: revoked ? null : (c?.messages[0]?.created_seq ?? null),
           pending: (c?.pending ?? []).map(p => ({
             clientMessageId: p.clientMessageId,
             body: p.body,
@@ -605,8 +627,22 @@ export function createSync(options: SyncOptions) {
           if (listeners.size === 0) viewports.delete(channel)
         }
       },
+      windowGeneration(): string {
+        const c = state.channels[channel]
+        return `${sessionEpoch}:${state.historyEpoch}:${channelAccess.generation(channel)}:${c?.versionEpoch ?? 0}:${windowEpochs.get(channel) ?? 0}`
+      },
       loadLatest: () => channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'refresh', channel }),
-      loadOlder: () => channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'load_older', channel }),
+      loadOlder: (loadOptions?: LoadOlderOptions) => {
+        if (channelAccess.isRevoked(channel)) return Promise.resolve()
+        if (!loadOptions?.shouldPublishError) return dispatch({ type: 'load_older', channel })
+        return dispatch({ type: 'load_older', channel }, result => {
+          const historyEffect = result.effects.find(
+            (e): e is Extract<Effect, { type: 'fetch_history' }> =>
+              e.type === 'fetch_history' && e.channel === channel && e.page === 'before',
+          )
+          if (historyEffect) olderErrorGuards.set(historyEffect.id, loadOptions.shouldPublishError!)
+        })
+      },
       setDraft: (draft: string) => composerDrafts.setDraft(channelTarget, draft),
       setTopicDraft: (topicDraft: string) => composerDrafts.setTopicDraft(channel, topicDraft),
       ...draftSubmitters(channelTarget, () => {
