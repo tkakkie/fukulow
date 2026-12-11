@@ -84,7 +84,7 @@ fn startup_requires_a_private_attachment_directory() {
     let private = startup_stderr(&mut command);
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o750)).unwrap();
     let shared = startup_stderr(&mut command);
-    std::fs::remove_dir(&directory).unwrap();
+    std::fs::remove_dir_all(&directory).unwrap();
     assert!(private.contains("DATABASE_URL is missing"));
     assert!(shared.contains(
         "FUKULOW_ATTACHMENTS_DIR is unusable. The directory must grant no permissions to group or other users"

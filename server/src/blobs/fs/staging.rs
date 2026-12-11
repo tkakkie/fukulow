@@ -1,13 +1,12 @@
-use super::open_directory;
+use super::{STAGING_DIRECTORY, open_directory};
 use rustix::{
-    fs::{AtFlags, Dir, FileType, statat, unlinkat},
+    fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, linkat, openat, statat, unlinkat},
     io::Errno,
 };
 use std::{
-    fs::{self, File, TryLockError},
+    fs::{File, TryLockError},
     io,
-    os::unix::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
+    path::Path,
 };
 use uuid::{Uuid, Variant, Version};
 
@@ -23,6 +22,7 @@ pub(super) fn sweep(directory: &File) -> io::Result<()> {
     }
 
     let mut removed = false;
+    // Only uploads populate this directory, so each sweep shrinks the orphan backlog.
     for entry in Dir::read_from(directory)?.take(SWEEP_LIMIT) {
         let entry = entry?;
         let name = entry.file_name();
@@ -60,26 +60,30 @@ pub(super) fn sweep(directory: &File) -> io::Result<()> {
 }
 
 pub(super) struct PendingFile {
-    path: PathBuf,
-    directory: File,
+    name: String,
+    root_directory: File,
+    staging_directory: File,
     armed: bool,
 }
 
 impl PendingFile {
     pub(super) fn create(root: &Path) -> io::Result<(File, Self)> {
-        let directory = open_directory(root)?;
-        directory.lock_shared()?;
-        let path = root.join(format!("{PREFIX}{}", Uuid::new_v4()));
-        let file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)?;
+        let root_directory = open_directory(CWD, root)?;
+        let staging_directory = open_directory(&root_directory, STAGING_DIRECTORY)?;
+        staging_directory.lock_shared()?;
+        let name = format!("{PREFIX}{}", Uuid::new_v4());
+        let file = openat(
+            &staging_directory,
+            name.as_str(),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )?;
         Ok((
-            file,
+            file.into(),
             Self {
-                path,
-                directory,
+                name,
+                root_directory,
+                staging_directory,
                 armed: true,
             },
         ))
@@ -87,23 +91,38 @@ impl PendingFile {
 
     pub(super) fn publish(
         mut self,
-        destination: &Path,
-        remove: impl FnOnce(&Path) -> io::Result<()>,
+        destination: &str,
+        remove: impl FnOnce(&Self) -> io::Result<()>,
     ) -> io::Result<()> {
-        // A same-directory hard link publishes atomically without overwriting.
-        fs::hard_link(&self.path, destination)?;
+        // The hard link publishes atomically without overwriting.
+        linkat(
+            &self.staging_directory,
+            self.name.as_str(),
+            &self.root_directory,
+            destination,
+            AtFlags::empty(),
+        )?;
         self.armed = false;
-        if remove(&self.path).is_err() {
+        if remove(&self).is_err() {
             log_cleanup_failure();
         }
-        self.directory.sync_all()
+        self.root_directory.sync_all()?;
+        self.staging_directory.sync_all()
+    }
+
+    pub(super) fn unlink(&self) -> io::Result<()> {
+        Ok(unlinkat(
+            &self.staging_directory,
+            self.name.as_str(),
+            AtFlags::empty(),
+        )?)
     }
 }
 
 impl Drop for PendingFile {
     fn drop(&mut self) {
         if self.armed {
-            let _ = fs::remove_file(&self.path);
+            let _ = self.unlink();
         }
     }
 }

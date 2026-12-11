@@ -1,9 +1,13 @@
 use super::{BlobKey, BlobStore};
+use rustix::{
+    fs::{CWD, Mode, OFlags, mkdirat, openat},
+    io::Errno,
+};
 use std::{
-    fs::File as StdFile,
+    fs::{File as StdFile, Metadata},
     io,
-    os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
+    os::{fd::AsFd, unix::fs::MetadataExt},
+    path::PathBuf,
 };
 use tokio::{
     fs::File,
@@ -12,6 +16,8 @@ use tokio::{
 
 mod staging;
 use staging::PendingFile;
+
+const STAGING_DIRECTORY: &str = ".staging";
 
 #[derive(Clone)]
 pub struct FsBlobStore {
@@ -23,24 +29,39 @@ impl FsBlobStore {
     pub async fn new(root: PathBuf) -> io::Result<Self> {
         tokio::task::spawn_blocking(move || {
             let root = std::fs::canonicalize(root)?;
-            let directory = open_directory(&root)?;
-            validate_directory(&directory, rustix::process::geteuid().as_raw())?;
-            staging::sweep(&directory)?;
+            let directory = open_directory(CWD, &root)?;
+            let uid = rustix::process::geteuid().as_raw();
+            let root_metadata = validate_directory(&directory, uid)?;
+            match mkdirat(&directory, STAGING_DIRECTORY, Mode::RWXU) {
+                Ok(()) | Err(Errno::EXIST) => {}
+                Err(error) => return Err(error.into()),
+            }
+            let staging_directory = open_directory(&directory, STAGING_DIRECTORY)?;
+            let staging_metadata = validate_directory(&staging_directory, uid)?;
+            if staging_metadata.dev() != root_metadata.dev() {
+                return Err(io::Error::new(
+                    io::ErrorKind::CrossesDevices,
+                    "The staging directory must be on the same device as the blob root",
+                ));
+            }
+            staging::sweep(&staging_directory)?;
             Ok(Self { root })
         })
         .await?
     }
 
     fn object_path(&self, key: BlobKey) -> PathBuf {
-        self.root
-            .join(format!("{}-{}", key.organization_id, key.attachment_id))
+        self.root.join(object_name(key))
     }
 }
 
-fn open_directory(path: &Path) -> io::Result<StdFile> {
-    use rustix::fs::{Mode, OFlags, open};
+fn object_name(key: BlobKey) -> String {
+    format!("{}-{}", key.organization_id, key.attachment_id)
+}
 
-    Ok(open(
+fn open_directory(parent: impl AsFd, path: impl rustix::path::Arg) -> io::Result<StdFile> {
+    Ok(openat(
+        parent,
         path,
         OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
@@ -48,7 +69,7 @@ fn open_directory(path: &Path) -> io::Result<StdFile> {
     .into())
 }
 
-fn validate_directory(directory: &StdFile, uid: u32) -> io::Result<()> {
+fn validate_directory(directory: &StdFile, uid: u32) -> io::Result<Metadata> {
     let metadata = directory.metadata()?;
     if metadata.uid() != uid {
         return Err(io::Error::new(
@@ -76,7 +97,7 @@ fn validate_directory(directory: &StdFile, uid: u32) -> io::Result<()> {
             Err(error) => return Err(error.into()),
         }
     }
-    Ok(())
+    Ok(metadata)
 }
 
 impl BlobStore for FsBlobStore {
@@ -94,11 +115,9 @@ impl BlobStore for FsBlobStore {
         tokio::io::copy(source, &mut file).await?;
         file.flush().await?;
         file.sync_all().await?;
-        let destination = self.object_path(key);
-        tokio::task::spawn_blocking(move || {
-            pending.publish(&destination, |path| std::fs::remove_file(path))
-        })
-        .await?
+        let destination = object_name(key);
+        tokio::task::spawn_blocking(move || pending.publish(&destination, PendingFile::unlink))
+            .await?
     }
 
     async fn open(&self, key: BlobKey) -> io::Result<File> {
