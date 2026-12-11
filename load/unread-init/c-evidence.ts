@@ -73,6 +73,9 @@ export async function proveInitializer(db: Database, name: string, seed: string,
   db.clone(name, seed);
   try {
     return await proveInitializerOnClone(db, name, p, enabled, control);
+  } catch (error) {
+    control.abort(error);
+    throw error;
   } finally {
     control.stage('initializer-cleanup');
     db.drop(name);

@@ -130,6 +130,9 @@ COMMIT;`));
     return { state, route, access, marks, loss, gc, cohortLeft, issues: [...issues, ...gc.issues],
       vacuum: { ...maintenance, sql: vacuumSql, verbose: vacuum.stderr, before: beforeVacuum, after: afterVacuum, reclaim },
       totals, oracle: { parents, topics }, roles: { lifecycleWriter, accessSender: access.senderRole, gcReader, gcSender, gcMarker } };
+  } catch (error) {
+    control.abort(error);
+    throw error;
   } finally {
     control.stage('lifecycle-cleanup');
     await writer.close();

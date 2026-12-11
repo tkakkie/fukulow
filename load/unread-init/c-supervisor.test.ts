@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test, { type TestContext } from 'node:test';
 import { sqlCap } from './c-control.ts';
-import { cLimitPins } from './c-limits.ts';
+import { cMatrix, pointId } from './c-fixture.ts';
+import { cLimitPins, cLimits, cSessionCap } from './c-limits.ts';
 import { superviseC, type Capture } from './c-supervisor.ts';
 
 const entry = new URL('./fixtures/bounded-worker.ts', import.meta.url);
@@ -67,6 +68,28 @@ test('the session ceiling binds even with a larger arm allowance', async t => {
   const { capture, read } = sandbox(t);
   assert.equal(await superviseC(capture, ['blocked', 'clone', '10000'], 8000, 7000, null, fakeCleanup([])), 1);
   assert.equal(JSON.parse(read('manifest.json')).limit, 'session (cleanup reserve excluded)');
+});
+
+test('a long Look 4 ceiling arms within the Node timer limit before and after shorter windows', async t => {
+  const { capture } = sandbox(t);
+  const points = cMatrix(false);
+  const selected = [20, 24, 25, 26].map(index => pointId(points[index]));
+  const sessionMs = cSessionCap(false, points, selected, 4);
+  const maxDelay = 2 ** 31 - 1;
+  assert.ok(sessionMs - cLimits.session.cleanup > maxDelay);
+  const delays: number[] = [];
+  const schedule = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (callback: () => void, ms: number) => {
+    delays.push(ms);
+    // Keep the real timer safe while recording the delay requested by the supervisor.
+    return schedule(callback, Math.min(ms, maxDelay));
+  });
+  assert.equal(await superviseC(capture, ['rendezvous', 'sender', '3000'], sessionMs,
+    cLimits.session.cleanup, null, fakeCleanup([])), 0);
+  assert.equal(delays[0], maxDelay);
+  assert.ok(delays.some(ms => ms < maxDelay));
+  assert.equal(delays.at(-1), maxDelay);
+  assert.ok(delays.every(ms => ms <= maxDelay));
 });
 
 test('SQL timeout is classified by SQLSTATE and preserves the context', async t => {

@@ -62,6 +62,9 @@ export async function planTrial(db: Database, point: CPoint, seed: string, enabl
         },
       });
       return { path, accessRows, roles: { writerReader, baselineSnapshotReader }, relations, ...read };
+    } catch (error) {
+      control.abort(error);
+      throw error;
     } finally {
       control.stage('plan-fixture-cleanup');
       await Promise.allSettled([writer.close(), reader.close()]);

@@ -1,4 +1,4 @@
-import { closeSync, existsSync, ftruncateSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, ftruncateSync, openSync, readFileSync, realpathSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { ubuntuClaim } from '../reactions-629/ubuntu-claim.ts';
 
@@ -11,7 +11,8 @@ export function cHostGuard(roots: string[], requireLauncher: boolean, env = proc
   const contents = claim && readFileSync(claim.marker, 'utf8');
   const check = () => {
     if (claim && readFileSync(claim.marker, 'utf8') !== contents) throw new Error('HOST-BUSY ownership changed');
-    if (markers.some(marker => marker !== claim?.marker && existsSync(marker))) {
+    const claimedMarker = claim && realpathSync(claim.marker);
+    if (markers.some(marker => existsSync(marker) && realpathSync(marker) !== claimedMarker)) {
       throw new Error('HOST-BUSY is held by another job');
     }
   };

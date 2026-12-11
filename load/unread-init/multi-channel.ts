@@ -29,6 +29,10 @@ export function orderProbeChannels(point: Point, sorted: FixtureChannel[]): Prob
     : c.fixtureIndex === 1 ? 1 : null }));
 }
 
+export function timedProbeSender(target: ProbeChannel, statement: string, overlapTransaction?: string) {
+  return timedSender(statement, target.acquisitionIndex === null ? begin : overlapTransaction);
+}
+
 export async function measureMultiChannel<Evidence>(db: Database, seed: string, point: Point, tracking: FunctionTracking = 'none',
     proof?: { switchState: (clone: string) => unknown;
       before: (writer: Session, observer: Session) => Promise<() => Promise<Evidence>> },
@@ -51,6 +55,9 @@ export async function measureMultiChannel<Evidence>(db: Database, seed: string, 
       baselineSwitch = proof?.switchState(baselineName);
       roles.multiSenderBaseline = await captureRuntimeRole(baseline, 'multiSenderBaseline');
       for (const target of targets) baselines.set(target.fixtureIndex, await warmSenderBaseline(baseline, statement(target)));
+    } catch (error) {
+      bounds?.control.abort(error);
+      throw error;
     } finally {
       bounds?.control.stage('ten-channel-baseline-cleanup');
       await baseline.close();
@@ -115,7 +122,7 @@ export async function measureMultiChannel<Evidence>(db: Database, seed: string, 
       const reached = new Set<number>();
       const waiting = new Set<number>();
       const send = () => watch(Promise.all(senders.map(async ({ target, session }) => {
-        const output = documents(await session.query(timedSender(statement(target), bounds?.tx.sender)));
+        const output = documents(await session.query(timedProbeSender(target, statement(target), bounds?.tx.sender)));
         reached.add(target.fixtureIndex);
         return (output.at(-1) as { latency_ms: number }).latency_ms;
       })));

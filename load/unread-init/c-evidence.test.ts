@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { gcChunk, lifecycleTotals, positionTables, rowDelta, type RowStats } from './c-accounting.ts';
-import { assertInitializer, verifyAccessRows } from './c-evidence.ts';
+import { workerControl, type Update } from './c-control.ts';
+import { assertInitializer, proveInitializer, verifyAccessRows } from './c-evidence.ts';
 import { assertRoute, cFixture, cMatrix, historicalPairs, useSnapshot, type CPoint } from './c-fixture.ts';
 import { gcProgress, gcVisits, overlaps } from './c-gc.ts';
 import { cPlanFlags } from './c-plans.ts';
 import { requirePlanCounters } from './c-reads.ts';
+import { Database } from './database.ts';
 import type { Plan } from './plans.ts';
 
 const zero: CPoint = { operation: 'public', topics: 10, members: 100, stratum: 'original', lifecycle: true };
@@ -32,6 +34,22 @@ test('the approved 100-Member and inclusive 5% boundaries are proved by durable 
   assertInitializer(cutoff, false, before, { initialize: 0, ordinals: 1101 });
   assert.throws(() => assertInitializer(cutoff, true, before, { initialize: 1, ordinals: 101 }), /initializer path/);
   assert.throws(() => assertInitializer(over, true, before, { initialize: 0, ordinals: 1101 }), /initializer path/);
+});
+
+test('initializer validation reports its failing phase before clone cleanup', async t => {
+  const db = new Database();
+  t.mock.method(db, 'clone', () => {});
+  const drop = t.mock.method(db, 'drop', () => {});
+  t.mock.method(db, 'sql', () => '{"fixture":0,"other":0}');
+  const updates: Update[] = [];
+  const control = workerControl(update => updates.push(update), () => {});
+  await assert.rejects(proveInitializer(db, 'c_path', 'seed', cutoff, true, control), /wrong switch state in c_path/);
+  assert.deepEqual(updates.slice(1), [
+    { type: 'stage', location: { phase: 'initializer-setup' } },
+    { type: 'failure', error: 'Error: wrong switch state in c_path' },
+    { type: 'stage', location: { phase: 'initializer-cleanup' } },
+  ]);
+  assert.equal(drop.mock.callCount(), 1);
 });
 
 const stats = (insert = 0, update = 0, remove = 0) => Object.fromEntries(positionTables.map(table =>

@@ -95,7 +95,8 @@ export async function superviseC(capture: Capture, argv: string[], sessionMs: nu
       };
       const arm = () => {
         clearTimeout(timer);
-        timer = setTimeout(() => { if (check()) arm(); }, Math.max(0, Math.ceil(next().at - performance.now())));
+        const wait = Math.min(2 ** 31 - 1, Math.max(0, Math.ceil(next().at - performance.now())));
+        timer = setTimeout(() => { if (check()) arm(); }, wait);
       };
       const send = (message: object) => child.send(message, error => {
         if (error && exitCode === undefined) stop({ outcome: 'error', error: String(error) });

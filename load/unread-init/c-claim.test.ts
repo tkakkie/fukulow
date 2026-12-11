@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -22,6 +22,25 @@ test('rehearsal accepts its own launcher claim and refuses another job or sessio
   assert.throws(() => cHostGuard([root], true, { ...env, FUKULOW_LAUNCH_SESSION: 'prior' }), /launcher/);
   writeFileSync(marker, formatHostBusy('1330c', ['other'], now, 'current-session'));
   assert.throws(guard.check, /ownership changed/);
+});
+
+test('a symlinked claim matches the same marker but does not exempt a distinct marker', t => {
+  const root = mkdtempSync(join(tmpdir(), '1330c-claim-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, 'repo');
+  const alias = join(root, 'alias');
+  const common = join(root, 'common');
+  mkdirSync(join(repo, 'runs'), { recursive: true });
+  mkdirSync(join(common, 'runs'), { recursive: true });
+  symlinkSync(repo, alias, 'dir');
+  const contents = formatHostBusy('1330c', ['c-rehearsal'], new Date(), 'current-session');
+  writeFileSync(join(repo, 'runs/HOST-BUSY'), contents);
+  const env = { FUKULOW_HOST_BUSY: join(alias, 'runs/HOST-BUSY'), FUKULOW_LAUNCH_JOB: 'c-rehearsal',
+    FUKULOW_LAUNCH_SESSION: 'current-session' };
+  const guard = cHostGuard([repo, common], true, env);
+  assert.doesNotThrow(guard.check);
+  writeFileSync(join(common, 'runs/HOST-BUSY'), contents);
+  assert.throws(guard.check, /another job/);
 });
 
 test('unconfirmed cleanup holds the owned marker for launcher review', t => {

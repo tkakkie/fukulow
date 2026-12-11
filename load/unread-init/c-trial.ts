@@ -28,6 +28,9 @@ export async function cTrial(db: Database, seed: string, point: CPoint, enabled:
     baselineState = switchState(db, baselineName, enabled);
     senderBaseline = await captureRuntimeRole(baseline, 'senderBaseline');
     senderBaselineMs = await warmSenderBaseline(baseline, sender);
+  } catch (error) {
+    control.abort(error);
+    throw error;
   } finally {
     control.stage('sender-baseline-cleanup');
     await baseline.close();
@@ -61,6 +64,9 @@ export async function cTrial(db: Database, seed: string, point: CPoint, enabled:
       multi: { ...multi, writerEvidence: multi.writerEvidence },
       roles: timedRoles,
       accessRows: positionChanges(rows), ...read };
+  } catch (error) {
+    control.abort(error);
+    throw error;
   } finally {
     control.stage('timed-trial-cleanup');
     await Promise.allSettled([writer.close(), reader.close()]);
