@@ -1,4 +1,5 @@
 mod denials;
+mod download;
 mod expiry;
 mod finish;
 mod transfer;

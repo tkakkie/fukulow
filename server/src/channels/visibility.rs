@@ -181,6 +181,11 @@ pub(crate) fn member_visibility_sql(lock: bool) -> String {
     )
 }
 
+/// Bind Organization, Member and revision. The Channel is a trusted outer column.
+pub(crate) fn correlated_visibility_sql(channel: &str) -> String {
+    visibility_sql(&auth::member_queries::current_member_sql(false), channel)
+}
+
 #[cfg(test)]
 pub(super) fn visible_members_sql() -> String {
     format!(

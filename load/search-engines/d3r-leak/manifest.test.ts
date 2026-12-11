@@ -293,8 +293,30 @@ function pinnedV60(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('leak v61 pins Attachment upload with v60 schema and conditions', () => {
+function pinnedV61(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v61.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '5f917dca70c454089469179fc39992a28068a7c2776a7fd9b649457af9cf6f01');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('leak v62 pins Attachment download with v61 schema and conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV61();
+  const migration = 'server/migrations/202612110004_attachment_download.sql';
+  assert.deepEqual([previousVersion, version], [61, 62]);
+  assert.deepEqual(conditions, previousConditions);
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.map(source => source.path), [...before.keys(), migration].sort());
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['.gitattributes', 'load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts',
+      'load/search-engines/manifest.ts', 'load/search-engines/summarize.ts', migration, 'server/src/auth.rs', 'server/src/channels.rs',
+      'server/src/channels/visibility.rs']);
+});
+
+test('leak v61 pins Attachment upload with v60 schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV61();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV60();
   const migration = 'server/migrations/202612110003_attachment_upload.sql';
   assert.deepEqual([previousVersion, version], [60, 61]);

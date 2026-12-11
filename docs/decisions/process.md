@@ -37,7 +37,7 @@ Product, stack, delivery, project rules, CI and AI process. Writing rules and th
 - #200 A shared `docs/ui.md` lets parallel UI work preserve look, states, focus and copy without re-deciding per PR.
 - #101/#174 Keep docs minimal for credit cost. Keep always-needed rules in `AGENTS.md` and changing procedures in `docs/workflow.md` so AI work continues until a human decision.
 - D12 exempts deployment counters without Organization data. `AGENTS.md` lists all `organization_id` exemptions.
-- #1550 Upload uses `auth` for Session checks and maintenance IDs, `channels` for posting eligibility, `database` for durable scoped transitions, the `blobs` leaf for local publication and expiry fencing, and `shutdown` to drain work after HTTP disconnects.
+- #1550 Attachments use `auth` and `channels` for access, `database` for scoped snapshots and durable transitions, `blobs` for local objects and expiry fencing, and `shutdown` to drain uploads. The final download check takes a Message-owned row lock after blob preparation so Delete can commit during storage waits or an in-flight stream.
 - #31/#40 Discover migrations at test runtime so cached binaries see new files. Compare append-only history to PR base/previous main without rename detection to catch moved deletions.
 - #32 Forbid `unsafe` and deny `unwrap`/`expect`/`panic!` outside `#[cfg(test)]`. Negative fixtures use actual manifests/Clippy config to test enforcement/exclusions.
 - SHA-pin gitleaks on PRs/main and scan full history on first run to keep the public repo secret-free.

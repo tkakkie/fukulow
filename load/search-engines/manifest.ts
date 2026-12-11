@@ -48,12 +48,13 @@ export const smokeLabel = 'SMOKE / NON-EVALUATION';
 // B1 v18 records the #1330 grants with the same schema and conditions.
 // B1 v19 records the #1540 grants with the same schema and conditions.
 // B1 v20 refreshes the source pins for #1578 with the same schema and conditions.
-// B1 v21 pins Saved Messages and Attachment storage. v22 pins Attachment upload.
-export const manifestFile = 'load/search-engines/manifest-b1-v22.json';
+// B1 v21 pins Saved Messages and Attachment storage. v22 and v23 pin Attachment upload and download.
+export const manifestFile = 'load/search-engines/manifest-b1-v23.json';
 export const currentMigrationSources = [
   'server/migrations/202612110001_saved_messages.sql',
   'server/migrations/202612110002_attachment_storage.sql',
   'server/migrations/202612110003_attachment_upload.sql',
+  'server/migrations/202612110004_attachment_download.sql',
 ];
 const migrationPrefix = 'server/migrations/';
 type SourceHash = {path:string;sha256:string};
@@ -88,7 +89,7 @@ export function snapshot() {
     ...qualityMigrations(), ...currentMigrationSources,
     'load/search-engines/Dockerfile','deploy/db-grants.sql','deploy/db-roles.sql','deploy/db-role-settings.sql'].sort();
   const data = corpus();
-  return {version:22,date:'2026-12-11',generator:{version:1,seed,clock:new Date(epoch).toISOString()},
+  return {version:23,date:'2026-12-11',generator:{version:1,seed,clock:new Date(epoch).toISOString()},
     node:readSource('.node-version').trim(),
     sourceHashes:files.map(path=>({path,sha256:hash(readSource(path))})),
     quality:{querySet:qualityQueries.map(({gold,...q})=>({...q,relevantKeys:gold.map(id=>data.find(m=>m.id===id)?.key)})),

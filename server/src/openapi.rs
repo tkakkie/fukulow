@@ -14,6 +14,7 @@ use utoipa::{
 #[openapi(
     paths(
         crate::attachments::handler::upload,
+        crate::attachments::download_handler::get_attachment, crate::attachments::download_handler::head_attachment,
         crate::channels::sections::read::layout, crate::channels::sections::read::section, crate::channels::sections::read::placement,
         crate::channels::sections::write::create, crate::channels::sections::write::rename, crate::channels::sections::write::delete,
         crate::channels::sections::write::section_order, crate::channels::sections::write::move_channel, crate::channels::sections::write::channel_order,
@@ -165,6 +166,7 @@ const PATH_DOMAINS: &[(&str, &str)] = &[
         "/api/v1/orgs/{org}/channels/{channel_id}/attachments/{client_upload_id}",
         "attachments",
     ),
+    (crate::attachments::download_handler::PATH, "attachments"),
     ("/api/v1/orgs/{org}/dms", "messages"),
     ("/api/v1/orgs/{org}/dms/changes", "channels"),
     ("/api/v1/orgs/{org}/invites", "auth"),

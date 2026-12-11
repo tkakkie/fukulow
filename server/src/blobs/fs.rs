@@ -23,9 +23,21 @@ const STAGING_DIRECTORY: &str = ".staging";
 #[derive(Clone)]
 pub struct FsBlobStore {
     root: PathBuf,
+    #[cfg(test)]
+    before_open: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl FsBlobStore {
+    #[cfg(test)]
+    fn object_path(&self, key: BlobKey) -> PathBuf {
+        self.root.join(object_name(key))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stall_open_for_test(&mut self, before_open: impl Fn() + Send + Sync + 'static) {
+        self.before_open = Some(std::sync::Arc::new(before_open));
+    }
+
     /// The directory must be controlled exclusively by the app operator.
     pub async fn new(root: PathBuf) -> io::Result<Self> {
         tokio::task::spawn_blocking(move || {
@@ -46,13 +58,13 @@ impl FsBlobStore {
                 ));
             }
             staging::sweep(&staging_directory)?;
-            Ok(Self { root })
+            Ok(Self {
+                root,
+                #[cfg(test)]
+                before_open: None,
+            })
         })
         .await?
-    }
-
-    fn object_path(&self, key: BlobKey) -> PathBuf {
-        self.root.join(object_name(key))
     }
 }
 
@@ -135,7 +147,25 @@ impl BlobStore for FsBlobStore {
     }
 
     async fn open(&self, key: BlobKey) -> io::Result<File> {
-        File::open(self.object_path(key)).await
+        let root = self.root.clone();
+        #[cfg(test)]
+        let before_open = self.before_open.clone();
+        tokio::task::spawn_blocking(move || {
+            #[cfg(test)]
+            if let Some(before_open) = before_open {
+                before_open();
+            }
+            let directory = open_directory(CWD, root)?;
+            // A damaged volume may contain a symlink or FIFO at an object key.
+            let object = openat(
+                &directory,
+                object_name(key),
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                Mode::empty(),
+            )?;
+            Ok(File::from_std(object.into()))
+        })
+        .await?
     }
 }
 

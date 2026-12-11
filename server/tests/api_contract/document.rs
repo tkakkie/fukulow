@@ -17,9 +17,9 @@ pub(super) const HTTP_METHODS: [&str; 8] = [
     "get", "put", "post", "delete", "options", "head", "patch", "trace",
 ];
 // Every operation documents the common shutdown response.
-pub(super) const EXPECTED_API_OPERATIONS: usize = 65;
+pub(super) const EXPECTED_API_OPERATIONS: usize = 67;
 // Capacity refusals share the existing 503 Response Object with shutdown.
-const EXPECTED_RESPONSE_OBJECT_COUNT: usize = 496;
+const EXPECTED_RESPONSE_OBJECT_COUNT: usize = 514;
 
 pub(super) fn committed_openapi() -> Value {
     serde_json::from_str(include_str!("../../../openapi.json")).unwrap()
@@ -136,6 +136,55 @@ fn attachment_upload_contract_describes_raw_bytes_and_errors() {
     ] {
         assert_error_body_ref(&operation["responses"][code]);
     }
+}
+
+#[test]
+fn attachment_download_contract_covers_conditionals_and_binary_responses() {
+    let document = committed_openapi();
+    let path = &document["paths"]["/api/v1/orgs/{org}/attachments/{id}"];
+    for method in ["get", "head"] {
+        let operation = &path[method];
+        assert_eq!(operation["tags"], json!(["attachments"]));
+        assert_eq!(operation["security"], json!([{"cookie":[]}, {"bearer":[]}]));
+        let responses = &operation["responses"];
+        assert!(responses["304"].get("content").is_none());
+        assert!(responses["304"]["headers"]["ETag"].is_object());
+        let headers = &responses["200"]["headers"];
+        for name in [
+            "Content-Disposition",
+            "Content-Length",
+            "Accept-Ranges",
+            "ETag",
+            "Cache-Control",
+            "Content-Security-Policy",
+            "X-Content-Type-Options",
+            "Cross-Origin-Resource-Policy",
+        ] {
+            assert!(headers[name].is_object(), "{method}: {name}");
+        }
+    }
+    let get = &path["get"]["responses"];
+    for status in ["200", "206"] {
+        for media_type in [
+            "application/octet-stream",
+            "image/png",
+            "image/jpeg",
+            "image/gif",
+            "image/webp",
+        ] {
+            assert_eq!(
+                get[status]["content"][media_type]["schema"],
+                json!({"type":"string","format":"binary"})
+            );
+        }
+    }
+    for status in ["400", "401", "404", "416", "429", "500", "503"] {
+        assert_error_body_ref(&get[status]);
+    }
+    assert!(get["416"]["headers"]["Content-Range"].is_object());
+    assert!(path["head"]["responses"]["200"].get("content").is_none());
+    assert!(path["head"]["responses"]["206"].is_null());
+    assert!(path["head"]["responses"]["416"].is_null());
 }
 
 #[test]
