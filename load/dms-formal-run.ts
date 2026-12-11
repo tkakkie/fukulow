@@ -10,9 +10,10 @@ import { poolOverheadDesign, judgeOverhead, overheadOrder, type OverheadArm } fr
 import { ImageSetupError, verifyLocalImages, type LocalImages } from './dms-formal-images.ts';
 import { busyShare, clientCpuBusyPercent, sampleClientCpu } from './dms-formal-client-cpu.ts';
 import { markRehearsal, markRehearsalOutput, rehearsalReceipt, writeRehearsalReceipt } from './dms-formal-rehearsal-artifacts.ts';
-import { rehearsalLabel, rehearsalMark, rehearsalPatch, rehearsalVerdict, requireFormalRehearsal } from './dms-formal-rehearsal.ts';
+import { rehearsalLabel, rehearsalMark, rehearsalVerdict, requireFormalRehearsal } from './dms-formal-rehearsal.ts';
 import { shortSchedule, shortTiming } from './dms-formal-timing.ts';
 import { prepareImages } from './dms-formal-prepare.ts';
+import { BaselinePatchError, reviewedPoolPatch } from './dms-formal-source.ts';
 import { isMixedScenario, scenarioAcceptance } from './dms-formal-scenarios.ts';
 import { scaledLoad, localLimits, localCopy } from './dms-formal-local.ts';
 import { deferredScenarios, judge } from './dms-formal-judgment.ts';
@@ -63,8 +64,8 @@ export function planRun(config: Config, platform?: NodeJS.Platform) {
   const load=scaledLoad(config.loadScale ?? (diagnostic ? '1/25' : undefined)),label=formalRehearsal?rehearsalLabel:diagnostic?(ubuntu?ubuntuRelative+' ':'')+(rehearsal?'DIAGNOSTIC REHEARSAL':'DIAGNOSTIC'):local?(ubuntu?ubuntuRelative:macRelative):config.mode==='smoke'?'NON-ACCEPTANCE':'FORMAL';
   if(diagnostic)requireSeedDiagnostic(config,load.factor);
   if(!overhead && load.factor!=='1/1')throw new Error('Scale requires pool-overhead');
-  const patchSha256=formalRehearsal?rehearsalPatch:createHash('sha256').update(readFileSync(resolve(import.meta.dirname,'pool-overhead-baseline.patch'))).digest('hex');
-  if(overhead && !formalRehearsal && (config.mode!=='formal' || config.attempts!==3 || config.reviewedPatchSha256!==patchSha256))throw new Error('Pool overhead requires formal mode, three pairs and the reviewed patch SHA256');
+  if(overhead && !formalRehearsal && (config.mode!=='formal' || config.attempts!==3 || !config.reviewedPatchSha256))throw new Error('Pool overhead requires formal mode, three pairs and the reviewed patch SHA256');
+  const patchSha256=overhead?reviewedPoolPatch(config,resolve(import.meta.dirname,'..')).sha256:undefined;
   const design=formalRehearsal?{label,procedure:'One B/C pair with the pilot fixture and timing, restoring the snapshot before each arm.'}:{...poolOverheadDesign,label,procedure:ubuntu?'UBUNTU-RELATIVE: three pairs B/C, C/B, B/C; identical restored main fixture, scale and recorded resources; 300 s ramp, 300 s warm-up, 300 s judged core; all three roles share one Ubuntu host and its native Docker Engine. Raw logs retained.':local?'MAC-RELATIVE: three pairs B/C, C/B, B/C; identical restored main fixture, scale and recorded resources; 300 s ramp, 300 s warm-up, 300 s judged core; all three roles share the developer Mac and Docker Desktop VM. Raw logs retained.':poolOverheadDesign.procedure};
   const totalArms=diagnostic?0:pilot?1:formalRehearsal?2:overhead?6:config.attempts;
   const instrumentSeed=overhead && config.mode==='formal' && !diagnostic;
@@ -649,7 +650,7 @@ export async function run(config:Config, runtime:Runtime=defaultRuntime) {
 
 function reportError(error:unknown,fallback:string) {
   if(error instanceof HeadroomError)console.error(`${error.message} (required ${error.requiredBytes} bytes, observed ${error.observedBytes ?? 'unavailable'}).`);
-  else if(error instanceof UbuntuPreflightError || error instanceof PlacementError)console.error(error.message);
+  else if(error instanceof UbuntuPreflightError || error instanceof PlacementError || error instanceof BaselinePatchError)console.error(error.message);
   else console.error(fallback);
   return 1;
 }

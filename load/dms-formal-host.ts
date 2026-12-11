@@ -21,6 +21,7 @@ import { recordExpectedPoolLayout } from './dms-formal-pool-layout.ts';
 import { reduceAttempt, retainRaw } from './dms-formal-arm-artifacts.ts';
 import { scaledLoad, localCopy, harnessCaddyfile, type LocalLimits } from './dms-formal-local.ts';
 import { overheadTiming } from './dms-formal-timing.ts';
+import { commonWindow } from './dms-formal-judgment.ts';
 import { rehearsalMark } from './dms-formal-rehearsal.ts';
 import { writeRehearsalReceipt } from './dms-formal-rehearsal-artifacts.ts';
 import { failureDetails, restoreSpace, workerLog, writeDiagnostic, type DiagnosticWriter, type ProbeDocker } from './dms-formal-diagnostics.ts';
@@ -314,6 +315,8 @@ async function generators(s: HostState, attempt: number, epoch: number) {
   const smoke = s.mode === 'smoke', orgs = smoke ? 1 : 10, load=scaledLoad(s.loadScale);
   const { ramp, warm, core, seconds } = overheadTiming(!!(s.pilot || s.formalRehearsal), s.pilotSeconds!);
   const starts = Array<number>(11).fill(epoch);
+  const window = s.overhead ? { from: epoch + (ramp + warm) * 1000, to: epoch + (ramp + warm + core) * 1000 }
+    : commonWindow(starts, s.mode);
   save(`${directory}/window-starts.json`,starts);
   const arm=s.pilot?'C':overheadOrder[attempt-1];
   requireHeadroom(root,s.mode==='smoke'||s.target==='local'?2*GiB:100*GiB);
@@ -330,6 +333,7 @@ async function generators(s: HostState, attempt: number, epoch: number) {
     const browser = index === orgs, shard = browser ? 10 : index;
     const out = `${directory}/shard-${shard}`; mkdirSync(out,{recursive:true,mode:0o700});
     const settings = { BASE_URL:`https://${route.address}`, DM_FORMAL:'1', DM_FORMAL_SCENARIO:s.scenario, DM_EPOCH:String(epoch), DM_SOCKETS:smoke ? '20' : String(s.overhead?load.socketsPerOrganization:mixedLoad.socketsPerOrganization), DM_SENDERS:smoke ? '10' : String(s.overhead?load.sendersPerOrganization:200), DM_OFFSET:'0', DM_SHARD:'0', DM_RATE:browser ? '0' : smoke ? '2' : String(s.overhead?load.sendsPerOrganization:mixedLoad.sendsPerOrganization), DM_OPEN_RATE:browser ? '0' : smoke ? '1' : String(s.overhead?load.opensPerOrganization:2), DM_BROWSE_RATE:browser ? smoke ? '2' : String(s.overhead?load.browsing:100) : '0', DM_LEDGER:'1', DM_BROWSER_ONLY:browser ? '1' : '0', DM_CONNECT_INTERVAL_MS:smoke ? '1000' : String((s.overhead?ramp:mixedLoad.rampSeconds)*100), DM_SEND_START:smoke ? '30' : String(s.overhead?ramp:300), DM_SECONDS:smoke ? '95' : s.overhead?String(seconds):'2345', SSL_CERT_FILE:'/ca.crt', DM_SMOKE:smoke ? '1' : '0' };
+    Object.assign(settings,{DM_CORE_FROM_MS:String(window.from-epoch),DM_CORE_TO_MS:String(window.to-epoch)});
     if(s.overhead)Object.assign(settings,{DM_LOAD_SCALE:load.factor});
     if(s.target==='local')Object.assign(settings,{DM_FORMAL_TARGET:'local'});
     if(s.ubuntuMachine)Object.assign(settings,{DM_FORMAL_LABEL:ubuntuRelative});
@@ -350,7 +354,7 @@ async function generators(s: HostState, attempt: number, epoch: number) {
   }));
   } finally {clearInterval(monitor);}
   save(`${directory}/exits.json`,results);
-  if(s.overhead)save(`${directory}/overhead-context.json`,{target:s.target,label:s.label,...(s.ubuntuMachine?{ubuntuMachine:s.ubuntuMachine}:{}),loadScale:load.factor,load,pilot:s.pilot,...(s.formalRehearsal?rehearsalMark:{}),arm,sha:s.sha,patchSha256:s.patchSha256,expectedRevision:arm==='B'?s.localImages?.baseline?.revision ?? s.sha:s.sha,expectedImage:s.target==='local'?image(s,arm):JSON.parse(readFileSync(root+'/overhead-images.json','utf8'))[arm],epoch,window:{from:epoch+(ramp+warm)*1000,to:epoch+(ramp+warm+core)*1000},generatorBefore,generatorAfter:await generatorObservation(s),generator:{fixtures:Object.fromEntries(Array.from({length:11},(_,i)=>{const path=i===10?'deep.json':'formal/org-'+i+'.json';return [path,createHash('sha256').update(readFileSync(root+'/'+path)).digest('hex')];})),configurations,host:s.target==='local'?localHostIdentity(localPlatform()):await command('cat',['/etc/machine-id']),node:await command('node',['--version']),docker:await docker(['version','--format','{{json .}}']),k6:await docker(['image','inspect','--format','{{.Id}}',s.k6]),settings:{...load,scenario:'main',ramp,warm,core,seconds},harness:createHash('sha256').update(readFileSync(root+'/harness.tgz')).digest('hex')},toolchains:JSON.parse(readFileSync(root+'/source-toolchains.json','utf8'))});
+  if(s.overhead)save(`${directory}/overhead-context.json`,{target:s.target,label:s.label,...(s.ubuntuMachine?{ubuntuMachine:s.ubuntuMachine}:{}),loadScale:load.factor,load,pilot:s.pilot,...(s.formalRehearsal?rehearsalMark:{}),arm,sha:s.sha,patchSha256:s.patchSha256,expectedRevision:arm==='B'?s.localImages?.baseline?.revision ?? s.sha:s.sha,expectedImage:s.target==='local'?image(s,arm):JSON.parse(readFileSync(root+'/overhead-images.json','utf8'))[arm],epoch,window,generatorBefore,generatorAfter:await generatorObservation(s),generator:{fixtures:Object.fromEntries(Array.from({length:11},(_,i)=>{const path=i===10?'deep.json':'formal/org-'+i+'.json';return [path,createHash('sha256').update(readFileSync(root+'/'+path)).digest('hex')];})),configurations,host:s.target==='local'?localHostIdentity(localPlatform()):await command('cat',['/etc/machine-id']),node:await command('node',['--version']),docker:await docker(['version','--format','{{json .}}']),k6:await docker(['image','inspect','--format','{{.Id}}',s.k6]),settings:{...load,scenario:'main',ramp,warm,core,seconds},harness:createHash('sha256').update(readFileSync(root+'/harness.tgz')).digest('hex')},toolchains:JSON.parse(readFileSync(root+'/source-toolchains.json','utf8'))});
   if(storageFault) {save(`${directory}/storage-failure.json`,{failed:true,operation:'generator-storage-monitor'});throw new Error('Generator storage budget/headroom failed');}
   const drained = { attempted:0, succeeded:0, failed:0 };
   for (const {shard} of results) {
@@ -419,7 +423,7 @@ async function build(s: HostState) {
 
 async function buildBaseline(s: HostState) {
   const patch=root+'/harness/load/pool-overhead-baseline.patch';
-  await applyBaselinePatch(execute,root+'/source',patch,s.patchSha256);
+  await applyBaselinePatch(execute,root+'/source',readFileSync(patch),s.patchSha256);
   await docker(['build','--label',`dm-formal=${s.id}`,'--label',`${revisionLabel}=${s.sha}`,'-t',image(s,'B'),root+'/source'],undefined,7200000);
   save(root+'/overhead-images.json',{B:await docker(['image','inspect','--format','{{.Id}}',image(s,'B')]),C:await docker(['image','inspect','--format','{{.Id}}',image(s)])});
   await command('git',['-C',root+'/source','apply','--reverse',patch]);

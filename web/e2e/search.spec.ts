@@ -3,21 +3,142 @@ import type { components } from '../src/api-schema.d.ts'
 import { createChannel, secretSafe, signInOwner } from './helpers.ts'
 
 type Message = components['schemas']['Message']
+type SendScope = Pick<components['schemas']['SendMessageRequest'], 'topic_name' | 'reply_to'>
 
 async function postMessage(
   request: APIRequestContext,
   org: string,
   channelId: string,
   body: string,
+  scope?: SendScope,
 ): Promise<Message> {
   const response = await secretSafe(() =>
     request.post(`/api/v1/orgs/${org}/channels/${channelId}/messages`, {
-      data: { body, client_message_id: crypto.randomUUID() },
+      data: { body, client_message_id: crypto.randomUUID(), ...scope },
     }),
   )
   expect(response.status()).toBe(201)
   return (await secretSafe(() => response.json())) as Message
 }
+
+test('scopes Message Search to the open Channel or DM from a Topic and a Reply', async ({ page, browser, baseURL }) => {
+  const org = await signInOwner(page.request)
+  const suffix = crypto.randomUUID().replace(/-/g, '').slice(0, 10)
+  const keyword = `scope${suffix}`
+  const channel = await createChannel(page.request, org, `scope-${suffix}`)
+  const other = await createChannel(page.request, org, `other-${suffix}`)
+  const base = `/api/v1/orgs/${org}`
+  const peerContext = await browser.newContext({ baseURL })
+  let peerId: string
+  try {
+    const email = `scope-${suffix}@example.invalid`
+    const created = await secretSafe(() => page.request.post(`${base}/invites`, { data: { email, role: 'member' } }))
+    expect(created.status()).toBe(201)
+    const { token } = (await secretSafe(() => created.json())) as components['schemas']['InviteResponse']
+    const accepted = await secretSafe(() => peerContext.request.post(`${base}/invites/accept`, {
+      data: { token, email, name: `Search peer ${suffix}`, password: 'Scoped search test password' },
+    }))
+    expect(accepted.ok()).toBe(true)
+    const peer = (await secretSafe(() => accepted.json())) as components['schemas']['Identity']
+    peerId = peer.member.id
+  } finally {
+    await peerContext.close()
+  }
+  const openedDm = await secretSafe(() => page.request.post(`${base}/dms`, { data: { member_id: peerId } }))
+  expect(openedDm.status()).toBe(201)
+  const dm = (await secretSafe(() => openedDm.json())) as components['schemas']['DmDiscovery']
+
+  const topic = await postMessage(page.request, org, channel.id, `${keyword} topic hit`, { topic_name: '検索トピック' })
+  expect(topic.topic_id).toBeTruthy()
+  const reply = await postMessage(page.request, org, channel.id, `${keyword} reply hit`, { reply_to: topic.id })
+  for (let index = 1; index <= 19; index++) {
+    await postMessage(page.request, org, channel.id, `${keyword} channel timeline ${index}`)
+  }
+  await postMessage(page.request, org, other.id, `${keyword} other Channel`)
+  await postMessage(page.request, org, dm.id, `${keyword} DM`)
+  const archive = await secretSafe(() => page.request.patch(`${base}/channels/${other.id}`, { data: { archived: true } }))
+  expect(archive.ok()).toBe(true)
+
+  const submitted: URLSearchParams[] = []
+  page.on('request', request => {
+    const url = new URL(request.url())
+    if (url.pathname === `${base}/search`) submitted.push(url.searchParams)
+  })
+  const main = page.locator('#main-content')
+  const form = main.getByRole('search', { name: 'メッセージを検索' })
+  const scope = form.getByRole('combobox', { name: '検索範囲' })
+  const results = main.getByRole('list', { name: '検索結果一覧' })
+  const button = form.getByRole('button', { name: '検索', exact: true })
+  const topicUrl = `/o/${org}/c/${channel.id}/t/${topic.topic_id}`
+
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto(topicUrl)
+  await expect(main.getByRole('heading', { name: '検索トピック', exact: true })).toBeVisible()
+  await expect(scope).toHaveValue('organization')
+  await form.getByRole('searchbox').fill(keyword)
+  await button.click()
+  await expect(results.getByText(`${keyword} other Channel`)).toBeVisible()
+  await expect(results.getByText(`${keyword} DM`)).toBeVisible()
+  expect(submitted[0].has('channel_id')).toBe(false)
+
+  await scope.selectOption({ label: 'このチャンネル' })
+  await expect(results).toHaveCount(0)
+  expect(submitted).toHaveLength(1)
+  await button.click()
+  await expect(results.locator('article')).toHaveCount(20)
+  await expect(results.getByText(`${keyword} other Channel`)).toHaveCount(0)
+  await expect(results.getByText(`${keyword} DM`)).toHaveCount(0)
+  await expect(results.getByText(`${keyword} channel timeline 19`)).toBeVisible()
+  expect(submitted[1].get('channel_id')).toBe(channel.id)
+  const more = main.getByRole('button', { name: 'さらに読み込む' })
+  await more.click()
+  await expect(results.locator('article')).toHaveCount(21)
+  await expect(more).toHaveCount(0)
+  expect(submitted[2].get('channel_id')).toBe(channel.id)
+  expect(submitted[2].get('cursor')).toBeTruthy()
+
+  await results.getByRole('button', { name: /topic hit/ }).click()
+  await expect(page).toHaveURL(new RegExp(`${topicUrl}$`))
+  await expect(main.locator('.ui-message-row--search-match')).toContainText(`${keyword} topic hit`)
+
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.goto(`${topicUrl}?panel=reply:${topic.id}`)
+  const panel = page.getByRole('complementary', { name: '返信のつながり' })
+  const replyForm = panel.getByRole('search', { name: 'メッセージを検索' })
+  await replyForm.getByRole('combobox', { name: '検索範囲' }).selectOption({ label: 'このチャンネル' })
+  await replyForm.getByRole('searchbox').fill(keyword)
+  await replyForm.getByRole('button', { name: '検索', exact: true }).click()
+  await expect(form.getByRole('searchbox')).toBeFocused()
+  await expect(results.locator('article')).toHaveCount(20)
+  await expect(results.getByText(`${keyword} channel timeline 19`)).toBeVisible()
+  expect(submitted[3].get('channel_id')).toBe(channel.id)
+  await results.getByRole('button', { name: /reply hit/ }).click()
+  const matchedReply = panel.locator('.ui-message-row--search-match')
+  await expect(matchedReply).toContainText(`${keyword} reply hit`)
+  await expect(matchedReply.locator('xpath=ancestor::*[@data-message-id]')).toHaveAttribute('data-message-id', reply.id)
+  await expect(matchedReply).toBeInViewport()
+
+  const deactivate = await secretSafe(() => page.request.post(`${base}/members/${peerId}/deactivate`))
+  expect(deactivate.status()).toBe(204)
+  await page.goto(`/o/${org}/c/${dm.id}`)
+  await expect(main.getByText(/このメンバーは無効化されています/)).toBeVisible()
+  await expect(scope).toHaveValue('organization')
+  await scope.selectOption({ label: 'このダイレクトメッセージ' })
+  await form.getByRole('searchbox').fill(keyword)
+  await button.click()
+  await expect(results.locator('article')).toHaveCount(1)
+  await expect(results.getByText(`${keyword} DM`)).toBeVisible()
+  expect(submitted[4].get('channel_id')).toBe(dm.id)
+
+  await page.goto(`/o/${org}/c/${other.id}`)
+  await expect(main.getByText(/このチャンネルはアーカイブされています/)).toBeVisible()
+  await scope.selectOption({ label: 'このチャンネル' })
+  await form.getByRole('searchbox').fill(keyword)
+  await button.click()
+  await expect(results.locator('article')).toHaveCount(1)
+  await expect(results.getByText(`${keyword} other Channel`)).toBeVisible()
+  expect(submitted[5].get('channel_id')).toBe(other.id)
+})
 
 test('searches Messages, loads the next page by cursor, and opens a hit at the Message', async ({ page }) => {
   const org = await signInOwner(page.request)

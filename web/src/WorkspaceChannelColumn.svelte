@@ -12,6 +12,7 @@
   import Members from './MemberList.svelte'
   import type { membersAdapter } from './members.svelte'
   import SearchBar from './SearchBar.svelte'
+  import type { SearchState } from './search'
   import type { SectionsAdapter } from './sections.svelte'
   import type { TopicLine } from './topic-selectors'
   import Skeleton from './ui/Skeleton.svelte'
@@ -43,6 +44,7 @@
     searchInput = '',
     searchOpen = false,
     searchDisabled = false,
+    searchScopeState,
     channelListStatus,
     channelListTimedOut = false,
     sectionsReconnecting = false,
@@ -66,6 +68,7 @@
     searchInputRef = $bindable<HTMLInputElement | HTMLTextAreaElement | null>(null),
     onselectorganization,
     onsearchinput,
+    onsearchscopechange,
     onsearchsubmit,
     onretrychannels,
     onselectchannel,
@@ -88,6 +91,7 @@
     searchInput?: string
     searchOpen?: boolean
     searchDisabled?: boolean
+    searchScopeState?: Pick<SearchState, 'conversation' | 'scope'>
     channelListStatus: 'loading' | 'ready' | 'error'
     channelListTimedOut?: boolean
     sectionsReconnecting?: boolean
@@ -111,6 +115,7 @@
     searchInputRef?: HTMLInputElement | HTMLTextAreaElement | null
     onselectorganization?: (id: string) => void
     onsearchinput?: (value: string) => void
+    onsearchscopechange?: (scoped: boolean) => void
     onsearchsubmit?: (value: string) => void
     onretrychannels?: () => void
     onselectchannel: (id: string) => void
@@ -165,8 +170,10 @@
         value={searchInput}
         open={searchOpen}
         disabled={searchDisabled}
+        scopeState={searchScopeState}
         bind:inputRef={searchInputRef}
         oninput={onsearchinput}
+        onscopechange={onsearchscopechange}
         onsubmit={onsearchsubmit}
       />
     </div>

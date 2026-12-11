@@ -1,4 +1,5 @@
 import {
+  isChannelDenial,
   isOrganizationUnavailable,
   isSessionEnded,
   searchMessages,
@@ -19,6 +20,8 @@ export type SearchFailure =
   | { kind: 'too_short'; minLength?: number }
   | { kind: 'invalid_cursor' }
   | { kind: 'unavailable' }
+  | { kind: 'channel_unavailable' }
+  | { kind: 'organization_unavailable' }
   | { kind: 'timeout' }
   | { kind: 'error'; retryable: boolean }
 
@@ -30,6 +33,7 @@ export interface SearchSource {
   search(request: SearchRequest): Promise<SearchResponse>
   currentHit?(hit: SearchHit): SearchHit | undefined
   subscribeHits?(listener: (update: (hit: SearchHit) => SearchHit | undefined) => void): () => void
+  subscribeAccess?(onChannelUnavailable: (id: string) => void, onOrganizationUnavailable: () => void): () => void
 }
 
 export type DefaultSearchSourceOptions = {
@@ -58,6 +62,24 @@ export function createDefaultSearchSource(
 
   return {
     currentHit: reconcile,
+    subscribeAccess(onChannelUnavailable, onOrganizationUnavailable) {
+      if (!sync) return () => {}
+      const stopAccess = sync.channelAccess.subscribe(change => {
+        if (change.revoked) onChannelUnavailable(change.channelId)
+      })
+      const stopSync = sync.subscribe(changed => {
+        const state = sync.get()
+        if (state.organization === 'unavailable') {
+          onOrganizationUnavailable()
+          return
+        }
+        for (const id of changed) {
+          if (state.channels[id]?.state === 'unavailable') onChannelUnavailable(id)
+        }
+      })
+      if (sync.get().organization === 'unavailable') onOrganizationUnavailable()
+      return () => { stopAccess(); stopSync() }
+    },
     subscribeHits(listener) {
       let previous = sync?.get()
       return sync?.subscribe((changed, records) => {
@@ -119,7 +141,10 @@ export function createDefaultSearchSource(
       }
       if (isOrganizationUnavailable(result)) {
         options.onUnavailable?.()
-        return { ok: false, failure: { kind: 'error', retryable: false } }
+        return { ok: false, failure: { kind: 'organization_unavailable' } }
+      }
+      if (query.channel_id !== undefined && isChannelDenial(result, { statuses: [403, 404] })) {
+        return { ok: false, failure: { kind: 'channel_unavailable' } }
       }
       if (result.status === 429) {
         return { ok: false, failure: { kind: 'error', retryable: true } }

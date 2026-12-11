@@ -1,5 +1,7 @@
 import type { SearchHit } from './api'
+import { createRequestDeadlines } from './request-deadlines'
 import type {
+  SearchFailure,
   SearchRequest,
   SearchResponse,
   SearchSource,
@@ -26,12 +28,17 @@ export type SearchStatus =
   | 'empty'
   | 'too-short'
   | 'unavailable'
+  | 'channel-unavailable'
   | 'timeout'
   | 'error'
+
+export type SearchConversation = { id: string; kind: SearchHit['channel_kind'] }
 
 export type SearchState = {
   open: boolean
   input: string
+  conversation: SearchConversation | null
+  scope: SearchConversation | null
   submittedQuery: string
   status: SearchStatus
   items: readonly SearchHit[]
@@ -66,6 +73,8 @@ function initialState(): SearchState {
   return {
     open: false,
     input: '',
+    conversation: null,
+    scope: null,
     submittedQuery: '',
     status: 'idle',
     items: [],
@@ -82,7 +91,9 @@ export function createSearchController(options: SearchControllerOptions) {
   let state: SearchState = initialState()
   let generation = 0
   let destroyed = false
+  let organizationUnavailable = false
   let inFlight: AbortController | null = null
+  const deadlines = createRequestDeadlines()
   const revokedChannels = new Set<string>()
   const listeners = new Set<() => void>()
 
@@ -104,37 +115,67 @@ export function createSearchController(options: SearchControllerOptions) {
     inFlight?.abort()
     inFlight = null
   }
+
+  function resetResults(status: SearchStatus, changes: Partial<SearchState> = {}): void {
+    generation++
+    abortInFlight()
+    publish({
+      ...initialState(),
+      open: state.open,
+      input: state.input,
+      conversation: state.conversation,
+      scope: state.scope,
+      status,
+      ...changes,
+    })
+  }
+
+  function setConversation(conversation: SearchConversation | null): void {
+    if (destroyed || organizationUnavailable ||
+      (conversation?.id === state.conversation?.id && conversation?.kind === state.conversation?.kind)) return
+    if (!state.scope) {
+      publish({ ...state, conversation })
+    } else {
+      resetResults(conversation ? 'idle' : 'channel-unavailable', {
+        conversation,
+        scope: conversation ?? state.scope,
+      })
+    }
+  }
+
+  function selectScope(scoped: boolean): void {
+    if (destroyed || organizationUnavailable || scoped === Boolean(state.scope) || (scoped && !state.conversation)) return
+    resetResults('idle', { scope: scoped ? state.conversation : null })
+  }
+
+  function markOrganizationUnavailable(): void {
+    if (destroyed || organizationUnavailable) return
+    organizationUnavailable = true
+    resetResults('idle', { open: false, input: '', scope: null, conversation: null })
+  }
+
+  function handleAccessFailure(failure: SearchFailure): boolean {
+    if (failure.kind === 'channel_unavailable') {
+      resetResults('channel-unavailable')
+    } else if (failure.kind === 'organization_unavailable') {
+      markOrganizationUnavailable()
+    } else {
+      return false
+    }
+    return true
+  }
+
+  const stopAccess = options.source.subscribeAccess?.(revokeChannel, markOrganizationUnavailable)
   const visibleHits = (hits: readonly SearchHit[]) => hits.flatMap(hit => {
     if (revokedChannels.has(hit.message.channel_id)) return []
     const current = options.source.currentHit ? options.source.currentHit(hit) : hit
     return current ? [current] : []
   })
 
-  async function runWithTimeout(
+  function runWithTimeout(
     request: Omit<SearchRequest, 'signal'>,
     controller: AbortController,
   ): Promise<SearchResponse | 'aborted'> {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let timedOut = false
-    let onAbort: (() => void) | undefined
-
-    const deadlinePromise = new Promise<SearchResponse | 'aborted'>((resolve) => {
-      onAbort = () => {
-        if (timer !== undefined) clearTimeout(timer)
-        if (!timedOut) resolve('aborted')
-      }
-      if (controller.signal.aborted) {
-        resolve('aborted')
-        return
-      }
-      controller.signal.addEventListener('abort', onAbort, { once: true })
-      timer = setTimeout(() => {
-        timedOut = true
-        controller.abort()
-        resolve({ ok: false, failure: { kind: 'timeout' } })
-      }, timeoutMs)
-    })
-
     const requestPromise = (async (): Promise<SearchResponse> => {
       try {
         return await options.source.search({
@@ -146,22 +187,30 @@ export function createSearchController(options: SearchControllerOptions) {
       }
     })()
 
-    try {
-      return await Promise.race([requestPromise, deadlinePromise])
-    } finally {
-      if (timer !== undefined) clearTimeout(timer)
-      if (onAbort) controller.signal.removeEventListener('abort', onAbort)
-    }
+    return deadlines.wait<SearchResponse | 'aborted'>(requestPromise, 'aborted', {
+      signal: controller.signal,
+      timeoutMs,
+      onTimeout() {
+        controller.abort()
+        return { ok: false, failure: { kind: 'timeout' } }
+      },
+    })
   }
 
   async function submit(rawQuery?: string): Promise<void> {
-    if (destroyed) return
+    if (destroyed || organizationUnavailable) return
     const nextInput = rawQuery !== undefined ? rawQuery : state.input
     const query = prepareSearchQuery(nextInput)
     if (query.length === 0) {
       if (nextInput !== state.input) {
         publish({ ...state, input: nextInput })
       }
+      return
+    }
+
+    const scope = state.scope
+    if (scope && !state.conversation) {
+      resetResults('channel-unavailable', { open: true, input: nextInput })
       return
     }
 
@@ -185,7 +234,7 @@ export function createSearchController(options: SearchControllerOptions) {
       openNotice: null,
     })
 
-    const response = await runWithTimeout({ q: query }, controller)
+    const response = await runWithTimeout({ q: query, ...(scope && { channel_id: scope.id }) }, controller)
     if (destroyed || gen !== generation || response === 'aborted') return
     inFlight = null
 
@@ -206,6 +255,7 @@ export function createSearchController(options: SearchControllerOptions) {
     }
 
     const { failure } = response
+    if (handleAccessFailure(failure)) return
     if (failure.kind === 'too_short') {
       publish({
         ...state,
@@ -237,7 +287,7 @@ export function createSearchController(options: SearchControllerOptions) {
       publish({
         ...state,
         status: 'error',
-        retryable: failure.retryable,
+        retryable: failure.kind === 'error' && failure.retryable,
       })
     }
   }
@@ -260,6 +310,7 @@ export function createSearchController(options: SearchControllerOptions) {
     const gen = ++generation
     const cursor = state.nextCursor
     const query = state.submittedQuery
+    const scope = state.scope
 
     publish({
       ...state,
@@ -268,7 +319,7 @@ export function createSearchController(options: SearchControllerOptions) {
       openNotice: null,
     })
 
-    const response = await runWithTimeout({ q: query, cursor }, controller)
+    const response = await runWithTimeout({ q: query, ...(scope && { channel_id: scope.id }), cursor }, controller)
     if (destroyed || gen !== generation || response === 'aborted') return
     inFlight = null
 
@@ -291,6 +342,7 @@ export function createSearchController(options: SearchControllerOptions) {
     }
 
     const { failure } = response
+    if (handleAccessFailure(failure)) return
     if (failure.kind === 'invalid_cursor') {
       publish({
         ...state,
@@ -310,6 +362,7 @@ export function createSearchController(options: SearchControllerOptions) {
   }
 
   async function retry(): Promise<void> {
+    if (!state.retryable) return
     if (state.loadMoreError !== null && state.nextCursor !== null) {
       await loadMore()
       return
@@ -338,7 +391,7 @@ export function createSearchController(options: SearchControllerOptions) {
   }
 
   function clear(): void {
-    if (destroyed) return
+    if (destroyed || organizationUnavailable) return
     abortInFlight()
     revokedChannels.clear()
     generation++
@@ -346,10 +399,16 @@ export function createSearchController(options: SearchControllerOptions) {
   }
 
   function revokeChannel(channelId: string): void {
-    if (destroyed) return
+    if (destroyed || organizationUnavailable) return
     revokedChannels.add(channelId)
+    if (state.scope?.id === channelId) {
+      if (!state.conversation && state.status === 'channel-unavailable') return
+      resetResults('channel-unavailable', { conversation: null })
+      return
+    }
+    const conversation = state.conversation?.id === channelId ? null : state.conversation
     const items = state.items.filter((h) => h.message.channel_id !== channelId)
-    if (items.length === state.items.length) return
+    if (items.length === state.items.length && conversation === state.conversation) return
     const nextStatus: SearchStatus =
       state.status === 'results'
         ? items.length > 0 || state.nextCursor !== null || state.loadMoreError !== null
@@ -359,6 +418,7 @@ export function createSearchController(options: SearchControllerOptions) {
     publish({
       ...state,
       status: nextStatus,
+      conversation,
       items,
     })
   }
@@ -389,6 +449,9 @@ export function createSearchController(options: SearchControllerOptions) {
       if (destroyed || value === state.input) return
       publish({ ...state, input: value })
     },
+    setConversation,
+    selectScope,
+    markOrganizationUnavailable,
     submit,
     loadMore,
     retry,
@@ -398,6 +461,7 @@ export function createSearchController(options: SearchControllerOptions) {
     clear,
     destroy(): void {
       stopHits?.()
+      stopAccess?.()
       destroyed = true
       abortInFlight()
       revokedChannels.clear()

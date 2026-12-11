@@ -2,6 +2,7 @@ import { rehearsalLabel } from './dms-formal-rehearsal.ts';
 import { matchesUbuntuHost, ubuntuRelative } from './dms-formal-platform.ts';
 import { latencyClasses, browsingClasses, type Verdict } from './dms-formal-judgment.ts';
 import { validPlacementConditions } from './dms-formal-placement.ts';
+import type { PoolEvidence } from './dms-formal-pool-window.ts';
 export const overheadOrder = ['B','C','C','B','B','C'] as const;
 export const overheadCoreSeconds=300;
 // Ordinary held targets are part of the mixed workload and need their own tails.
@@ -14,7 +15,8 @@ export const poolOverheadDesign={scenario:'pool-overhead',status:'NOT EVALUATED'
   baseline:'Same formal DM SHA + load/pool-overhead-baseline.patch, reviewed before measurement',
   procedure:'Three pairs B/C, C/B, B/C; identical main fixture snapshot restored before every arm; 300 s ramp, 300 s warm-up, 300 s judged core. Dedicated formal Linux hosts and fixed resources. Raw logs retained.',
   comparison:'Each pair regression and mean of three pair regressions <=10%; baseline max/min-1 >10% is NOT EVALUATED for that metric. Invalid evidence makes the whole check NOT EVALUATED. Full formal attempts remain required.'};
-export type OverheadArm={label?:string;acceptance?:boolean;infrastructureFailure?:boolean;load?:unknown;arm:'B'|'C';metrics:Record<string,number>;samples:Record<string,number>;conditions:Record<string,unknown>;imageDigest:string;reasons:string[]};
+type ShardWorkload = { shard: number; peakConnections?: number; offered: Record<string, number>; errors?: number; dropped?: number };
+export type OverheadArm={label?:string;acceptance?:boolean;infrastructureFailure?:boolean;load?:unknown;arm:'B'|'C';metrics:Record<string,number>;samples:Record<string,number>;conditions:Record<string,unknown>;imageDigest:string;reasons:string[];workload?:ShardWorkload[];pool?:PoolEvidence};
 export const overheadConditionKeys=['loadScale','target','label','sha','patchSha256','hosts','limits','snapshot','generator','toolchains'] as const;
 const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
 function validPlacement(value:unknown) {

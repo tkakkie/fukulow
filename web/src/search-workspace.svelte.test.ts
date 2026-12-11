@@ -61,6 +61,7 @@ describe('Workspace search integration (#153)', () => {
   async function mountSearchWorkspace(opts: {
     width?: number
     href?: string
+    selectedOrganizationId?: string
     searchSource?: SearchSource
     onannounce?: (message: string) => void
     channelList?: 'loading' | 'error'
@@ -100,7 +101,7 @@ describe('Workspace search integration (#153)', () => {
       target: host as unknown as Element,
       props: {
         navigation,
-        selectedOrganizationId: ORG_ID,
+        selectedOrganizationId: opts.selectedOrganizationId ?? ORG_ID,
         members: opts.members && membersAdapter(opts.members),
         searchSource: opts.searchSource ?? createMockSearchSource(),
         onannounce: opts.onannounce,
@@ -629,6 +630,26 @@ describe('Workspace search integration (#153)', () => {
     }
   })
 
+  it('disables the phone panel SearchBar before an Organization is selected', async () => {
+    const searchSource = createMockSearchSource()
+    const search = vi.spyOn(searchSource, 'search')
+    const ctx = await mountSearchWorkspace({
+      width: 375,
+      href: `/o/${ORG_ID}/c/${CH_ID}?panel=topics`,
+      selectedOrganizationId: '',
+      searchSource,
+    })
+    try {
+      const form = ctx.host.querySelector('#panel-content [role="search"]')!
+      expect(form.querySelector('input')?.disabled).toBe(true)
+      expect(form.querySelector('button')?.disabled).toBe(true)
+      await submitSearch(ctx.host, 'リリース', '#panel-content')
+      expect(search).not.toHaveBeenCalled()
+    } finally {
+      await ctx.close()
+    }
+  })
+
   it('closes the same topmost layer on Escape regardless of focus inside search', async () => {
     const ctx = await mountSearchWorkspace({
       href: `http://localhost/o/${ORG_ID}/c/${CH_ID}?panel=topics`,
@@ -731,12 +752,13 @@ describe('Workspace search integration (#153)', () => {
       const backButton = queryAll(main, 'button').find((b) => b.textContent.includes('チャンネルへ戻る'))!
       const searchSubmit = queryAll(main, '[role="search"] button').find((b) => b.textContent.trim() === '検索')!
       const searchInput = main.querySelector('[role="search"] input')!
+      const searchScope = main.querySelector('[role="search"] select')!
 
       const senderBtn = rovingRow.querySelector('button.ui-message-row__sender')!
       const boldBtn = queryAll(main, 'button').find((b) => b.getAttribute('aria-label') === '太字にする')!
       const codeBtn = queryAll(main, 'button').find((b) => b.getAttribute('aria-label') === 'インラインコードにする')!
       const composerIdx = tabbables.indexOf(composer)
-      expect(composerIdx).toBeGreaterThanOrEqual(10)
+      expect(composerIdx).toBeGreaterThanOrEqual(11)
       // Shift+Tab x1 -> inline code, x2 -> bold, x3 -> active row's copy-link action, x4 -> quote action, x5 -> sender profile button, x6 -> roving Message row, x7 -> panel toggle, x8 -> チャンネルへ戻る (matching web/e2e/topics.spec.ts & web/e2e/unread.spec.ts)
       expect(tabbables[composerIdx - 1]).toBe(codeBtn)
       expect(tabbables[composerIdx - 2]).toBe(boldBtn)
@@ -749,6 +771,7 @@ describe('Workspace search integration (#153)', () => {
       // SearchBar controls precede the view header row in DOM and visual order.
       expect(tabbables[composerIdx - 9]).toBe(searchSubmit)
       expect(tabbables[composerIdx - 10]).toBe(searchInput)
+      expect(tabbables[composerIdx - 11]).toBe(searchScope)
     } finally {
       await ctx.close()
     }
