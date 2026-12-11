@@ -1,17 +1,18 @@
 import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
+import timers from 'node:timers/promises';
 import { bounded } from '../startup-1367-diag/browser-deadline.ts';
 import type { Browser } from './browser-driver.ts';
 import { browserSpy, type Spy } from './browser-spy.ts';
-import type { BurstSocket } from './evidence.ts';
+import type { BurstSocket, PageSetupFailure } from './evidence.ts';
 import type { Fixture } from './fixture.ts';
 import type { Block } from './plan.ts';
 
 const mime: Record<string, string> = { js: 'application/javascript', css: 'text/css', wasm: 'application/wasm',
   svg: 'image/svg+xml', woff2: 'font/woff2', png: 'image/png' };
 
-export async function setupPages(browser: Browser, kit: string, origin: string, fixture: Fixture, block: Block, signal: AbortSignal) {
+export async function setupPages(browser: Browser, kit: string, origin: string, fixture: Fixture, block: Block, signal: AbortSignal,
+  recordSetupFailure: (failure: PageSetupFailure) => void) {
   let crashes = 0;
   let closing = false;
   const onDisconnect = () => { if (!closing) crashes++; };
@@ -31,9 +32,11 @@ export async function setupPages(browser: Browser, kit: string, origin: string, 
 
   async function create(member: Fixture['pages'][number], pageIndex: number) {
     signal.throwIfAborted();
-    const context = await browser.newContext({ ignoreHTTPSErrors: true, permissions: ['notifications'],
+    const context = await browser.newContext({ ignoreHTTPSErrors: true,
       viewport: { width: 1280, height: 900 } });
     contexts.push(context);
+    // Chromium's local network checks can block WSS from the route-fulfilled observer page.
+    await context.grantPermissions(['notifications', 'local-network-access'], { origin });
     // Playwright request errors can include cookies and Session tags in their call logs.
     const signedIn = await context.request.post(origin + '/api/v1/session', {
       data: { email: member.email, password: member.password }, timeout: 15_000,
@@ -93,14 +96,19 @@ export async function setupPages(browser: Browser, kit: string, origin: string, 
     }
     if (await toggle.isChecked() !== (block.arm === 'ON')) throw new Error('Desktop notification arm was not applied');
     await dialog.getByRole('button', { name: '閉じる', exact: true }).click({ timeout: 15_000 });
-    for (let i = 0; i < 120; i++) {
+    for (let attempt = 1; ; attempt++) {
       signal.throwIfAborted();
       const state = await page.evaluate(() => (globalThis as unknown as { __notify413: Spy }).__notify413.snapshot());
-      if (ready && subscribed && state.granted && state.hidden && (block.arm === 'OFF' ||
-          member.channels.every(channel => state.baselines.some(([id, phase]) => id === channel && phase.floor === 0 && phase.read === 0)))) return;
-      await delay(250, undefined, { signal });
+      const baselines = member.channels.every(channel =>
+        state.baselines.some(([id, phase]) => id === channel && phase.floor === 0 && phase.read === 0));
+      const flags = { ready, subscribed, granted: state.granted, hidden: state.hidden, baselines };
+      if (flags.ready && flags.subscribed && flags.hidden && (block.arm === 'OFF' || (flags.granted && flags.baselines))) return;
+      if (attempt === 120) {
+        recordSetupFailure({ pageIndex, flags });
+        throw new Error(`Page ${pageIndex} did not confirm the ${block.arm} Member fixture (${JSON.stringify(flags)})`);
+      }
+      await timers.setTimeout(250, undefined, { signal });
     }
-    throw new Error(`Page ${pageIndex} did not confirm the hidden Member fixture and notification baselines`);
   }
 
   try {
@@ -117,7 +125,7 @@ export async function setupPages(browser: Browser, kit: string, origin: string, 
       return Promise.all(pages.map(async (page, i) => {
         const captured = await bounded(page.evaluate(() =>
           (globalThis as unknown as { __notify413: Spy }).__notify413.snapshot()), AbortSignal.timeout(15_000));
-        if (!captured || !captured.hidden || !captured.granted) throw new Error(`Page ${i} observation unavailable`);
+        if (!captured || !captured.hidden || (block.arm === 'ON' && !captured.granted)) throw new Error(`Page ${i} observation unavailable`);
         problems.push(...captured.errors);
         const reads = captured.reads.filter(read => read.at >= start);
         const ids = new Set(reads.map(read => read.id));

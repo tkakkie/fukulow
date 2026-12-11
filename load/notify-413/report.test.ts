@@ -4,12 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { sha256 } from '../harness-core/sealed-jsonl.ts';
-import type { BlockEvidence } from './evidence.ts';
+import type { BlockEvidence, PageSetupFailure } from './evidence.ts';
 import { appCommit, label, plan, seed, slots } from './plan.ts';
 import { finalReport } from './report.ts';
 import { artifactHashes } from './seal.ts';
 
-function sealedRun(t: TestContext) {
+function sealedRun(t: TestContext, failure?: { pageSetupFailure: PageSetupFailure; error: string }) {
   const root = mkdtempSync(join(tmpdir(), 'notify413-report-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const out = join(root, 'out'), chain = join(root, 'chain');
@@ -30,17 +30,29 @@ function sealedRun(t: TestContext) {
       })),
       server: { cpuSeconds: 1, durationMs: block.durationMs, access: [], statements: [] } };
   });
-  const raw = blocks.map(row => JSON.stringify(row) + '\n').join('');
-  const provenance = JSON.stringify({ appCommit, seed, mode }) + '\n' + JSON.stringify({ problems: [] }) + '\n';
+  const rows = failure ? [blocks[0], { block: blocks[1].block, pageSetupFailure: failure.pageSetupFailure }] : blocks;
+  const raw = rows.map(row => JSON.stringify(row) + '\n').join('');
+  const provenance = JSON.stringify({ appCommit, seed, mode }) + '\n' +
+    JSON.stringify({ problems: failure ? [failure.error] : [] }) + '\n';
   writeFileSync(join(out, 'raw.jsonl'), raw);
   writeFileSync(join(out, 'provenance.jsonl'), provenance);
   writeFileSync(join(out, 'chromium-affinity.jsonl'), '{}\n');
   json(out, 'seal.json', { mode, designation: label, session, rawSha256: sha256(raw),
     provenanceSha256: sha256(provenance), artifacts: artifactHashes(out) });
-  launcher(0);
+  launcher(failure ? 1 : 0);
   clock(true);
   return { out, launcher, clock, report: () => finalReport(mode, out, chain) };
 }
+
+test('final report keeps sealed page setup failures out of scored blocks', t => {
+  const flags = { ready: true, subscribed: false, granted: true, hidden: true, baselines: false };
+  const error = `steady/2 ON: Page 0 did not confirm the ON Member fixture (${JSON.stringify(flags)})`;
+  const run = sealedRun(t, { pageSetupFailure: { pageIndex: 0, flags }, error });
+  const result = run.report();
+  assert.equal(result.status, 'INVALID');
+  assert.deepEqual(result.blocks, []);
+  assert.deepEqual(result.errors, [error, 'Missing or extra blocks']);
+});
 
 for (const file of ['raw.jsonl', 'chromium-affinity.jsonl']) {
   test(`final report detects tampered ${file}`, t => {
