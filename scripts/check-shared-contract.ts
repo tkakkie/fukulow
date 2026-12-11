@@ -32,6 +32,7 @@ export const sharedCodes: Record<string, ('core' | 'web')[]> = {
   emoji_unknown: ['web'],
   forbidden: ['web'],
   history_generation_changed: ['core', 'web'],
+  'invalid input': ['web'], // Channel description saves use this 400 for the localized validation message.
   invalid_cursor: ['web'],
   invalid_new_password: ['web'],
   invalid_section_name: ['web'],
