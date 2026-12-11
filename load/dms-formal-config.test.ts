@@ -35,16 +35,12 @@ test('config validates deadline timezone and raw opt-in',t=>{
   assert.equal(readConfig(file,checkout).deadline,Date.parse(future));assert.equal(readConfig(file,checkout).downloadRaw,true);
 });
 
-test('config takes pool layout from the run input without a default', t => {
+test('config rejects operator-supplied pool layout', t => {
   const path = temporary(t), file = path+'/config.env';
-  writeFileSync(file, env(path), {mode:0o600});
-  assert.equal(readConfig(file, checkout).poolLayout, undefined);
   for (const layout of ['single', 'split']) {
-    writeFileSync(file, env(path, `DM_FORMAL_POOL_LAYOUT=${layout}\n`));
-    assert.equal(readConfig(file, checkout).poolLayout, layout);
+    writeFileSync(file, env(path, `DM_FORMAL_POOL_LAYOUT=${layout}\n`), {mode:0o600});
+    assert.throws(() => readConfig(file, checkout), /Unknown, duplicate or malformed env entry/);
   }
-  writeFileSync(file, env(path, 'DM_FORMAL_POOL_LAYOUT=auto\n'));
-  assert.throws(() => readConfig(file, checkout), /DM_FORMAL_POOL_LAYOUT must be single or split/);
 });
 
 test('scenario config selects main, held200 and explicit deferred stubs',t=>{

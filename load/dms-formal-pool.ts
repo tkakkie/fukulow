@@ -38,12 +38,19 @@ export function productionPoolEvidence(lines: string[], from: number, to: number
   return poolWindow(samples, from, to, { requireAcquisitions: true, validateHistograms: true }).result;
 }
 
-export function pilotPoolReasons(lines: string[], from: number, to: number, retention?: PoolRetention): string[] {
+export function pilotPoolReasons(lines: string[], from: number, to: number, expectedLayout: PoolLayout | undefined,
+  retention?: PoolRetention): string[] {
   const samples = poolSamples(lines, from, to, retention, false);
   if (typeof samples === 'string') return [samples];
-  if (!samples.some(row => row.fields.version === 3))
+  if (!isPoolLayout(expectedLayout)) return ['Missing or invalid expected pool layout'];
+  if (expectedLayout === 'single') {
+    const unexpected = samples.find(row => row.pool !== 'general');
+    if (unexpected) return [`${unexpected.pool}: Unexpected stream for single pool layout`];
     return poolWindow(samples, from, to, { requireAcquisitions: true, validateHistograms: false }).result.reasons;
-  if (samples.some(row => row.fields.version !== 3)) return ['Mixed pool_stats versions'];
+  }
+  if (samples.some(row => row.fields.version !== 3)) {
+    return [samples.some(row => row.fields.version === 3) ? 'Mixed pool_stats versions' : 'Split pool layout requires v3 pool_stats'];
+  }
   // The pilot checks evidence completeness. Apply the same collection checks
   // to each emitted stream; the acquisition minimum still covers the whole app.
   const results = poolLabels.map(pool => {

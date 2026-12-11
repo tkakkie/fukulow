@@ -1,7 +1,12 @@
-import {test} from 'node:test';
+import {test, type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import {waitEdges,occupancyEdges,parseProductionPoolLine,pilotPoolReasons,productionPoolEvidence,type PoolRetention} from './dms-formal-pool.ts';
+import { execute } from './dms-formal-exec.ts';
 import {judge} from './dms-formal-judgment.ts';
+import { readExpectedPoolLayout, recordExpectedPoolLayout } from './dms-formal-pool-layout.ts';
 const from=Date.parse('2026-11-15T00:00:00Z'),to=from+20000;
 const retained:PoolRetention={complete:true,startedAt:from-1000,endedAt:to+1000};
 function fixture(waits:readonly number[]=[...Array(95).fill(10000),...Array(4).fill(50000),100000],active:(i:number)=>number=(i:number)=>i===20?32:24) {
@@ -143,7 +148,7 @@ function pilotStream(pool: PilotPool, activePool?: PilotPool): ReturnType<typeof
   }));
 }
 const pilotReasons = (rows: ReturnType<typeof fixture>) =>
-  pilotPoolReasons(rows.map(row => JSON.stringify(row)), from, to, retained);
+  pilotPoolReasons(rows.map(row => JSON.stringify(row)), from, to, 'split', retained);
 
 for (const missing of pilotPools) {
   test('pilot rejects a missing v3 ' + missing + ' stream', () => {
@@ -230,10 +235,58 @@ for (const [index, pool] of pilotPools.entries()) {
   });
 }
 
-test('formal split NOT EVALUATED when both send streams are lost', () => {
-  const [general] = splitRows();
-  assert.equal(poolRows(evaluate(general)).find(row => row.budget === 'pool.activeP95')?.status, 'PASS');
-  assertSplitNotEvaluated(general, /^send_preflight, send_admitted: Missing pool_stats lines$/);
+function poolLayoutTrees(t: TestContext) {
+  const source = mkdtempSync(tmpdir() + '/dm-formal-pool-layout-');
+  t.after(() => rmSync(source, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync('git', ['-C', source, ...args], { encoding: 'utf8' }).trim();
+  git('init', '--quiet', '--object-format=sha1');
+  mkdirSync(source + '/server/src/database/pool', { recursive: true });
+  writeFileSync(source + '/server/src/database/pool/legacy.rs', 'legacy pool source');
+  git('add', 'server');
+  const single = git('write-tree');
+  writeFileSync(source + '/server/src/database/pool/split.rs', 'split pool source');
+  git('add', 'server');
+  const split = git('write-tree');
+  const directory = source + '/attempt';
+  mkdirSync(directory);
+  return { source, single, split, directory };
+}
+
+test('pool layout comes from the pinned tree and fails closed when the SHA is unavailable', async t => {
+  const { source, single, split, directory } = poolLayoutTrees(t);
+  assert.equal(readExpectedPoolLayout(directory), undefined);
+  await recordExpectedPoolLayout(execute, source, single, directory);
+  const layout = readExpectedPoolLayout(directory);
+  assert.equal(layout, 'single');
+  const rows = fixture();
+  assert.deepEqual(productionPoolEvidence(rows.map(row => JSON.stringify(row)), from, to, layout, retained), evaluate(rows));
+
+  await recordExpectedPoolLayout(execute, source, split, directory);
+  assert.equal(readExpectedPoolLayout(directory), 'split');
+  await recordExpectedPoolLayout(execute, source, 'a'.repeat(40), directory);
+  assert.equal(readExpectedPoolLayout(directory), undefined);
+});
+
+test('formal split NOT EVALUATED when both send streams are lost', async t => {
+  const { source, split, directory } = poolLayoutTrees(t);
+  await recordExpectedPoolLayout(execute, source, split, directory);
+  const layout = readExpectedPoolLayout(directory);
+  assert.equal(layout, 'split');
+
+  const streams = pilotPools.map(pool => v2Rows(fixture([1000], () => pool === 'general' ? 24 : 1))
+    .map(row => ({ ...row, fields: { ...row.fields, version: 3, pool } })));
+  const [general] = streams;
+  const occupancy = (result: ReturnType<typeof evaluate>) => poolRows(result).find(row => row.budget === 'pool.activeP95');
+  const complete = evaluateSplit(streams.flat());
+  assert.equal(occupancy(complete)?.value, 26);
+  assert.equal(occupancy(complete)?.status, 'FAIL');
+  assert.equal(occupancy(evaluate(general))?.value, 24);
+  assert.equal(occupancy(evaluate(general))?.status, 'PASS');
+
+  const result = productionPoolEvidence(general.map(row => JSON.stringify(row)), from, to, layout, retained);
+  assert.deepEqual(result.reasons, ['send_preflight, send_admitted: Missing pool_stats lines']);
+  assert.deepEqual(result.evidence, {});
+  assert.ok(poolRows(result).every(row => row.status === 'NOT EVALUATED'));
 });
 
 test('formal budgets require a known layout matching the retained streams', () => {

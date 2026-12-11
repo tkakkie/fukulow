@@ -17,7 +17,7 @@ import { histogramsSql } from './dms-formal-histograms.ts';
 import { applyBaselinePatch, checkoutSource, toolchainBases } from './dms-formal-source.ts';
 import { localDockerArgs, revisionLabel, type LocalImages } from './dms-formal-images.ts';
 import { overheadOrder } from './dms-formal-overhead.ts';
-import { poolLayoutManifest, type PoolLayout } from './dms-formal-pool-layout.ts';
+import { recordExpectedPoolLayout } from './dms-formal-pool-layout.ts';
 import { reduceAttempt, retainRaw } from './dms-formal-arm-artifacts.ts';
 import { scaledLoad, localCopy, harnessCaddyfile, type LocalLimits } from './dms-formal-local.ts';
 import { overheadTiming } from './dms-formal-timing.ts';
@@ -31,7 +31,7 @@ import { localPreflight } from './dms-formal-preflight.ts';
 import { containerCpuArgs } from './harness-core/frequency-container-args.ts';
 import { composePlacement, type Placement } from './slice5/ubuntu-placement.ts';
 import { initPlacementGate, recordPlacement, runUbuntuContainer } from './dms-formal-placement.ts';
-export type HostState = { ubuntuMachine?:string; seedInstrumentation?:true; seedDiagnostic?:boolean; seedBaseline?:boolean; seedRehearsal?:boolean; target?:'local'|'ssh';loadScale?:string;limits:LocalLimits;sourceCheckout?:string;localRoot?:string;pilot?:boolean;formalRehearsal?:boolean;pilotSeconds?:number;localImages?:LocalImages;label?:string; overhead?:boolean; patchSha256?:string; poolLayout?:PoolLayout; id: string; sha: string; role: 'app' | 'db' | 'generator'; mode: 'formal' | 'smoke'; scenario: MixedScenario; appAddress: string; dbAddress: string; dbPassword: string; appPassword: string; setupToken: string; k6: string; postgres: string; caddy: string; nodeVersion: string; generatorTarget:string; attempts:number };
+export type HostState = { ubuntuMachine?:string; seedInstrumentation?:true; seedDiagnostic?:boolean; seedBaseline?:boolean; seedRehearsal?:boolean; target?:'local'|'ssh';loadScale?:string;limits:LocalLimits;sourceCheckout?:string;localRoot?:string;pilot?:boolean;formalRehearsal?:boolean;pilotSeconds?:number;localImages?:LocalImages;label?:string; overhead?:boolean; patchSha256?:string; id: string; sha: string; role: 'app' | 'db' | 'generator'; mode: 'formal' | 'smoke'; scenario: MixedScenario; appAddress: string; dbAddress: string; dbPassword: string; appPassword: string; setupToken: string; k6: string; postgres: string; caddy: string; nodeVersion: string; generatorTarget:string; attempts:number };
 const root = resolve(import.meta.dirname,'../..');
 const statePath = `${root}/state.json`;
 let cleaning = false;
@@ -316,7 +316,6 @@ async function generators(s: HostState, attempt: number, epoch: number) {
   const starts = Array<number>(11).fill(epoch);
   save(`${directory}/window-starts.json`,starts);
   const arm=s.pilot?'C':overheadOrder[attempt-1];
-  if (s.poolLayout && (!s.overhead || arm === 'C')) save(`${directory}/${poolLayoutManifest}`, { poolLayout: s.poolLayout });
   requireHeadroom(root,s.mode==='smoke'||s.target==='local'?2*GiB:100*GiB);
   let storageFault=false;
   const monitor=setInterval(()=>{
@@ -446,6 +445,10 @@ async function stageLocalImages(s: HostState) {
 
 async function ship(s: HostState, attempt: number) {
   const directory=`${root}/attempt-${attempt}`;
+  // The app worker has the pinned checkout from the SSH build or local image staging.
+  if (s.role === 'app' && (!s.overhead || s.pilot || overheadOrder[attempt-1] === 'C')) {
+    await recordExpectedPoolLayout(execute, root+'/source', s.sha, directory);
+  }
   if(s.target==='local') {
     const destination=s.localRoot+'/generator/attempt-'+attempt;mkdirSync(destination,{recursive:true,mode:0o700});
     for(const file of readdirSync(directory))await localCopy(execute,directory+'/'+file,destination+'/'+file,900000);

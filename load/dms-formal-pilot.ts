@@ -101,7 +101,8 @@ export async function reportPilot(directory:string,label=macRelative,rehearsal?:
       reasons.push(...overheadResources(resources,from,to).reasons);
       if(role==='app' && rehearsal?.arm!=='B') {
         const lines=readFileSync(directory+'/app.log','utf8').split('\n');
-        reasons.push(...(rehearsal?pilotPoolReasons(lines,from,to,manifest):productionPoolEvidence(lines,from,to,readExpectedPoolLayout(directory),manifest).reasons));
+        const layout=readExpectedPoolLayout(directory);
+        reasons.push(...(rehearsal?pilotPoolReasons(lines,from,to,layout,manifest):productionPoolEvidence(lines,from,to,layout,manifest).reasons));
       }
       const observation=read('overhead-observation-'+role+'.json');
       if(ubuntu) {
