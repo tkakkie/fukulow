@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { workerControl, type Update } from '../c-control.ts';
-import { Database } from '../database.ts';
+import { Database, image } from '../database.ts';
 import type { Capture } from '../c-supervisor.ts';
 
 const control = workerControl((message: Update) => process.send?.(message), listen => {
@@ -62,7 +62,7 @@ process.once('message', async ({ capture }: { capture: Capture }) => {
 });
 
 async function openPostgres(capture: Capture) {
-  execFileSync('docker', ['run', '-d', '--name', capture.container, '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', 'postgres:18.6']);
+  execFileSync('docker', ['run', '-d', '--name', capture.container, '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', image!]);
   const db = new Database({ name: capture.container, label: 'test=1330c', sql: {
     settings: [], reportError: control.sqlFailure,
   } });

@@ -34,7 +34,7 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
   const { args, cost, planOnly, rehearsal, points } = cOptions(argv);
   const { repo, out, temp, revision, pinnedNode, dirty } = capture;
   mkdirSync(temp);
-  const extension = args.extend ? restoreExtension(args.extend, args.points!) : undefined;
+  const extension = args.extend ? restoreExtension(args.extend, args.points!, revision) : undefined;
   const look = rehearsal || planOnly || cost ? null : extension?.look ?? lookSchedule[0];
   const repetitions = planOnly ? plansPerCell : rehearsal ? 3 : fullReadRepetitions;
   const selected = extension?.selected ?? points.map(pointId);

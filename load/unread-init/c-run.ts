@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { cHostGuard } from './c-claim.ts';
 import { noControl } from './c-control.ts';
+import { readExtensionPins } from './c-extension.ts';
 import { cLimits } from './c-limits.ts';
 import { cOptions } from './c-options.ts';
 import { planEstimate } from './c-plan-estimate.ts';
@@ -32,7 +33,8 @@ const command = (name: string, ...argv: string[]) => {
 const repo = realpathSync(command('git', 'rev-parse', '--show-toplevel'));
 if (realpathSync(process.cwd()) !== repo) throw new Error('run from the worktree root');
 const common = dirname(realpathSync(command('git', 'rev-parse', '--git-common-dir')));
-const revision = args.revision ?? (rehearsal ? command('git', 'rev-parse', 'HEAD') : '');
+const revision = args.extend ? readExtensionPins(args.extend, command('git', 'rev-parse', 'HEAD'), args.revision).revision
+  : args.revision ?? (rehearsal ? command('git', 'rev-parse', 'HEAD') : '');
 const dirty = command('git', 'status', '--short');
 const pinnedNode = readFileSync('.node-version', 'utf8').trim();
 if ((!rehearsal || process.platform === 'linux') && (process.platform !== 'linux' || !/^[0-9a-f]{40}$/.test(revision) || dirty ||

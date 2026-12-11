@@ -7,3 +7,8 @@ the #796 launcher with `workloadLabel: io.fukulow.load=1330-c`. The runner
 checks the current job's session against the launcher's `runs/HOST-BUSY` marker.
 Keep `manifest.json` with the run artifacts. It pins the limits and records the
 last phase and cleanup result if collection stops early.
+
+Extend a formal run with
+`node load/unread-init/c-run.ts --extend PARENT --points ID[,ID...] --out DIR`.
+The current HEAD and any supplied `--revision` must match the product commit
+in the parent run's `pins.json`.
