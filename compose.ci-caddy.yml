@@ -1,0 +1,4 @@
+# Caddy's HTTP healthcheck runs inside the container.
+services:
+  caddy:
+    ports: !override ["127.0.0.1::443"]
