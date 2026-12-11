@@ -150,9 +150,10 @@ Run `"${compose[@]}" down` to remove the stack and retain volumes. `down --volum
 
 #### Self-hoster backup and restore
 
-For bundled PostgreSQL, use the deployment's Docker context and checkout the running bundle's tag. Use Node from that tag's `.node-version`.
+For bundled PostgreSQL, use the deployment's Docker context and Node pinned by the checkout's `.node-version`.
 
 ```bash
+tag=vX.Y.Z # use the running bundle's tag
 git clone --depth 1 --branch "$tag" https://github.com/tkakkie/fukulow.git "fukulow-src-$tag"
 cd "fukulow-src-$tag"
 release_checkout="$PWD"
@@ -162,9 +163,9 @@ node scripts/backup.ts /private/backups
 node scripts/restore-drill.ts /private/backups/fukulow-EXAMPLE.dump
 ```
 
-Use the absolute `.env` path and select the new final archive for the drill. Keep the install's `COMPOSE_PROFILES`. Compose uses `COMPOSE_ENV_FILES` without `--env-file`. `backup.ts` passes both variables and fixes `-f` to the checkout file. `exec` selects the running `db` by project, so overlays are unnecessary. Keep `FUKULOW_VERSION` set for checkout interpolation. [External DB backups](#backup-and-custody)
+Keep `COMPOSE_PROFILES` and `FUKULOW_VERSION` in `.env`. Backup selects the running `db` by project using the checkout's Compose file without overlays. Drill the new final archive. [External DB backups](#backup-and-custody)
 
-For 0600 `.env`, run as its owner. For managed 0640 `.env`, use the backup account or pass both variables after `sudo env` and run pinned Node by absolute path with a root-owned 0700 backup directory.
+For 0600 `.env`, run as its owner. For managed 0640 `.env`, use the backup account or pass both variables after `sudo env` with pinned Node by absolute path and a root-owned 0700 backup directory. For a root-owned 0600 dump, run `sudo /absolute/path/to/node scripts/restore-drill.ts /private/backups/fukulow-EXAMPLE.dump` with pinned Node. The drill needs no `COMPOSE_*`.
 
 [Custody](#backup-and-custody) · [Drill](#disposable-restore-drill) · [Recovery](#production-recovery-maintainer-operated) · [Automation gate](#operator-runbook-and-production-hold-316)
 

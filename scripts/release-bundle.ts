@@ -5,7 +5,7 @@ import { gzipSync } from 'node:zlib'
 import { imageRepository, sha256 } from './release-oci.ts'
 import { parseTag } from './release-version.ts'
 
-const bundleFiles = [
+export const bundleFiles = [
   '.env.example',
   'compose.yml',
   'compose.external-db.yml',
@@ -22,7 +22,7 @@ const bundleFiles = [
   'deploy/nginx-acme.sh',
   'deploy/nginx.conf',
   'deploy/switch-proxy.sh',
-]
+] as const
 
 function pinCompose(compose: string, image: string): string {
   const source = `    image: ${imageRepository}:\${FUKULOW_VERSION:?`
