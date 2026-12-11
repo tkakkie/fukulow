@@ -231,6 +231,32 @@
       : '',
   )
   const organizationUnavailable = $derived(session.sync.unavailable)
+  const channelMute = $derived.by(() => {
+    const id = selected?.id
+    if (selected?.kind !== 'channel' || !id || selectedArchived || archiveStatePending ||
+        organizationUnavailable || currentChannel?.revoked || currentTimeline?.status === 'unavailable' ||
+        !sectionsState?.groups.some(group => group.channels.some(channel => channel.id === id))) return
+    return { channelId: id, muted: sectionsState.mutedChannelIds.has(id) }
+  })
+  const muteDisabled = $derived(Boolean(sectionsState?.writing || sectionsState?.reconnecting))
+  let muteRefused = $state(false)
+
+  $effect(() => {
+    // A refusal belongs to the current Organization and Channel.
+    void session.sections
+    void selected?.id
+    muteRefused = false
+  })
+
+  async function handleSetChannelMuted(channelId: string, muted: boolean) {
+    const sections = session.sections
+    if (!sections || channelMute?.channelId !== channelId || muteDisabled) return
+    muteRefused = false
+    const result = await sections.setChannelMuted(channelId, muted)
+    if (session.sections === sections && selected?.id === channelId) {
+      muteRefused = !result.ok
+    }
+  }
   const canDeleteAny = $derived(
     canDeleteAnyMessage({
       channel: selected,
@@ -1438,6 +1464,8 @@
       ...(includeUnread
         ? {
             channelUnreadCounts: captureChannelUnreadCounts(),
+            channelMentionUnreadCount,
+            mutedChannelIds: sectionsState?.mutedChannelIds,
             topicUnreadCounts: selectedChannelUnreadState?.topics,
           }
         : {}),
@@ -1461,6 +1489,9 @@
       currentTopics: currentTopicsState?.topics,
       dmRows: dmState?.rows,
       channelUnreadCounts: captureChannelUnreadCounts(),
+      channelMentionUnreadCount,
+      mutedChannelIds: sectionsState?.mutedChannelIds,
+      channelMute: muteDisabled ? undefined : channelMute,
       topicUnreadCounts: selectedChannelUnreadState?.topics,
       canOpenSaved: Boolean(currentOrganizationId && !organizationUnavailable && session.savedMessages),
       canTogglePanel: canTogglePanel(),
@@ -1476,6 +1507,7 @@
     openPalette: () => openPalette(null),
     closePalette,
     openSaved: handleOpenSaved,
+    setChannelMuted: (channelId, muted) => { void handleSetChannelMuted(channelId, muted) },
     openShortcuts: () => { shortcutListOpen = true },
     copyMessageLink: () => {
       const target = paletteFocusedMessage
@@ -1508,6 +1540,10 @@
     const returnTarget = paletteReturnFocusTarget
     dispatchWorkspacePaletteCommand(command, snapshot, {
       ...commandActions,
+      setChannelMuted: (channelId, muted) => {
+        if (returnTarget) focusIfVisible(returnTarget)
+        void handleSetChannelMuted(channelId, muted)
+      },
       copyMessageLink: () => {
         if (!focused) return
         void handleCopyMessageLink(focused.channelId, focused.message, returnTarget instanceof HTMLElement ? returnTarget : null)
@@ -1727,6 +1763,7 @@
       reconnecting={announcementView.reconnecting}
       channelListStatus={s.status}
       {panelOpen}
+      muteRefused={muteRefused && !panelOpen}
       {mainViewSelected}
       {awaitingInitialSenders}
       members={members?.state.members ?? []}
@@ -1834,6 +1871,11 @@
           {reactionRemoveDisabled}
           {selectedArchived}
           {archiveStatePending}
+          {muteRefused}
+          mute={channelMute && { muted: channelMute.muted, disabled: muteDisabled }}
+          onsetmute={channelMute ? (muted) => {
+            if (channelMute) void handleSetChannelMuted(channelMute.channelId, muted)
+          } : undefined}
           members={members?.state.members ?? []}
           resolveSenderName={resolveSender}
           {resolveMentionName}

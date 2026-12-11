@@ -29,7 +29,9 @@ export type ColumnNavInput = {
   readonly selectedChannelTopics?: readonly { readonly topicId: string }[]
   readonly dmChannelIds?: readonly string[]
   readonly channelUnreadCount?: (channelId: string) => number | null
-  readonly topicUnreadCounts?: Readonly<Record<string, { readonly unreadCount: number | null }>>
+  readonly channelMentionUnreadCount?: (channelId: string) => number | null
+  readonly mutedChannelIds?: ReadonlySet<string>
+  readonly topicUnreadCounts?: Readonly<Record<string, { readonly unreadCount: number | null; readonly mentionUnreadCount?: number | null }>>
 }
 
 /** Stable key identifying a Section group in UI collapse maps (`null` = ungrouped Channels). */
@@ -54,7 +56,7 @@ function isChannelUnread(channelId: string, unreadCount?: (id: string) => number
 
 function isTopicUnread(
   topicId: string,
-  counts?: Readonly<Record<string, { readonly unreadCount: number | null }>>,
+  counts?: Readonly<Record<string, { readonly unreadCount: number | null; readonly mentionUnreadCount?: number | null }>>,
 ): boolean {
   const count = counts?.[topicId]?.unreadCount
   return typeof count === 'number' && count > 0
@@ -89,10 +91,13 @@ export function buildColumnNavItems(input: ColumnNavInput): ColumnNavItem[] {
 
   const items: ColumnNavItem[] = []
   for (const { id: channelId, collapsed } of orderedChannels) {
+    const muted = input.mutedChannelIds?.has(channelId)
     items.push({
       kind: 'channel',
       channelId,
-      unread: collapsed ? false : isChannelUnread(channelId, input.channelUnreadCount),
+      unread: !collapsed && (muted
+        ? (input.channelMentionUnreadCount?.(channelId) ?? 0) > 0
+        : isChannelUnread(channelId, input.channelUnreadCount)),
       ...(collapsed ? { collapsed: true } : {}),
     })
     if (channelId === input.selectedChannelId) {
@@ -101,7 +106,9 @@ export function buildColumnNavItems(input: ColumnNavInput): ColumnNavItem[] {
           kind: 'topic',
           channelId,
           topicId: topic.topicId,
-          unread: collapsed ? false : isTopicUnread(topic.topicId, input.topicUnreadCounts),
+          unread: !collapsed && (muted
+            ? (input.topicUnreadCounts?.[topic.topicId]?.mentionUnreadCount ?? 0) > 0
+            : isTopicUnread(topic.topicId, input.topicUnreadCounts)),
           ...(collapsed ? { collapsed: true } : {}),
         })
       }

@@ -10,6 +10,7 @@
     prefix,
     selected = false,
     unreadCount = 0,
+    muted = false,
     mentionUnreadCount = 0,
     expanded,
     onclick,
@@ -20,6 +21,7 @@
     prefix?: string
     selected?: boolean
     unreadCount?: number
+    muted?: boolean
     mentionUnreadCount?: number
     expanded?: boolean
     onclick?: () => void
@@ -40,13 +42,16 @@
     <span class="ui-list-row__label">
       {marker} {name}
     </span>
-    {#if mentionUnreadCount > 0 || unreadCount > 0}
+    {#if mentionUnreadCount > 0 || unreadCount > 0 || (muted && kind === 'channel')}
       <span class="ui-list-row__badges">
+        {#if muted && kind === 'channel'}
+          <span role="img" aria-label="ミュート中" title="ミュート中">🔇</span>
+        {/if}
         {#if mentionUnreadCount > 0}
           <Badge kind="mention" count={mentionUnreadCount} />
         {/if}
         {#if unreadCount > 0}
-          <Badge kind="unread" count={unreadCount} />
+          <Badge kind={muted ? 'muted-unread' : 'unread'} count={unreadCount} />
         {/if}
       </span>
     {/if}

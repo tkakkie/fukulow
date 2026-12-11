@@ -7,6 +7,8 @@ use crate::test_support::{Blocked, Count, wait_blocked};
 use sqlx::postgres::{PgPoolOptions, PgSslMode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+mod mutes;
+
 const SECTIONS: &str = "/me/sections";
 
 async fn section_request(
@@ -174,7 +176,7 @@ async fn section_notices_are_private_even_for_guest_with_no_channels(pool: PgPoo
     role(&pool, &f, f.member, "guest").await;
     assert_eq!(
         layout(&f).await,
-        json!({"generation":"0","sections":[],"other_channel_ids":[]})
+        json!({"generation":"0","sections":[],"muted_channel_ids":[],"other_channel_ids":[]})
     );
     let mut denied = Vec::new();
     for other_role in ["member", "owner", "admin"] {

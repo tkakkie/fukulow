@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Channel, DmDiscovery } from './api'
+  import { channelMuteLabel } from './keymap'
   import { channelNameTooLong } from './channels.svelte'
   import Button from './ui/Button.svelte'
   import Chip from './ui/Chip.svelte'
@@ -12,6 +13,8 @@
     channel,
     unavailable = false,
     pending = false,
+    mute,
+    onsetmute,
     onrename,
     onarchive,
     onrestore,
@@ -21,6 +24,8 @@
     unavailable?: boolean
     /** The Channel's archived state is being re-read; its Capabilities may be stale. */
     pending?: boolean
+    mute?: { muted: boolean; disabled: boolean }
+    onsetmute?: (muted: boolean) => void
     onrename: (name: string) => Promise<string | null>
     onarchive: () => Promise<string | null>
     onrestore: () => Promise<string | null>
@@ -171,6 +176,18 @@
           </Button>
         </div>
       </form>
+    {/if}
+
+    {#if mute && onsetmute}
+      <div class="channel-overview__actions">
+        <Button
+          variant="secondary"
+          disabled={locked || mute.disabled}
+          onclick={() => mute && onsetmute?.(!mute.muted)}
+        >
+          {channelMuteLabel(mute.muted)}
+        </Button>
+      </div>
     {/if}
 
     {#if canArchive}

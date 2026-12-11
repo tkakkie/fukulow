@@ -41,6 +41,7 @@ export type WorkspaceLayerState = {
 export type WorkspaceCommandSnapshot = WorkspaceColumnNavContext & {
   readonly channels: readonly PaletteChannelInput[]
   readonly topics: readonly PaletteTopicInput[]
+  readonly channelMute?: PaletteActionAvailability['channelMute']
   readonly canOpenSaved?: boolean
   readonly canTogglePanel: boolean
   readonly canCopyMessageLink?: boolean
@@ -61,6 +62,7 @@ export type WorkspaceCommandActions = {
   readonly openPalette: () => void
   readonly closePalette: () => void
   readonly openSaved?: () => void
+  readonly setChannelMuted?: (channelId: string, muted: boolean) => void
   readonly openShortcuts: () => void
   readonly copyMessageLink?: () => void
   readonly quoteMessage?: () => void
@@ -97,7 +99,9 @@ export type WorkspaceColumnNavInput = {
   readonly dmChannelIds: readonly string[]
   readonly includeUnread: boolean
   readonly channelUnreadCounts?: Readonly<Record<string, number | null>>
-  readonly topicUnreadCounts?: Readonly<Record<string, { readonly unreadCount: number | null }>>
+  readonly topicUnreadCounts?: ColumnNavInput['topicUnreadCounts']
+  readonly channelMentionUnreadCount?: ColumnNavInput['channelMentionUnreadCount']
+  readonly mutedChannelIds?: ColumnNavInput['mutedChannelIds']
 }
 
 export type WorkspaceCommandChannelInput = {
@@ -131,6 +135,7 @@ export type WorkspaceCommandSnapshotInput = Omit<
   readonly selected?: WorkspaceCommandSelectedInput
   readonly currentTopics?: readonly WorkspaceCommandTopicInput[]
   readonly channelUnreadCounts?: Readonly<Record<string, number | null>>
+  readonly channelMute?: PaletteActionAvailability['channelMute']
   readonly canOpenSaved?: boolean
   readonly canTogglePanel: boolean
   readonly canCopyMessageLink?: boolean
@@ -168,6 +173,8 @@ export function buildColumnNavContext(input: WorkspaceColumnNavInput): Workspace
               ? (channelId: string) => lookupUnreadCount(unreadCounts, channelId)
               : undefined,
             topicUnreadCounts: input.topicUnreadCounts ?? {},
+            channelMentionUnreadCount: input.channelMentionUnreadCount,
+            mutedChannelIds: input.mutedChannelIds,
           }
         : {}),
     },
@@ -193,6 +200,8 @@ export function buildCommandSnapshot(input: WorkspaceCommandSnapshotInput): Work
     includeUnread: true,
     channelUnreadCounts: unreadCounts,
     topicUnreadCounts: input.topicUnreadCounts,
+    channelMentionUnreadCount: input.channelMentionUnreadCount,
+    mutedChannelIds: input.mutedChannelIds,
   })
   const loadedChannels = input.organizationUnavailable
     ? []
@@ -223,6 +232,7 @@ export function buildCommandSnapshot(input: WorkspaceCommandSnapshotInput): Work
     ...navContext,
     channels: loadedChannels,
     topics: loadedTopics,
+    channelMute: input.channelMute,
     canOpenSaved: input.canOpenSaved,
     canTogglePanel: input.canTogglePanel,
     canCopyMessageLink: input.canCopyMessageLink,
@@ -243,6 +253,7 @@ export function resolveWorkspaceCommandPlan(snapshot: WorkspaceCommandSnapshot):
 
   return {
     availability: {
+      channelMute: snapshot.organizationUnavailable ? undefined : snapshot.channelMute,
       openSaved: Boolean(snapshot.canOpenSaved && !snapshot.organizationUnavailable),
       togglePanel: snapshot.canTogglePanel,
       copyMessageLink: Boolean(snapshot.canCopyMessageLink),
@@ -296,6 +307,12 @@ export function dispatchWorkspacePaletteCommand(
       if (snapshot.organizationUnavailable) return false
       actions.selectTopic(command.topicId)
       return true
+    case 'set-channel-mute': {
+      const current = plan.availability.channelMute
+      if (!current || current.channelId !== command.channelId || current.muted === command.muted || !actions.setChannelMuted) return false
+      actions.setChannelMuted(command.channelId, command.muted)
+      return true
+    }
     case 'open-saved':
       if (!plan.availability.openSaved || !actions.openSaved) return false
       actions.openSaved()

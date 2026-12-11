@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ChannelMuteRefusal from './ChannelMuteRefusal.svelte'
   import type { Channel, DmDiscovery, Member, Message, ReactionEmoji, SavedMessage, SearchHit } from './api'
   import type { MessageEditAdapter } from './message-edit.svelte'
   import type { ReactionsAdapter } from './reactions.svelte'
@@ -67,6 +68,7 @@
     reconnecting = false,
     channelListStatus,
     panelOpen = false,
+    muteRefused = false,
     mainViewSelected = true,
     awaitingInitialSenders = false,
     members = [],
@@ -150,6 +152,7 @@
     reconnecting?: boolean
     channelListStatus: 'loading' | 'ready' | 'error'
     panelOpen?: boolean
+    muteRefused?: boolean
     mainViewSelected?: boolean
     awaitingInitialSenders?: boolean
     members?: readonly Member[]
@@ -299,6 +302,9 @@
       {/if}
     </div>
   </div>
+  {#if muteRefused}
+    <ChannelMuteRefusal />
+  {/if}
 </header>
 
 {#if searchOpen && searchState && onopensearchresult && onloadmoresearch && onretrysearch}

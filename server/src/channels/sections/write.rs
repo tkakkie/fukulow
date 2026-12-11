@@ -16,6 +16,7 @@ pub(super) enum Mutation {
     SectionOrder(SectionOrder),
     Move(Uuid, MoveChannel),
     ChannelOrder(ChannelOrder),
+    Mute { channel: Uuid, muted: bool },
 }
 
 enum Change {
@@ -87,6 +88,11 @@ impl Mutation {
             Self::ChannelOrder(input) => {
                 order::channels(tx, owner, input, authorize_channels).await
             }
+            Self::Mute { channel, muted } => Ok(if mutes::set(tx, owner, channel, muted).await? {
+                Change::Layout
+            } else {
+                unchanged()
+            }),
         }
     }
 }
@@ -178,6 +184,60 @@ async fn write_body(
         return Err(WriteExit::Unchanged(None));
     }
     auth::organizations::share_organization(tx, owner.org).await?;
+    let change = if let Mutation::Mute { channel, .. } = mutation {
+        authorize_mute(tx, owner, channel).await?;
+        lock_layout(tx, owner).await?;
+        mutation.apply(tx, owner, |_| Ok(())).await?
+    } else {
+        apply_section_change(tx, owner, mutation).await?
+    };
+    let created = match change {
+        Change::Unchanged(existing) => return Err(WriteExit::Unchanged(existing)),
+        Change::Created(id) => Some(id),
+        Change::Layout => None,
+    };
+    let generation: i64 = sqlx::query_scalar(
+        "UPDATE member_section_generations SET generation=generation+1
+             WHERE organization_id=$1 AND member_id=$2 RETURNING generation",
+    )
+    .bind(owner.org)
+    .bind(owner.member)
+    .fetch_one(tx)
+    .await?;
+    let notice = activity.arm_sections(owner.org, owner.member, generation);
+    Ok((created, generation, notice))
+}
+
+async fn authorize_mute(
+    tx: &mut PgConnection,
+    owner: Owner,
+    channel: Uuid,
+) -> Result<(), ApiError> {
+    match lock_channel_access(
+        tx,
+        owner.org,
+        (owner.member, owner.revision),
+        channel,
+        ChannelLock::Share,
+    )
+    .await?
+    {
+        LockedAccess::OrganizationUnavailable => Err(ApiError::organization_unavailable()),
+        LockedAccess::ChannelUnavailable => Err(ApiError::channel_not_found()),
+        LockedAccess::Visible {
+            resource: Resource::Dm { .. },
+            ..
+        } => Err(crate::channels::archive::dm_channel_fixed()),
+        LockedAccess::Visible { archived: true, .. } => Err(channel_archived()),
+        LockedAccess::Visible { .. } => Ok(()),
+    }
+}
+
+async fn apply_section_change(
+    tx: &mut PgConnection,
+    owner: Owner,
+    mutation: Mutation,
+) -> Result<Change, WriteExit> {
     let channels = mutation.lock_channels(tx, owner).await?;
     let role = owner.current_role(tx, true).await?;
     let grants = if matches!(mutation, Mutation::Move(..) | Mutation::ChannelOrder(_)) {
@@ -197,21 +257,7 @@ async fn write_body(
     }
     let authorize_channels =
         |count| channels::authorize_supplied(owner, role, count, &channels, &grants);
-    let created = match mutation.apply(tx, owner, authorize_channels).await? {
-        Change::Unchanged(existing) => return Err(WriteExit::Unchanged(existing)),
-        Change::Created(id) => Some(id),
-        Change::Layout => None,
-    };
-    let generation: i64 = sqlx::query_scalar(
-        "UPDATE member_section_generations SET generation=generation+1
-             WHERE organization_id=$1 AND member_id=$2 RETURNING generation",
-    )
-    .bind(owner.org)
-    .bind(owner.member)
-    .fetch_one(tx)
-    .await?;
-    let notice = activity.arm_sections(owner.org, owner.member, generation);
-    Ok((created, generation, notice))
+    Ok(mutation.apply(tx, owner, authorize_channels).await?)
 }
 
 async fn lock_layout(tx: &mut PgConnection, owner: Owner) -> Result<(), sqlx::Error> {

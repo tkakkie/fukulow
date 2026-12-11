@@ -296,7 +296,7 @@ export function fakeNetwork() {
           ...Object.keys(timelines),
           ...Object.keys(caughtUp),
         ])]
-        return { ok: true, data: { generation: '0', sections: [], other_channel_ids: ids } }
+        return { ok: true, data: { generation: '0', sections: [], muted_channel_ids: [], other_channel_ids: ids } }
       },
       async placement() { return { ok: true, data: { generation: '0', section_id: null } } },
       async create(body) { return { ok: true, data: { id: body.id, generation: '1' } } },
@@ -304,6 +304,7 @@ export function fakeNetwork() {
       async reorder() { return { ok: true, data: undefined } },
       async moveChannel() { return { ok: true, data: undefined } },
       async reorderChannels() { return { ok: true, data: undefined } },
+      async setChannelMuted() { return { ok: true, data: undefined } },
       async delete() { return { ok: true, data: undefined } },
     },
     sync: {

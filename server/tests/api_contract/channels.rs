@@ -18,6 +18,8 @@ fn permission_scoped_writes_document_lock_contention() {
         ("delete", "/me/sections/{id}"),
         ("put", "/me/sections/order"),
         ("put", "/me/channel-sections/{channel_id}"),
+        ("put", "/me/channel-mutes/{channel_id}"),
+        ("delete", "/me/channel-mutes/{channel_id}"),
         ("put", "/me/section-channel-order"),
     ] {
         let path = format!("/api/v1/orgs/{{org}}{suffix}");
@@ -203,6 +205,7 @@ fn sections_contract_keeps_responses_private_and_nullable_fields_required() {
             ("sections", &["get", "post"][..]),
             ("sections/{id}", &["get", "patch", "delete"][..]),
             ("sections/order", &["put"][..]),
+            ("channel-mutes/{channel_id}", &["put", "delete"][..]),
             ("channel-sections/{channel_id}", &["get", "put"][..]),
             ("section-channel-order", &["put"][..]),
         ] {
@@ -210,6 +213,13 @@ fn sections_contract_keeps_responses_private_and_nullable_fields_required() {
             for method in methods {
                 let operation = &document["paths"][&path][method];
                 let responses = operation["responses"].as_object().unwrap();
+                if path.ends_with("/channel-mutes/{channel_id}") {
+                    assert!(operation.get("requestBody").is_none());
+                    assert_eq!(
+                        responses.keys().cloned().collect::<Vec<_>>(),
+                        ["204", "400", "401", "404", "409", "500", "503"]
+                    );
+                }
                 assert!(
                     operation["parameters"]
                         .as_array()
@@ -229,6 +239,12 @@ fn sections_contract_keeps_responses_private_and_nullable_fields_required() {
             }
         }
         let schemas = &document["components"]["schemas"];
+        let layout = &schemas["SectionLayout"];
+        assert!(has_required_property(layout, "muted_channel_ids"));
+        assert_eq!(
+            layout["properties"]["muted_channel_ids"]["items"]["format"],
+            "uuid"
+        );
         for input in [
             "CreateSection",
             "RenameSection",

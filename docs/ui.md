@@ -1,6 +1,6 @@
 # UI rules
 
-Shared web UI rules beyond code/tests (#200). Layout A2 (A2–A2-4); wins over [mockups](https://claude.ai/artifact/DsU9pFNvLgGfBkimjCSZm5). Sync/send here is UI only; follow `docs/spec/realtime.md` (C1–C10, P1–P8). [Writing rules](workflow.md#13-splitting-a-doc)
+Web UI rules (#200), superseding [A2 mockups](https://claude.ai/artifact/DsU9pFNvLgGfBkimjCSZm5). Follow [C1–C10, P1–P8](spec/realtime.md) for sync and send. [Writing rules](workflow.md#13-splitting-a-doc)
 
 ## 1. Layout
 - Left to right (§4 tokens): **rail** (`--rail-width`: logo, navigation, presence, settings, self), rounded **チャンネル column** (`--channel-col-width`, `--navbox`), fluid rounded **main** card (minimum `--main-min-width` only at widths >= 960px), rounded **right panel** card (`--panel-width`, opens/closes).
@@ -78,7 +78,7 @@ Values in `web/src/app.css` under `:root`; each colour token is declared once wi
 - Panel slide, hover and badge pop use the `--duration-fast`, `--duration-normal`, `--duration-panel` scale and `--ease-out`. No motion under `prefers-reduced-motion: reduce`.
 
 ## 5. Components and states
-Compose screens from the shared components (one per kind) in `web/src/ui/`: Button (primary, secondary, quiet, icon), Input/Textarea, Chip, Badge (Unread count, @), ListRow (チャンネル, トピック), MessageRow, ReactionBar, ReactorListDialog, ReactionPickerDialog, ReadMarker, TopicSummaryLine, Panel (back/close header, tabs), Dialog, StatusBanner, EmptyState, Skeleton. Give one-off styles a PR reason.
+Compose screens from shared components in `web/src/ui/`. Give one-off styles a PR reason.
 
 - Use the native element when it provides the behaviour (`<dialog>`, `<details>`, `<form>` submit, `required`); script only the rules in this doc (IME, busy, focus targets). A native element never relaxes §6 or §9.
 
@@ -148,7 +148,7 @@ Keyboard first: every action has a keyboard path; frequent ones have shortcuts a
 | `⌘/` | shortcut list | everywhere |
 | `⌘.` | open or close the right panel; also the header buttons | everywhere |
 | `Alt+↑` / `Alt+↓` | previous / next チャンネル or トピック in column order | not in a text field that has text |
-| `Alt+Shift+↑` / `Alt+Shift+↓` | previous / next with Unread | same |
+| `Alt+Shift+↑` / `Alt+Shift+↓` | previous / next Unread, skipping muted Channels and their Topics except rows with Unread Mentions | same |
 | `Esc` | close the topmost layer: menu, palette or dialog, then the panel; from a Message row, back to the Composer | not while the IME is composing |
 | `↑` / `↓`, `Home` / `End` | move between Messages (roving `tabindex`) | a focused Message row |
 | `Enter` or `R` | open 返信のつながり of focused Message | a focused Message row |
@@ -158,7 +158,7 @@ Keyboard first: every action has a keyboard path; frequent ones have shortcuts a
 - Conflicts: browser, OS and screen-reader shortcuts are not overridden (`⌘W/T/N/L/R/F`, `⌘[ ]`, `Alt+←/→`, `Tab`, `F6`). One deliberate exception: `Ctrl+K`/`⌘K`, which Chrome on Windows uses for address-bar search; a chat convention, always paired with the visible 検索 button. Regions are reached by landmarks and the skip link, not by a shortcut.
 - Matching: exact modifiers only; ignore events with `defaultPrevented`; the IME wins while composing (`isComposing`, `keyCode 229`); in text fields text editing wins for every key without `⌘`, except `↑` in an empty Composer. Row keys act only when the row itself is the event target, never a control inside it.
 - One keymap module drives handlers, shortcut list, palette hints and labels. No remapping yet.
-- Palette (board A2-1, Tweaks): modal `dialog` with `combobox`/`listbox` (`aria-activedescendant`), grouped as チャンネル, トピック (loaded lists; server Search is separate) and 操作 with shortcuts. Traps focus; `Esc` restores invoker focus; moves apply §2 focus rules.
+- Palette: modal `dialog` with `combobox`/`listbox` (`aria-activedescendant`), grouped as チャンネル, トピック (loaded lists; server Search is separate) and 操作 with shortcuts. Traps focus; `Esc` restores invoker focus; moves apply §2 focus rules.
 
 ## 10. Japanese copy
 - Every Message view and announcement retains `名前（無効）` for deactivated authors (full-width parentheses, no space). Long names truncate with an ellipsis keeping `（無効）` visible, revealing the full name on hover, row focus and tap, and as ordinary accessible text. Never use colour alone.
@@ -166,6 +166,7 @@ Keyboard first: every action has a keyboard path; frequent ones have shortcuts a
 - Errors: what happened + what to do, for example `メッセージを読み込めませんでした。通信状況を確認して、もう一度お試しください。` Never show raw codes, HTTP status or English error values.
 - Desktop notifications (#413): `新しいダイレクトメッセージがあります` for DMs, else `新しいメンションがあります`; no body, sender, names or count.
 - Buttons are verbs: `送信`, `再試行`, `再送する`, `破棄`, `チャンネル一覧へ`.
-- Unread badges use `未読 n件` as their accessible label (`Badge`); timeline read marker uses `未読` (`ReadMarker`); Reaction chips announce `<label> n件` (plus `（リアクション済み）` when own), picker trigger `リアクションを追加`.
+- Unread badges announce `未読 n件`, or `未読 n件（ミュート中）` with a `ミュート中` icon and `--muted` on `--bg`. Keep @ badges. Read markers show `未読`. Reaction chips announce `<label> n件` plus `（リアクション済み）` when own. Label the picker `リアクションを追加`.
+- 概要 and palette offer `ミュート` / `ミュートを解除` for active ordinary Channels. Show `このチャンネルはミュートできません。` on refusal.
 - Terms only from `docs/spec.md`; no synonyms (not スレッド for 返信のつながり, not ワークスペース for 組織).
 - Channel creation: `公開範囲` groups native radios `公開` (default) / `非公開`. `can_create_channels` gates the form (hidden for Guests). Success resets to `公開`; refusal keeps selection. Capability revalidation keeps an allowed form and input focus mounted while submission waits; a confirmed denial removes it.
