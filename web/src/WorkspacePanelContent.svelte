@@ -24,6 +24,7 @@
   let {
     mode,
     activeTab,
+    organizationId,
     selected,
     currentChannel = null,
     currentTopics = null,
@@ -81,6 +82,7 @@
   }: {
     mode: 'reply' | 'tabs'
     activeTab: PanelTabId
+    organizationId?: string
     selected?: Channel | DmDiscovery
     currentChannel?: ChannelSync | null
     currentTopics?: TopicsAdapter | null
@@ -203,8 +205,9 @@
     />
   {/if}
 {:else if activeTab === 'topics'}
-  {#if currentTopics && selected}
+  {#if currentTopics && selected?.kind === 'channel'}
     <TopicList
+      {organizationId}
       {resolveMentionName}
       topics={currentTopics}
       unread={currentUnread}
