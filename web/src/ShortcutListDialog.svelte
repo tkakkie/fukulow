@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { FocusableTarget } from './focus-management'
   import type { KeymapPlatform } from './keymap'
-  import { getShortcutGroups } from './keymap-format'
+  import { formatShortcut, getShortcutGroups } from './keymap-format'
   import { messageWritesEnabled as defaultMessageWritesEnabled } from './message-writes'
   import Dialog from './ui/Dialog.svelte'
 
@@ -20,6 +20,7 @@
   } = $props()
 
   const groups = $derived(getShortcutGroups(platform, { messageWritesEnabled }))
+  const paletteShortcut = $derived(formatShortcut('open-palette', platform))
 </script>
 
 <Dialog
@@ -42,7 +43,11 @@
                 <span class="shortcut-list__where">{item.where}</span>
               </dt>
               <dd class="shortcut-list__keys">
-                <kbd class="shortcut-list__kbd">{item.keys}</kbd>
+                {#if item.keys}
+                  <kbd class="shortcut-list__kbd">{item.keys}</kbd>
+                {:else}
+                  <span class="shortcut-list__palette-only">コマンドパレット（{paletteShortcut}）</span>
+                {/if}
               </dd>
             </div>
           {/each}
@@ -125,5 +130,10 @@
     font-family: var(--font-sans);
     font-size: var(--font-size-12);
     font-weight: var(--font-weight-medium);
+  }
+
+  .shortcut-list__palette-only {
+    font-size: var(--font-size-12);
+    color: var(--muted);
   }
 </style>

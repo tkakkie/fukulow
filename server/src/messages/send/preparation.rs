@@ -60,7 +60,7 @@ pub(in crate::messages) struct Prepared<T> {
     retained: Retained,
 }
 
-struct Retained {
+pub(super) struct Retained {
     memory: OwnedSemaphorePermit,
     _work: crate::shutdown::Guard,
 }
@@ -87,7 +87,14 @@ impl Preparation {
         input: SendMessageRequest,
         work: &Work,
     ) -> Result<Prepared<PreparedSend>, MessageError> {
-        self.prepare_with(lane, work, 1, move |stopped| {
+        self.prepare_with(lane, work, 1, Self::send_job(input))
+            .await
+    }
+
+    fn send_job(
+        input: SendMessageRequest,
+    ) -> impl FnOnce(&AtomicBool) -> Option<PreparedSend> + Send + 'static {
+        move |stopped| {
             #[cfg(test)]
             tests::before_extract(input.client_message_id);
             let terms = extract(&input.body, stopped)?;
@@ -102,6 +109,25 @@ impl Preparation {
                 terms,
                 targets,
             })
+        }
+    }
+
+    pub(super) async fn prepare_group(
+        &self,
+        lane: SendLane,
+        work: &Work,
+        inputs: Vec<((Uuid, i64), SendMessageRequest)>,
+    ) -> Result<Prepared<Vec<((Uuid, i64), PreparedSend)>>, MessageError> {
+        let bytes = inputs
+            .iter()
+            .map(|(_, input)| group_bytes(&input.body))
+            .sum();
+        let tickets = group_tickets(bytes).ok_or(crate::database::InternalError::Invariant)?;
+        self.prepare_with(lane, work, tickets, move |stopped| {
+            inputs
+                .into_iter()
+                .map(|(tag, input)| Some((tag, Self::send_job(input)(stopped)?)))
+                .collect()
         })
         .await
     }
@@ -166,6 +192,47 @@ impl Preparation {
         sets: u32,
         prepare: impl FnOnce(&AtomicBool) -> Option<T> + Send + 'static,
     ) -> Result<Prepared<T>, MessageError> {
+        let deadline = lane.deadline();
+        // A timed-out FIFO head can advance while the cancelled worker winds down.
+        // The legacy lane stays in the worker through cancellation as before.
+        let (ordered_lane, legacy_lane) = if lane.is_ordered() {
+            (Some(lane), None)
+        } else {
+            (None, Some(lane))
+        };
+        let (payload, legacy_lane, retained) = self
+            .schedule(work, sets, deadline, legacy_lane, prepare)
+            .await?;
+        let lane = ordered_lane
+            .or(legacy_lane)
+            .ok_or(crate::database::InternalError::Invariant)?;
+        Ok(Prepared {
+            payload,
+            lane,
+            retained,
+        })
+    }
+
+    pub(super) async fn prepare_retry(
+        &self,
+        work: &Work,
+        deadline: Instant,
+        input: SendMessageRequest,
+    ) -> Result<(PreparedSend, Retained), MessageError> {
+        let (payload, _, retained) = self
+            .schedule(work, 1, deadline, None, Self::send_job(input))
+            .await?;
+        Ok((payload, retained))
+    }
+
+    async fn schedule<T: Send + 'static>(
+        &self,
+        work: &Work,
+        sets: u32,
+        deadline: Instant,
+        legacy_lane: Option<SendLane>,
+        prepare: impl FnOnce(&AtomicBool) -> Option<T> + Send + 'static,
+    ) -> Result<(T, Option<SendLane>, Retained), MessageError> {
         let retained = self
             .retained
             .clone()
@@ -178,18 +245,11 @@ impl Preparation {
             .acquire_owned()
             .await
             .map_err(|_| MessageError::PreparationFailed)?;
-        if Instant::now() >= lane.deadline() {
+        if Instant::now() >= deadline {
             return Err(MessageError::AdmissionRejected);
         }
         let stopped = Arc::new(AtomicBool::new(false));
         let check = stopped.clone();
-        // A timed-out FIFO head can advance while the cancelled worker winds down.
-        // The legacy lane stays in the worker through cancellation as before.
-        let (ordered_lane, legacy_lane) = if lane.is_ordered() {
-            (Some(lane), None)
-        } else {
-            (None, Some(lane))
-        };
         // Register before dispatch while the outer write is still counted. A
         // cancelled join leaves the job counted until its reservations drop.
         let scheduled = (
@@ -210,18 +270,31 @@ impl Preparation {
             stopped,
             abort: job.abort_handle(),
         };
-        let (payload, legacy_lane, retained) = job
-            .await
+        job.await
             .map_err(|_| MessageError::PreparationFailed)?
-            .ok_or(MessageError::AdmissionRejected)?;
-        let lane = ordered_lane
-            .or(legacy_lane)
-            .ok_or(crate::database::InternalError::Invariant)?;
-        Ok(Prepared {
-            payload,
-            lane,
-            retained,
-        })
+            .ok_or(MessageError::AdmissionRejected)
+    }
+}
+
+// Budget by normalized upper bound, including two windows per scalar, their
+// borrowed and encoded arrays, SQLx buffer growth, and Mention tuples.
+const GROUP_ENVELOPE: usize = 10 * 1024 * 1024;
+
+pub(super) fn group_bytes(body: &str) -> usize {
+    use super::super::search::extractor::MAX_DECOMPOSED_PER_SCALAR;
+    let scalars = if body.is_ascii() {
+        body.len()
+    } else {
+        body.chars().count() * MAX_DECOMPOSED_PER_SCALAR
+    };
+    1024 + 128 * scalars
+}
+
+fn group_tickets(bytes: usize) -> Option<u32> {
+    match bytes.div_ceil(GROUP_ENVELOPE) {
+        1 => Some(1),
+        2 => Some(2),
+        _ => None,
     }
 }
 

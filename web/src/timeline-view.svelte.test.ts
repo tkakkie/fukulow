@@ -392,6 +392,8 @@ describe('Timeline and TopicView controller regressions (#842)', () => {
         get state() {
           return baseTopics.state
         },
+        mainWindowGeneration: baseTopics.mainWindowGeneration,
+        topicWindowGeneration: baseTopics.topicWindowGeneration,
         loadMain: baseTopics.loadMain,
         loadMainLatest,
         loadTopic: baseTopics.loadTopic,

@@ -69,6 +69,10 @@ impl Delivery {
         self.send_fifo.get_or_insert_with(Default::default);
     }
 
+    pub(super) fn send_fifo_enabled(&self) -> bool {
+        self.send_fifo.is_some()
+    }
+
     pub fn spawn_send_fifo_sampler(&self) -> Option<tokio::task::JoinHandle<()>> {
         self.send_fifo
             .as_ref()

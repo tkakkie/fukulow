@@ -96,9 +96,9 @@ Channels, Messages, Topics, Replies and Unread. Writing rules and the other part
 - #140 composes over sync (or Topic sync) for confirmed-parent sends. Keep reply_to/id/body through pending/retry. Projection settlement obeys C5 and Session/read fences before teardown.
 
 ## Send and Reaction limits (#306, #629)
-- #306 Per-(Organization, Member) bucket starts full at 10, refills 1/s. A person sustains less than 1/s. Bursts cover pastes/retries. Prevent one Member or stolen Session occupying all 256 Channel waiters.
-- #306 Authorize before limiting, then admit, so denies stay 404 and 429 consumes no slot, seq or event. Reauthorized canonical retries skip the bucket so exhaustion never blocks recovery (S5).
+- #306 A full (Organization, Member) bucket starts at 10 and refills 1/s, above sustained human use. Bursts cover pastes/retries. One Member or stolen Session cannot fill 256 Channel waiters.
+- #306 Authorize, limit, admit. Denials stay 404, and 429 uses no slot/seq/event. Free authorized canonical retries preserve S5 recovery at exhaustion.
 - #306 Charge on limiter pass without refund so failing parents/rollbacks cannot loop for free. Treat DB failures without definite rollback as unknown. An extra free retry within 120 s costs at most one send. Double-charging honest C6 retries can throttle them.
 - #306/#629 Fail closed at capacity with uncharged 503 and Retry-After 1 s. Evict only full buckets to preserve debt. Send and Reaction maps each cap at 100,000 buckets (~70 B each, ~7.5 MiB per map with growth, ~15 MiB combined). Send also caps pending keys at 10,000 (~200 B each including watch, ~2 MiB), with 16 waiters/key and 120 s unknown markers.
 - #306 Identical waiters share the executed leader's result or failure, including paid admission 503. Re-execution would charge again/spend the free retry (#349). Only charged unknown COMMIT earns a marker, preventing chained free retries. Another intent starts fresh with neither outcome nor credit.
-- #306 Operator env tunes burst/refill for single-Member CI load/E2E. Defaults/Compose keep 10 and 1/s. Preserve order, idempotency, caps and 503 fail-closed. CI overrides are not production-limit measurements.
+- #306 Env tunes burst/refill for single-Member CI load/E2E, outside production measurements. Keep 10 and 1/s defaults/Compose, order, idempotency, caps and fail-closed 503.

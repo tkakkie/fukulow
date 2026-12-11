@@ -22,6 +22,14 @@ where
     transaction(pool, Access::Snapshot, Discard::Close, |_| false, body).await
 }
 
+/// Use only for deployment-wide data exempt from Organization scoping.
+pub(crate) async fn deployment_transaction<T>(
+    pool: &PgPool,
+    body: impl AsyncFnOnce(&mut PgConnection) -> Result<T, sqlx::Error>,
+) -> Result<T, sqlx::Error> {
+    transaction(pool, Access::ReadWrite, Discard::Detach, |_| false, body).await
+}
+
 pub(super) enum Access {
     ReadWrite,
     Snapshot,
