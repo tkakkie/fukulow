@@ -463,6 +463,71 @@ async fn get_and_head_release_download_slot_when_handoff_expires(pool: PgPool) {
 }
 
 #[fukulow_test::test]
+async fn matching_validator_times_out_waiting_for_message_lock(pool: PgPool) {
+    assert_metadata_only_handoff_times_out(pool, (header::IF_NONE_MATCH, "*")).await;
+}
+
+#[fukulow_test::test]
+async fn unsatisfiable_range_times_out_waiting_for_message_lock(pool: PgPool) {
+    assert_metadata_only_handoff_times_out(pool, (header::RANGE, "bytes=5-")).await;
+}
+
+async fn assert_metadata_only_handoff_times_out(pool: PgPool, condition: (HeaderName, &str)) {
+    let mut f = Fixture::new(pool, UploadLimits::default()).await;
+    let (id, message) = f.bound(f.channel, b"bytes".to_vec(), 1).await;
+    let (mut opens, _resume) = f.stall_blob_open();
+    f.configure_downloads(DownloadLimits {
+        deadline_seconds: 2,
+        ..Default::default()
+    })
+    .await;
+
+    let mut deleting = f.pools.admin.begin().await.unwrap();
+    delete_for_test(&mut *deleting, f.org, message).await;
+    // Reaching the Message lock while even ledger reads are blocked proves the
+    // request skipped the Class B check as well as any reservation.
+    sqlx::query("LOCK TABLE public.attachment_usage IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *deleting)
+        .await
+        .unwrap();
+    let app = f.app.clone();
+    let request = download_request(Method::GET, f.org, id, &f.token, &[condition]);
+    let pending = tokio::spawn(async move { app.oneshot(request).await.unwrap() });
+    wait_blocked(
+        &f.pools.admin,
+        Blocked::LockQuery("SELECT true FROM public.messages%NOT deleted FOR SHARE"),
+        Count::Exactly(1),
+        Duration::from_secs(5),
+    )
+    .await;
+
+    let response = timeout(Duration::from_secs(4), pending)
+        .await
+        .expect("download did not return while Delete held the Message lock")
+        .unwrap();
+    assert!(!response.headers().contains_key(header::CONTENT_RANGE));
+    assert_download_unavailable(response).await;
+    poll_until(Duration::from_secs(2), async || {
+        let has_transaction: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database()
+                            AND usename = $1 AND xact_start IS NOT NULL)",
+        )
+        .bind(f.pools.app.connect_options().get_username())
+        .fetch_one(&f.pools.admin)
+        .await
+        .unwrap();
+        (!has_transaction).then_some(())
+    })
+    .await
+    .expect("timed-out handoff left an open transaction");
+    assert_eq!(
+        opens.try_recv(),
+        Err(async_mpsc::error::TryRecvError::Empty)
+    );
+    deleting.rollback().await.unwrap();
+}
+
+#[fukulow_test::test]
 async fn expiry_cannot_remove_bound_blob_and_started_stream_survives_delete(pool: PgPool) {
     let f = Fixture::new(pool, UploadLimits::default()).await;
     let bytes = vec![6; 100_000];

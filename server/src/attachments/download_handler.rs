@@ -114,9 +114,11 @@ async fn serve(
     let (member, metadata) = &authorized;
     let etag = content_etag(&metadata.sha256)?;
     let length = u64::try_from(metadata.content_length).map_err(|_| ApiError::internal())?;
+    let uploads = state.attachment_uploads.ok_or_else(unavailable)?;
+    let deadline = uploads.download_deadline();
 
     if download_range::not_modified(&request_headers, &etag) {
-        download::handoff(&state.pool, &session, key, authorized, None).await?;
+        download::handoff(&state.pool, &session, key, authorized, deadline).await?;
         // An exact zero-size hint makes Axum add Content-Length to HEAD.
         let body = Body::from_stream(futures_util::stream::empty::<Result<Bytes, Infallible>>());
         let mut response = (StatusCode::NOT_MODIFIED, body).into_response();
@@ -138,7 +140,7 @@ async fn serve(
             Some(header_value(&format!("bytes {start}-{end}/{length}"))?),
         ),
         Selection::Unsatisfiable => {
-            download::handoff(&state.pool, &session, key, authorized, None).await?;
+            download::handoff(&state.pool, &session, key, authorized, deadline).await?;
             let mut response = ApiError(
                 StatusCode::RANGE_NOT_SATISFIABLE,
                 "attachment_range_unsatisfiable",
@@ -152,13 +154,10 @@ async fn serve(
             return Ok(response);
         }
     };
-    let uploads = state.attachment_uploads.ok_or_else(unavailable)?;
-    let deadline = uploads.download_deadline();
     let download = uploads
         .prepare_download(&state.pool, key, *member, length, start, deadline)
         .await;
-    let metadata =
-        download::handoff(&state.pool, &session, key, authorized, Some(deadline)).await?;
+    let metadata = download::handoff(&state.pool, &session, key, authorized, deadline).await?;
     let mut response = (status, download?.into_body(bytes, head)?).into_response();
     let headers = response.headers_mut();
     validator_headers(headers, etag);

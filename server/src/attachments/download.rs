@@ -91,17 +91,15 @@ pub(super) async fn handoff(
     session: &ScopedSession,
     key: BlobKey,
     authorized: (Uuid, Metadata),
-    deadline: Option<Instant>,
+    deadline: Instant,
 ) -> Result<Metadata, ApiError> {
     let transaction =
         database::organization_detached(pool, key.organization_id, async move |conn| {
-            if let Some(deadline) = deadline {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return Err(DownloadAccessError(unavailable()));
-                }
-                download_rows::set_handoff_timeout(conn, remaining).await?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(DownloadAccessError(unavailable()));
             }
+            download_rows::set_handoff_timeout(conn, remaining).await?;
             let (_, metadata) = &authorized;
             // READ COMMITTED rechecks the tombstone if Delete already holds the row.
             if !attachment_message::lock_live(
@@ -119,13 +117,10 @@ pub(super) async fn handoff(
         });
     // The Message lock stays held through COMMIT. The handler builds the body
     // only after the transaction returns successfully.
-    match deadline {
-        Some(deadline) => timeout_at(deadline, transaction)
-            .await
-            .map_err(|_| unavailable())?,
-        None => transaction.await,
-    }
-    .map_err(|error| error.0)
+    timeout_at(deadline, transaction)
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|error| error.0)
 }
 
 struct DownloadAccessError(ApiError);
