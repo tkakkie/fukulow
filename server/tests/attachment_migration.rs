@@ -1,18 +1,24 @@
 #![cfg(test)]
 
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool, migrate::Migrator};
 
 const STORAGE_MIGRATION: i64 = 202612110001;
 
-#[sqlx::test(migrations = false)]
-async fn attachment_migration_defaults_existing_messages_without_rewriting_them(pool: PgPool) {
-    let all = sqlx::migrate!();
+fn migrations_before_attachment_storage() -> Migrator {
     let mut previous = sqlx::migrate!();
     previous
         .migrations
         .to_mut()
         .retain(|migration| migration.version < STORAGE_MIGRATION);
-    previous.run(&pool).await.unwrap();
+    previous
+}
+
+#[sqlx::test(migrations = false)]
+async fn attachment_migration_defaults_existing_messages_without_rewriting_them(pool: PgPool) {
+    migrations_before_attachment_storage()
+        .run(&pool)
+        .await
+        .unwrap();
     let mut tx = pool.begin().await.unwrap();
     sqlx::raw_sql(
         "INSERT INTO organizations (organization_id, name)
@@ -34,7 +40,7 @@ async fn attachment_migration_defaults_existing_messages_without_rewriting_them(
     tx.commit().await.unwrap();
     const TUPLE: &str = "SELECT pg_relation_filenode('public.messages')::text, ctid::text, xmin::text FROM messages";
     let before: (String, String, String) = sqlx::query_as(TUPLE).fetch_one(&pool).await.unwrap();
-    all.run(&pool).await.unwrap();
+    sqlx::migrate!().run(&pool).await.unwrap();
     let after: (String, String, String) = sqlx::query_as(TUPLE).fetch_one(&pool).await.unwrap();
     assert_eq!(before, after);
     let row: (String, bool) = sqlx::query_as("SELECT body, has_attachments FROM messages")
@@ -52,9 +58,7 @@ async fn attachment_migration_defaults_existing_messages_without_rewriting_them(
     assert!(missing);
 }
 
-#[sqlx::test]
-async fn attachment_usage_grants_keep_counter_identity_and_resync_owner_managed(pool: PgPool) {
-    let mut tx = pool.begin().await.unwrap();
+async fn ensure_app_role(conn: &mut PgConnection) {
     sqlx::raw_sql(
         "DO $$ BEGIN
             IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'fukulow_app') THEN
@@ -64,9 +68,48 @@ async fn attachment_usage_grants_keep_counter_identity_and_resync_owner_managed(
             END IF;
          END $$;",
     )
+    .execute(conn)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn attachment_migration_revokes_default_ledger_grants_before_reapply(pool: PgPool) {
+    migrations_before_attachment_storage()
+        .run(&pool)
+        .await
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    ensure_app_role(&mut tx).await;
+    sqlx::raw_sql(include_str!("../../deploy/db-grants.sql"))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../migrations/202612110001_attachment_storage.sql"
+    ))
     .execute(&mut *tx)
     .await
     .unwrap();
+    for privilege in ["SELECT", "INSERT", "UPDATE", "DELETE"] {
+        let (attachments, ledger): (bool, bool) = sqlx::query_as(
+            "SELECT has_table_privilege('fukulow_app', 'public.attachments', $1),
+                    has_table_privilege('fukulow_app', 'public.attachment_usage', $1)",
+        )
+        .bind(privilege)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert!(attachments, "expected the default {privilege} grant");
+        assert!(!ledger, "the ledger retained the default {privilege} grant");
+    }
+    tx.rollback().await.unwrap();
+}
+
+#[sqlx::test]
+async fn attachment_usage_grants_keep_counter_identity_and_resync_owner_managed(pool: PgPool) {
+    let mut tx = pool.begin().await.unwrap();
+    ensure_app_role(&mut tx).await;
     for _ in 0..2 {
         sqlx::raw_sql(include_str!("../../deploy/db-grants.sql"))
             .execute(&mut *tx)

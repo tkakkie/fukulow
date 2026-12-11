@@ -68,18 +68,17 @@ async fn reserve_in_transaction(
     Ok(Some(lifetime))
 }
 
-async fn db_clock(conn: &mut PgConnection) -> Result<Clock, sqlx::Error> {
-    sqlx::query_as(
-        "WITH sample AS MATERIALIZED (SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now),
+const DB_CLOCK_SQL: &str =
+    "WITH sample AS MATERIALIZED (SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now),
               utc AS (SELECT now, date_trunc('month', now) AS start FROM sample)
          SELECT (extract(epoch FROM now) * 1000000)::bigint AS now_us,
                 (extract(year FROM start) * 12 + extract(month FROM start))::bigint AS month,
                 (extract(epoch FROM start) * 1000000)::bigint AS month_start_us,
                 (extract(epoch FROM start + interval '1 month') * 1000000)::bigint AS next_start_us
-           FROM utc",
-    )
-    .fetch_one(conn)
-    .await
+           FROM utc";
+
+async fn db_clock(conn: &mut PgConnection) -> Result<Clock, sqlx::Error> {
+    sqlx::query_as(DB_CLOCK_SQL).fetch_one(conn).await
 }
 
 #[cfg(test)]

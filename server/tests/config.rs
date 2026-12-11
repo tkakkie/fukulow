@@ -66,14 +66,29 @@ fn startup_defaults_attachments_off_and_only_accepts_disabled_or_fs() {
             .env("FUKULOW_ATTACHMENTS_DIR", &unused_dir),
         "FUKULOW_ATTACHMENTS_DIR must name an existing private directory",
     );
-    assert!(
-        startup_stderr(
-            server_command()
-                .env("FUKULOW_ATTACHMENTS", "fs")
-                .env("FUKULOW_ATTACHMENTS_DIR", std::env::temp_dir())
-        )
-        .contains("DATABASE_URL is missing")
-    );
+}
+
+#[test]
+fn startup_requires_a_private_attachment_directory() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    let directory = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .unwrap();
+    let mut command = server_command();
+    command
+        .env("FUKULOW_ATTACHMENTS", "fs")
+        .env("FUKULOW_ATTACHMENTS_DIR", &directory);
+    let private = startup_stderr(&mut command);
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o750)).unwrap();
+    let shared = startup_stderr(&mut command);
+    std::fs::remove_dir(&directory).unwrap();
+    assert!(private.contains("DATABASE_URL is missing"));
+    assert!(shared.contains(
+        "FUKULOW_ATTACHMENTS_DIR is unusable. The directory must grant no permissions to group or other users"
+    ));
 }
 
 #[test]

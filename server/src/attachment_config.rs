@@ -1,6 +1,6 @@
 use crate::optional_env;
 use fukulow_server::blobs::fs::FsBlobStore;
-use std::path::PathBuf;
+use std::{io::ErrorKind, path::PathBuf};
 
 pub async fn open() -> Result<Option<FsBlobStore>, String> {
     match optional_env("FUKULOW_ATTACHMENTS")?.as_deref() {
@@ -12,7 +12,10 @@ pub async fn open() -> Result<Option<FsBlobStore>, String> {
             FsBlobStore::new(PathBuf::from(directory))
                 .await
                 .map(Some)
-                .map_err(|_| {
+                .map_err(|error| {
+                    if error.kind() == ErrorKind::PermissionDenied {
+                        return format!("FUKULOW_ATTACHMENTS_DIR is unusable. {error}");
+                    }
                     "FUKULOW_ATTACHMENTS_DIR must name an existing private directory".into()
                 })
         }

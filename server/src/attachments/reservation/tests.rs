@@ -145,3 +145,19 @@ fn bucket_clamps_refill_and_keeps_its_stamp_when_clock_rewinds() {
         .unwrap();
     assert_eq!(usage.bucket_microtokens, Some(second));
 }
+
+#[test]
+fn bucket_refill_clamps_extreme_elapsed_time_and_rate_to_burst() {
+    let limits = Limits::new(10, 2, i64::MAX).unwrap();
+    let now_us = i64::MAX - 2 * MONTH_US;
+    let usage = Usage {
+        bucket_microtokens: Some(MICROS_PER_SECOND),
+        bucket_stamp_us: Some(i64::MIN),
+        ..empty()
+    };
+    let (usage, _) = usage
+        .reserve(clock(now_us), Counter::Storage, 1, limits)
+        .unwrap();
+    assert_eq!(usage.bucket_microtokens, Some(MICROS_PER_SECOND));
+    assert_eq!(usage.bucket_stamp_us, Some(now_us));
+}

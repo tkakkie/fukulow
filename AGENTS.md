@@ -2,7 +2,7 @@
 
 Business chat app (Zulip-like Channels, Topics, Reply chains), built mostly by AI for high concurrency, fast display and product quality.
 Code, tests and `openapi.json` are the source of truth. Docs: `docs/spec.md`, `docs/decisions.md` (why), `docs/invariants.md` (rule -> test), `docs/workflow.md` (follow unprompted), `docs/measurements.md` (latest baselines, reproduction, limits), `docs/ui.md` (web UI). Create no others except `docs/<kind>/<area>.md` parts of these kinds through an approved split Issue. Follow each doc's header.
-Document only what code, tests and `openapi.json` cannot tell. Give each fact one home and update it in place by replacing or merging. CI enforces per-file byte budgets for docs and `AGENTS.md`. See `docs/workflow.md` §13.
+Document only what code, tests and `openapi.json` cannot tell. Give each fact one home and update it by replacing or merging. CI caps doc and `AGENTS.md` bytes (`docs/workflow.md` §13).
 
 ## What to read
 Always read this file. Default: search headings/keywords and read matches only. For split docs, read the index, then all parts the task touches. If nothing matches, try other keywords (spec terms, modules, error values) and related Issues/PRs before assuming no constraint.
@@ -25,7 +25,7 @@ API `/api/v1`; OpenAPI from Rust (utoipa) -> `openapi.json` -> TS types; shared 
 ## Rules
 - Tier 1 (absolute): CI-enforced, or review-enforced where marked. Tier 2 (default): deviate only for a better way, one line in the PR. A CI check is added only if reliable (with a negative test); until then the rule is review-enforced.
 - Tier 1, CI (the failing check explains): `make api` output committed; toolchain versions agree; no secrets (public repo); migrations append-only; every invariants row names an existing test.
-- Tier 1, CI: every table has `organization_id` NOT NULL except `public.organizations`, `public._sqlx_migrations`, `public.accounts`, `public.account_sessions`, `public.attachment_usage`.
+- Tier 1, CI: every table has `organization_id` NOT NULL except exactly `public.organizations`, `public._sqlx_migrations`, `public.accounts`, `public.account_sessions`, `public.attachment_usage` (other schemas are not exempt).
 - Tier 1, CI: no `unsafe`; no `unwrap()`/`expect()`/`panic!()` outside `#[cfg(test)]`; startup errors are `Result`. A lint exception needs a reason and maintainer approval; no abstraction just for a lint.
 - Tier 1, CI: module direction (Boundaries) on resolved paths, macros, calls, fields and inferred types, in production and test targets. `main`/`openapi`/`lib` are composition exceptions; root nominal-wrapper fields and composition-root bodies are not traced (review).
 - Tier 1: web reaches the server only via its API layer (CI). No hand-written copy of an API type (review; structural copies type-check).

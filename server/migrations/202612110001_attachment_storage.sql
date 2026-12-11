@@ -44,5 +44,13 @@ CREATE TABLE public.attachment_usage (
 );
 INSERT INTO public.attachment_usage (counter) VALUES ('storage'), ('class_a'), ('class_b');
 
+-- Default grants can be present before migrate reapplies db-grants.sql.
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'fukulow_app') THEN
+        REVOKE ALL ON public.attachment_usage FROM fukulow_app;
+    END IF;
+END $$;
+
 -- A constant default uses PostgreSQL's metadata fast path for existing Messages.
 ALTER TABLE public.messages ADD COLUMN has_attachments boolean NOT NULL DEFAULT false;

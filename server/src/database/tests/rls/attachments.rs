@@ -3,6 +3,29 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 #[fukulow_test::test]
+async fn deployment_transaction_cannot_read_organization_attachments(pool: PgPool) {
+    let pools = pools(pool).await;
+    let tenant = tenant_base(&pools.admin).await;
+    let count = async |conn: &mut PgConnection| {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM public.attachments")
+            .fetch_one(conn)
+            .await
+    };
+    assert_eq!(
+        database::organization(&pools.app, tenant.organization, count)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        database::deployment_transaction(&pools.app, count)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[fukulow_test::test]
 async fn attachment_foreign_channel_and_uploader_are_rejected_within_org_context(pool: PgPool) {
     let pools = pools(pool).await;
     let a = tenant_base(&pools.admin).await;

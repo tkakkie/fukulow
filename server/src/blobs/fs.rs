@@ -1,5 +1,10 @@
 use super::{BlobKey, BlobStore};
-use std::{io, path::PathBuf};
+use std::{
+    fs::Metadata,
+    io,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::PathBuf,
+};
 use tokio::{
     fs::{self, File},
     io::{AsyncRead, AsyncWriteExt},
@@ -15,9 +20,10 @@ impl FsBlobStore {
     /// The directory must be controlled exclusively by the app operator.
     pub async fn new(root: PathBuf) -> io::Result<Self> {
         let root = fs::canonicalize(root).await?;
-        if !fs::metadata(&root).await?.is_dir() {
-            return Err(io::ErrorKind::NotADirectory.into());
-        }
+        validate_directory(
+            &fs::metadata(&root).await?,
+            rustix::process::geteuid().as_raw(),
+        )?;
         Ok(Self { root })
     }
 
@@ -25,6 +31,25 @@ impl FsBlobStore {
         self.root
             .join(format!("{}-{}", key.organization_id, key.attachment_id))
     }
+}
+
+fn validate_directory(metadata: &Metadata, uid: u32) -> io::Result<()> {
+    if !metadata.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    if metadata.uid() != uid {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "The directory must be owned by the server process uid",
+        ));
+    }
+    if metadata.mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "The directory must grant no permissions to group or other users",
+        ));
+    }
+    Ok(())
 }
 
 impl BlobStore for FsBlobStore {
@@ -35,22 +60,21 @@ impl BlobStore for FsBlobStore {
         key: BlobKey,
         source: &mut (dyn AsyncRead + Unpin + Send),
     ) -> io::Result<()> {
-        let pending = self.root.join(format!(".pending-{}", Uuid::new_v4()));
-        let (mut file, pending) = tokio::task::spawn_blocking(move || {
-            use std::os::unix::fs::OpenOptionsExt;
+        let path = self.root.join(format!(".pending-{}", Uuid::new_v4()));
+        let (mut file, mut pending) = tokio::task::spawn_blocking(move || {
             let file = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .mode(0o600)
-                .open(&pending)?;
-            Ok::<_, io::Error>((File::from_std(file), PendingFile(pending)))
+                .open(&path)?;
+            let pending = PendingFile { path, armed: true };
+            Ok::<_, io::Error>((File::from_std(file), pending))
         })
         .await??;
         tokio::io::copy(source, &mut file).await?;
         file.flush().await?;
         file.sync_all().await?;
-        // A same-directory hard link publishes atomically without overwriting.
-        fs::hard_link(&pending.0, self.object_path(key)).await?;
+        pending.publish(self.object_path(key)).await?;
         File::open(&self.root).await?.sync_all().await
     }
 
@@ -59,11 +83,26 @@ impl BlobStore for FsBlobStore {
     }
 }
 
-struct PendingFile(PathBuf);
+struct PendingFile {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl PendingFile {
+    async fn publish(&mut self, destination: PathBuf) -> io::Result<()> {
+        // A same-directory hard link publishes atomically without overwriting.
+        fs::hard_link(&self.path, destination).await?;
+        fs::remove_file(&self.path).await?;
+        self.armed = false;
+        Ok(())
+    }
+}
 
 impl Drop for PendingFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 

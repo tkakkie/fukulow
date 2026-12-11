@@ -81,7 +81,8 @@ impl Usage {
         let stamp = self.bucket_stamp_us.unwrap_or(clock.now_us);
         let elapsed = (i128::from(clock.now_us) - i128::from(stamp)).max(0);
         let tokens = i128::from(self.bucket_microtokens.unwrap_or(limits.burst_microtokens));
-        let available = (tokens + elapsed * i128::from(limits.refill_per_second))
+        let available = tokens
+            .saturating_add(elapsed.saturating_mul(i128::from(limits.refill_per_second)))
             .min(i128::from(limits.burst_microtokens));
         let remaining = i64::try_from(available - i128::from(cost)).ok()?;
         if remaining < 0 {

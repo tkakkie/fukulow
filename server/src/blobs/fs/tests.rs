@@ -1,5 +1,6 @@
 use super::*;
 use std::{
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     pin::Pin,
     task::{Context, Poll},
 };
@@ -10,7 +11,10 @@ struct Directory(PathBuf);
 impl Directory {
     fn new() -> Self {
         let path = std::env::temp_dir().join(Uuid::new_v4().to_string());
-        std::fs::create_dir(&path).unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .unwrap();
         Self(path)
     }
 }
@@ -26,6 +30,52 @@ fn key() -> BlobKey {
         organization_id: Uuid::new_v4(),
         attachment_id: Uuid::new_v4(),
     }
+}
+
+#[tokio::test]
+async fn fs_blob_rejects_every_group_or_other_permission_bit() {
+    let directory = Directory::new();
+    for bit in [0o040, 0o020, 0o010, 0o004, 0o002, 0o001] {
+        fs::set_permissions(&directory.0, std::fs::Permissions::from_mode(0o700 | bit))
+            .await
+            .unwrap();
+        let Err(error) = FsBlobStore::new(directory.0.clone()).await else {
+            panic!("accepted group or other permission bit {bit:o}");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+}
+
+#[test]
+fn fs_blob_rejects_a_directory_owned_by_another_uid() {
+    let directory = Directory::new();
+    let metadata = std::fs::metadata(&directory.0).unwrap();
+    let uid = rustix::process::geteuid().as_raw();
+    assert_eq!(metadata.uid(), uid);
+    let error = validate_directory(&metadata, uid ^ 1).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert!(
+        error
+            .to_string()
+            .contains("owned by the server process uid")
+    );
+}
+
+#[tokio::test]
+async fn fs_blob_publication_removes_staging_link_before_directory_sync() {
+    let directory = Directory::new();
+    let path = directory.0.join(".pending-test");
+    let object = directory.0.join("object");
+    fs::write(&path, b"complete").await.unwrap();
+    let mut pending = PendingFile { path, armed: true };
+    pending.publish(object.clone()).await.unwrap();
+    assert!(!pending.armed);
+    assert_eq!(
+        fs::metadata(&pending.path).await.unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(fs::metadata(&object).await.unwrap().nlink(), 1);
+    assert_eq!(fs::read(object).await.unwrap(), b"complete");
 }
 
 #[tokio::test]

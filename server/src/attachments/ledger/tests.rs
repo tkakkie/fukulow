@@ -12,19 +12,31 @@ async fn ledger_failed_commit_grants_nothing(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
+    let single = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    let original_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&single)
+        .await
+        .unwrap();
     let limits = Limits::new(10, 10, 0).unwrap();
-    let Err(error) = reserve(&pool, Counter::Storage, 5, limits).await else {
+    let Err(error) = reserve(&single, Counter::Storage, 5, limits).await else {
         panic!("commit failed but reserve returned success");
     };
     assert_eq!(
         error.as_database_error().unwrap().code().as_deref(),
         Some("P0001")
     );
-    let spent: i64 =
-        sqlx::query_scalar("SELECT spent FROM public.attachment_usage WHERE counter = 'storage'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let (replacement_pid, spent): (i32, i64) = sqlx::query_as(
+        "SELECT pg_backend_pid(), spent FROM public.attachment_usage WHERE counter = 'storage'",
+    )
+    .fetch_one(&single)
+    .await
+    .unwrap();
+    single.close().await;
+    assert_ne!(original_pid, replacement_pid);
     assert_eq!(spent, 0);
 }
 
@@ -84,13 +96,27 @@ async fn ledger_serializes_reservations_and_persists_unused_blocks(pool: PgPool)
 #[fukulow_test::test]
 async fn ledger_refuses_resync_and_uses_the_database_utc_clock(pool: PgPool) {
     let mut tx = pool.begin().await.unwrap();
-    let utc = db_clock(&mut tx).await.unwrap();
+    // At this instant Kiritimati is already in January, while UTC is still in December.
+    let fixed_clock =
+        DB_CLOCK_SQL.replace("clock_timestamp()", "timestamptz '2000-12-31 12:00:00+00'");
+    sqlx::query("SET LOCAL TIME ZONE 'UTC'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let utc: Clock = sqlx::query_as(&fixed_clock)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
     sqlx::query("SET LOCAL TIME ZONE 'Pacific/Kiritimati'")
         .execute(&mut *tx)
         .await
         .unwrap();
-    let offset = db_clock(&mut tx).await.unwrap();
-    assert!(utc.now_us <= offset.now_us);
+    let offset: Clock = sqlx::query_as(&fixed_clock)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(utc.month, 2000 * 12 + 12);
+    assert_eq!(utc.now_us, offset.now_us);
     assert_eq!(utc.month, offset.month);
     assert_eq!(utc.month_start_us, offset.month_start_us);
     assert_eq!(utc.next_start_us, offset.next_start_us);
