@@ -35,7 +35,7 @@ export async function measureArm(o: {
     };
     verifyImages(stack.app);
     stage = 'D fixture seed';
-    const { data, evidence } = await seedList(stack, o.smoke, o.workload);
+    const { data, members, evidence } = await seedList(stack, o.smoke, o.workload);
     const result: Arm = { kind: o.kind, sha: o.source.sha, revision: o.image.revision, imageId: o.image.id,
       loadSha256: o.source.loadSha256, fixture: evidence, measurements: {} };
     files(o.dir).json('fixture.json', evidence);
@@ -74,7 +74,7 @@ export async function measureArm(o: {
       artifacts.json('sql.json', sql);
       stage = variant + ' HTTP lane';
       startApp();
-      const http = await httpLane(stack, o.source.source, scratch, { ...reader, url: listUrl() }, o.workload,
+      const http = await httpLane(stack, o.source.source, scratch, { url: listUrl(), fixture: data, variant }, members, o.workload,
         o.nodeId, artifacts, o.signal, measured, placement?.verify);
       artifacts.json('http.json', http);
       result.measurements[variant] = { sql, http, capture: { sample: captured.sample, evidence: captured.evidence }, roleChecked: true };

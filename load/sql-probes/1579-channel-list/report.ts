@@ -28,7 +28,8 @@ export function summary(evidence: Evidence, result: ReturnType<typeof judge>) {
     '|---:|---|---:|---|---|');
   for (const [i, pair] of evidence.pairs.entries()) for (const arm of pair) {
     for (const [variant, m] of Object.entries(arm.measurements)) {
-      const bytes = m.capture.evidence?.bytes ?? m.http.serial.bodies[0]?.bytes ?? m.http.levels.flatMap(row => row.bodies)[0]?.bytes;
+      const bytes = m.capture.evidence?.bytes ?? m.http.serial.memberResults[0]?.bodies[0]?.bytes ??
+        m.http.levels.flatMap(row => row.memberResults[0]?.bodies ?? [])[0]?.bytes;
       const tails = m.http.levels.map(row => row.latency ? row.latency.p95.toFixed(2) + '/' + row.latency.p99.toFixed(2) : '—');
       const errors = [m.http.serial, ...m.http.levels].flatMap(row => Object.entries(row.statuses)
         .filter(([status]) => !/^2\d\d$/.test(status))

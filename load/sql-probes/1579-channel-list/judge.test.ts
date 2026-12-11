@@ -2,20 +2,27 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Variant } from './body.ts';
 import { judge, type Arm, type Evidence, type Measurement } from './judge.ts';
+import { selectMembers } from './members.ts';
 import { clients, order } from './options.ts';
 
 const seconds = 30, count = 200, samples = 20;
+const memberIds = selectMembers(16).map(member => member.memberId);
 function measurement(variant: Variant): Measurement {
   const latency = { p50: 10, p95: 20, p99: 25 };
   const body = { bytes: 10_000 + (variant === 'W0' ? 19 * count : variant === 'W1' ? 1017 * count : 0), content: 'same' };
+  const members = (level: number, sampleCount: number, warmups: number) => memberIds.slice(0, level).map((memberId, i) => ({
+    memberId, sampleCount, successes: sampleCount + warmups, problems: [],
+    bodies: [{ bytes: body.bytes + i, content: body.content + (i || '') }],
+  }));
   const http = { clients: 1, duration: 0, sampleCount: 200, warmupCount: 20, failures: 0, bad200: 0,
-    latency, tps: null, bodies: [body], problems: [], statuses: { '200': 220 } };
+    latency, tps: null, memberResults: members(1, 200, 20), statuses: { '200': 220 } };
   return {
     sql: { serial: { plainSamples: Array(samples).fill(10), plain: latency, explainSamples: Array(samples).fill(10),
       explain: latency, execution: latency },
     levels: clients.map(level => ({ clients: level, seconds, transactions: 300, tps: 100,
       latency: { median: 10, p95: 20, p99: 25 } })) },
-    http: { serial: http, levels: clients.map(level => ({ ...http, clients: level, duration: seconds, tps: 100, warmupCount: 0 })) },
+    http: { serial: http, levels: clients.map(level => ({ ...http, clients: level, duration: seconds, tps: 100, warmupCount: 0,
+      sampleCount: 20 * level, memberResults: members(level, 20, 0), statuses: { '200': 20 * level } })) },
     capture: { sample: [200, 10, body.bytes], evidence: body },
     roleChecked: true,
   };
@@ -24,7 +31,7 @@ function measurement(variant: Variant): Measurement {
 function evidence(): Evidence {
   const arm = (kind: Arm['kind']): Arm => ({
     kind, sha: kind, revision: kind, imageId: 'image', loadSha256: 'same',
-    fixture: { channels: Array(count).fill('channel'), members: 4000, unreadTopics: 108 },
+    fixture: { channels: Array(count).fill('channel'), members: 4000, unreadTopics: 108, member: memberIds[0], memberIds: [...memberIds] },
     measurements: kind === 'base' ? { base: measurement('base') } : { W0: measurement('W0'), W1: measurement('W1') },
   });
   return { mode: 'formal', base: 'base', candidate: 'candidate', loadSha256: 'same', pairs: order('formal').map(pair => pair.map(arm)),
@@ -111,13 +118,46 @@ test('exit, teardown, host, provenance, shape, sample, role and body problems ar
     e => { baseline(e)[0].measurements.base!.roleChecked = false; },
     e => { candidate(e)[0].measurements.W0!.capture.evidence!.content = 'other'; },
     e => { candidate(e)[0].measurements.W0!.capture.evidence!.bytes++; },
-    e => { candidate(e)[0].measurements.W1!.http.serial.problems.push('W1 Channel description is not 250 Unicode scalars'); },
+    e => { candidate(e)[0].measurements.W1!.http.serial.memberResults[0].problems.push('W1 Channel description is not 250 Unicode scalars'); },
   ];
   for (const mutate of mutations) {
     const e = evidence();
     mutate(e);
     assert.equal(judge(e).verdict, 'INVALID');
   }
+});
+
+test('HTTP Member set and order must match in every arm, pair and level', () => {
+  const e = evidence();
+  assert.equal(judge(e).verdict, 'PASS');
+  const arm = candidate(e)[2];
+  arm.fixture.memberIds[15] = 'replacement';
+  assert.match(judge(e).invalid.join('\n'), /Pair 3 candidate fixture HTTP Member order or set/);
+  arm.fixture.memberIds[15] = memberIds[15];
+  arm.measurements.W1!.http.levels[3].memberResults.reverse();
+  assert.match(judge(e).invalid.join('\n'), /Pair 3 W1 HTTP 16 clients Member order or set/);
+});
+
+test('W0 decoded body delta is checked against the same Member in base', () => {
+  const e = evidence();
+  assert.equal(judge(e).verdict, 'PASS');
+  const otherMember = candidate(e)[0].measurements.W0!.http.levels[3].memberResults[15];
+  otherMember.bodies[0].bytes++;
+  const result = judge(e);
+  assert.equal(result.verdict, 'INVALID');
+  assert.ok(result.invalid.some(reason => reason.includes(otherMember.memberId + ' W0 body must equal base + 19 bytes')));
+});
+
+test('an HTTP Member without samples or successful body evidence makes the run INVALID', () => {
+  const e = evidence();
+  const otherMember = candidate(e)[0].measurements.W1!.http.levels[3].memberResults[15];
+  otherMember.bodies = [];
+  assert.match(judge(e).invalid.join('\n'), /16 clients Member .* missing successful response body evidence/);
+  otherMember.successes = 0;
+  candidate(e)[0].measurements.W1!.http.levels[3].failures = otherMember.sampleCount;
+  assert.equal(judge(e).verdict, 'FAIL');
+  otherMember.sampleCount = 0;
+  assert.match(judge(e).invalid.join('\n'), /16 clients Member .* has no samples/);
 });
 
 test('candidate HTTP errors and timeouts fail, and any base HTTP error makes the run invalid', () => {

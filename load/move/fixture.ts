@@ -30,13 +30,14 @@ export type Fixture = {
 };
 export type Seeded = { data: Fixture; tokens: string[] };
 
-export async function buildFixture(stack: FixtureStack, p: Plan, step: Step): Promise<Seeded> {
+export async function buildFixture(stack: FixtureStack, p: Plan, step: Step,
+  memberIds?: { reader: string; members: readonly string[] }): Promise<Seeded & { password: string }> {
   // The reader Account has a different Member identity in each Organization.
-  const seeded = await seed(stack, { members: p.members - 2, channels: p.channels });
+  const seeded = await seed(stack, { members: p.members - 2, channels: p.channels, memberIds: memberIds?.members });
   const org = checked(seeded.organization), otherOrganization = checked(seeded.otherOrganization);
   const channels = seeded.channels.map(checked);
   const reader = checked(stack.sql(`INSERT INTO users (organization_id, id, account_id, name, role)
-    SELECT '${org}', gen_random_uuid(), account_id, 'Reader', 'member' FROM users
+    SELECT '${org}', ${memberIds ? `'${checked(memberIds.reader)}'` : 'gen_random_uuid()'}, account_id, 'Reader', 'member' FROM users
     WHERE organization_id = '${otherOrganization}' AND name = 'Reader' RETURNING id;`).split('\n')[0]);
   const sender = checked(stack.sql(`SELECT id FROM users WHERE organization_id = '${org}' AND name = 'Load Owner'`));
   const generation = checked(stack.sql(`SELECT history_generation FROM organizations WHERE organization_id = '${org}'`));
@@ -55,9 +56,10 @@ export async function buildFixture(stack: FixtureStack, p: Plan, step: Step): Pr
   const data: Fixture = { organization: org, otherOrganization, reader: seeded.reader, owner: seeded.owner,
     channels, chain, generation, mentionBody };
   const tokens = [...seeded.tokens, seeded.owner, seeded.reader];
-  if (step.part === 'E') await buildReplay(stack, { data, tokens }, p.replayPage, step.arm === 'move');
+  const fixture = { data, tokens, password: seeded.password };
+  if (step.part === 'E') await buildReplay(stack, fixture, p.replayPage, step.arm === 'move');
   stack.sql(settleSQL);
-  return { data, tokens };
+  return fixture;
 }
 
 function seedChain(org: string, sender: string, reader: string, body: string, c: Chain, background: number) {

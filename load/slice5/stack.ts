@@ -140,7 +140,14 @@ async function post(base: string, path: string, body: unknown, expected: number,
 }
 
 // #196 B shape: 1 Organization, 4,000 Members with Sessions, 200 public Channels, a second-Organization reader.
-export async function seed(stack: Pick<Stack, 'base' | 'env' | 'sql'>, shape: { members: number; channels: number } = fixture): Promise<Seeded & { owner: string }> {
+export async function seed(stack: Pick<Stack, 'base' | 'env' | 'sql'>,
+  shape: { members: number; channels: number; memberIds?: readonly string[] } = fixture): Promise<Seeded & { owner: string }> {
+  const memberIds = shape.memberIds ?? [];
+  if (memberIds.some(id => !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)))
+    throw new Error('Invalid fixture Member ID');
+  const memberId = memberIds.length
+    ? `COALESCE((ARRAY[${memberIds.map(id => `'${id}'`).join(',')}]::uuid[])[substring(email FROM '^member-([0-9]+)@')::int + 1], gen_random_uuid())`
+    : 'gen_random_uuid()';
   const password = randomUUID();
   const setup: SetupRequest = { email: 'seed@example.invalid', password, name: 'Load Owner', organization_name: 'Organization A', setup_token: stack.env.LOAD_SETUP_TOKEN! };
   await post(stack.base, '/api/v1/setup', setup, 201);
@@ -150,7 +157,7 @@ export async function seed(stack: Pick<Stack, 'base' | 'env' | 'sql'>, shape: { 
   // Disposable fixture only: one genuine Argon2 hash copied to distinct Members and Sessions.
   stack.sql(`BEGIN;
     INSERT INTO accounts(id,email,password_hash) SELECT gen_random_uuid(),'member-'||n||'@example.invalid',password_hash FROM accounts CROSS JOIN generate_series(0,${shape.members - 1}) n WHERE email='seed@example.invalid';
-    INSERT INTO users(organization_id,id,account_id,name,role) SELECT '${organization}',gen_random_uuid(),id,'Load Member','member' FROM accounts WHERE email LIKE 'member-%';
+    INSERT INTO users(organization_id,id,account_id,name,role) SELECT '${organization}',${memberId},id,'Load Member','member' FROM accounts WHERE email LIKE 'member-%';
     INSERT INTO account_sessions(token_hash,account_id) VALUES ${tokens.map((t, i) => `(sha256(convert_to('${t}','UTF8')),(SELECT id FROM accounts WHERE email='member-${i}@example.invalid'))`).join(',')};
     INSERT INTO organizations(organization_id,name) VALUES(gen_random_uuid(),'Organization B');
     INSERT INTO accounts(id,email,password_hash) SELECT gen_random_uuid(),'reader@example.invalid',password_hash FROM accounts WHERE email='seed@example.invalid';

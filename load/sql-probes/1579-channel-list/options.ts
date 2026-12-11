@@ -29,6 +29,6 @@ export function options(args: string[], building = false) {
 export type Options = ReturnType<typeof options>;
 export const order = (mode: Mode) => pairedOrder<'base' | 'candidate'>('base', 'candidate', mode === 'formal' ? 3 : 1);
 export const workload = (mode: Mode) => mode === 'smoke'
-  ? { seconds: 1, sqlPairs: 3, httpWarmups: 2, httpSerial: 5, channels: 4, unreadTopics: 4, members: 12 }
+  ? { seconds: 1, sqlPairs: 3, httpWarmups: 2, httpSerial: 5, channels: 4, unreadTopics: 4, members: clients[3] + 1 }
   : { seconds: 30, sqlPairs: 20, httpWarmups: 20, httpSerial: 200, channels: 200, unreadTopics: 108, members: 4000 };
 export type Workload = ReturnType<typeof workload>;

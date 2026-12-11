@@ -5,18 +5,20 @@ import type { Stack } from '../../slice5/stack.ts';
 import type { VerifyPlacement } from '../../slice5/ubuntu-placement.ts';
 import type { Artifacts } from '../519-unread-counts/counts-explain-bench.ts';
 import { sampleHttp, summarizeHttp, type HttpWindow, type Reader } from './http-samples.ts';
+import type { HttpMember } from './members.ts';
 import { clients, type Workload } from './options.ts';
 import type { Measure } from './host.ts';
 
-export async function httpLane(stack: Stack, source: string, scratch: string, reader: Reader, plan: Workload,
+export async function httpLane(stack: Stack, source: string, scratch: string, list: Omit<Reader, 'token'>, members: HttpMember[], plan: Workload,
   nodeImage: string | undefined, artifacts: Artifacts, signal: AbortSignal, measure: Measure, verify?: VerifyPlacement) {
   const run = async (label: string, window: Omit<HttpWindow, 'completedInWindow'>) => {
     console.log('HTTP ' + label);
+    const selected = members.slice(0, window.clients);
     const raw = await measure('http-' + label, async () => {
-      if (!verify || !nodeImage) return sampleHttp(reader, window, signal);
+      if (!verify || !nodeImage) return sampleHttp(list, selected, window, signal);
       const input = join(scratch, 'http-input.json'), output = join(scratch, 'http-output.json');
-      const url = new URL(new URL(reader.url).pathname, 'http://app:8080').href;
-      writeFileSync(input, JSON.stringify({ reader: { ...reader, url }, window }), { mode: 0o600, flag: 'wx' });
+      const url = new URL(new URL(list.url).pathname, 'http://app:8080').href;
+      writeFileSync(input, JSON.stringify({ list: { ...list, url }, members: selected, window }), { mode: 0o600, flag: 'wx' });
       try {
         await runMoveClient({ name: stack.env.LOAD_PROJECT + '-http-' + label, dir: scratch, verify, image: nodeImage,
           options: ['--label', 'com.docker.compose.project=' + stack.env.LOAD_PROJECT, '--network', stack.network,
