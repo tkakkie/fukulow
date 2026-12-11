@@ -266,7 +266,15 @@ jobs:
           AMD64: ${{ needs.publish.outputs.amd64 }}
           ARM64: ${{ needs.publish.outputs.arm64 }}
         run: |
-          node scripts/release-notes.ts "$TAG" "$VERSION" "$TAGS" "$INDEX" "$AMD64" "$ARM64" "$PREVIOUS" > "$RUNNER_TEMP/notes.md"
+          previous_contains_cookie_pin=false
+          if [ -n "$PREVIOUS" ]; then
+            if git merge-base --is-ancestor 80044d5b211c2890b793b3e3451d2189ae154ee5 "$PREVIOUS"; then
+              previous_contains_cookie_pin=true
+            elif [ "$?" -ne 1 ]; then
+              exit 1
+            fi
+          fi
+          node scripts/release-notes.ts "$TAG" "$VERSION" "$TAGS" "$INDEX" "$AMD64" "$ARM64" "$previous_contains_cookie_pin" "$PREVIOUS" > "$RUNNER_TEMP/notes.md"
           flags=(--verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes "--latest=$LATEST")
           if [ -n "$PREVIOUS" ]; then flags+=(--notes-start-tag "$PREVIOUS"); fi
           if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
