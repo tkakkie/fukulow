@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { reportPilot } from './dms-formal-pilot.ts';
 import { waitEdges, occupancyEdges } from './dms-formal-pool.ts';
+import { poolLayoutManifest } from './dms-formal-pool-layout.ts';
 import { execute } from './dms-formal-exec.ts';
 import { scaledLoad } from './dms-formal-local.ts';
 import { retainedAssignment } from './dms-formal-mix.ts';
@@ -16,15 +17,16 @@ test('executor passes private seed environment explicitly without mutating the p
   const result=await execute({program:process.execPath,args:['-e',"process.stdout.write(process.env.DM_FORMAL_SEED||'missing')"],env:{...process.env,DM_FORMAL_SEED:'1'},timeout:1000});
   assert.equal(result.stdout,'1');assert.equal(process.env.DM_FORMAL_SEED,undefined);
 });
-for(const fault of ['none','errors','dropped','log','metrics','restart','image','resources','pool','missing-shard','comparison-input','offered','o5-lane','o5-round','o5-between-rounds','o5-overdue','rehearsal-B','rehearsal-C','rehearsal-restore'])test('pilot headroom/evidence diagnostic: '+fault,async t=>{
+for(const fault of ['none','errors','dropped','log','metrics','restart','image','resources','pool','pool-layout','missing-shard','comparison-input','offered','o5-lane','o5-round','o5-between-rounds','o5-overdue','rehearsal-B','rehearsal-C','rehearsal-layout','rehearsal-restore'])test('pilot headroom/evidence diagnostic: '+fault,async t=>{
   const dir=mkdtempSync(tmpdir()+'/ohmac-pilot-test-');t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const rehearsal=fault.startsWith('rehearsal-');
-  const arm=fault==='rehearsal-C'?'C':'B';
+  const arm=fault==='rehearsal-C'||fault==='rehearsal-layout'?'C':'B';
   const machine='a'.repeat(64),id='1'.repeat(64);
   const host={machine,kernel:'linux test x64'};
   const core=rehearsal?30:10;
   const from=1800000000000,to=from+core*1000,epoch=from-30000;
   const save=(name:string,value:unknown)=>writeFileSync(dir+'/'+name,JSON.stringify(value));
+  if (!fault.endsWith('-layout') && (!rehearsal || arm==='C')) save(poolLayoutManifest,{poolLayout:rehearsal?'split':'single'});
   const log=(name:string,manifest:string,content:string)=>{writeFileSync(dir+'/'+name,content);save(manifest,{bytes:Buffer.byteLength(content),complete:fault!=='log',startedAt:from-1000,endedAt:to+1000});};
   const load=scaledLoad(rehearsal?'1/25':'1/50');
   const generator={k6:'k6',...(rehearsal?{host}:{})};
@@ -75,6 +77,7 @@ for(const fault of ['none','errors','dropped','log','metrics','restart','image',
   const sustained=['none','o5-between-rounds','rehearsal-B','rehearsal-C'].includes(fault);
   assert.equal(report.sustained,sustained,report.reasons.join(';'));
   if(sustained){assert.equal(report.zeroDroppedArrivals,true);assert.equal(report.zeroErrors,true);assert.equal(report.completeEvidence,true);}
+  else if(fault.endsWith('-layout'))assert.deepEqual(report.reasons,['Missing or invalid expected pool layout']);
   else if(fault.startsWith('o5-'))assert.deepEqual(report.reasons,[
     'Organization 0: Member '+(fault==='o5-lane'?1:0)+' missing O5 cadence or adopted lanes',
   ]);

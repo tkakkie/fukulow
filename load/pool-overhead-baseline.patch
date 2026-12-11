@@ -283,9 +283,7 @@ index cbaa2529..ffab1830 100644
      fukulow_server::database::validate_migrations(pool).await?;
      fukulow_server::messages::search::validate_writer_parity(pool).await?;
      let listener = tokio::net::TcpListener::bind(&config.addr)
-@@ -220,7 +216,6 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
-         (Some(unread_snapshot_gc), true),
-         (Some(reclamation), true),
+@@ -222,5 +218,4 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
          (Some(metrics), false),
 -        (Some(pool_metrics), false),
      ];

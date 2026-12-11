@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { checked, type Executor } from './dms-formal-exec.ts';
 import { concurrentBrowsingReasons } from './dms-formal-concurrency.ts';
 import { productionPoolEvidence } from './dms-formal-pool.ts';
+import { readExpectedPoolLayout } from './dms-formal-pool-layout.ts';
 import { scaledLoad } from './dms-formal-local.ts';
 import { macRelative, matchesUbuntuHost, ubuntuRelative } from './dms-formal-platform.ts';
 import { ubuntuGeneratorAddress } from './dms-formal-network.ts';
@@ -88,7 +89,7 @@ export async function reportOverheadArm(directory:string,exec:Executor,label='FO
     if(!retainedLog(directory+'/db.log',dbLog) || !Number.isFinite(dbLog.startedAt) || !Number.isFinite(dbLog.endedAt) || dbLog.startedAt>from || dbLog.endedAt<to)reasons.push('Missing/incomplete DB logs');
     const appLog=read('app-log-retention.json');
     if(!retainedLog(directory+'/app.log',appLog) || !Number.isFinite(appLog.startedAt) || !Number.isFinite(appLog.endedAt) || appLog.startedAt>from || appLog.endedAt<to)reasons.push('Missing/incomplete app logs');
-    if(context.arm==='C' && retainedLog(directory+'/app.log',appLog))reasons.push(...productionPoolEvidence(readFileSync(directory+'/app.log','utf8').split('\n'),from,to,appLog).reasons);
+    if(context.arm==='C' && retainedLog(directory+'/app.log',appLog))reasons.push(...productionPoolEvidence(readFileSync(directory+'/app.log','utf8').split('\n'),from,to,readExpectedPoolLayout(directory),appLog).reasons);
     const resource=(role:string)=>readFileSync(directory+'/resources-'+role+'.jsonl','utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line));
     const appResources=overheadResources(resource('app'),from,to),dbResources=overheadResources(resource('db'),from,to);
     reasons.push(...appResources.reasons,...dbResources.reasons);

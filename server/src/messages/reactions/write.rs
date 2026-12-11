@@ -133,8 +133,8 @@ pub(super) async fn execute(
             limiter::Refusal::Throttled(seconds) => MessageError::ReactionThrottled(seconds),
             limiter::Refusal::Saturated => MessageError::ReactionLimiterUnavailable,
         })?;
-    let waiter = delivery.admission().reserve_send(org, request.channel)?;
-    let work = delivery.work.enter();
+    let mut waiter = delivery.admission().reserve_send(org, request.channel)?;
+    let work = delivery.handoff_writer(&mut waiter);
     tokio::spawn(async move {
         let _work = work;
         let permit = waiter.acquire().await?;
