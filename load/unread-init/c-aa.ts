@@ -1,5 +1,6 @@
 import type { CControl } from './c-control.ts';
 import { isDeepStrictEqual } from 'node:util';
+import { sha256 } from './paired-arms.ts';
 import { captureRoute, switchState, verifyFrontier } from './c-evidence.ts';
 import { cFixture, cMatrix, pointId, type CPoint } from './c-fixture.ts';
 import { cLimits, cPointCaps, cProbeTransactions } from './c-limits.ts';
@@ -47,6 +48,22 @@ export function requireAAEvidence(evidence: unknown, revision: string) {
     throw new Error('parent formal run requires a pinned A/A proof with matching revision and a SHA-256 hash');
   }
   return { revision, hash: pin.hash };
+}
+
+export function retainAAEvidence(revision: string, read: (file: string) => Buffer,
+    write: (file: string, bytes: Buffer) => void, parent?: ReturnType<typeof requireAAEvidence>) {
+  const artifact = read('aa.json');
+  const hash = sha256(artifact);
+  if (parent && hash !== parent.hash) throw new Error('parent aa.json does not match its pinned SHA-256 hash');
+  const reason = aaReadiness(JSON.parse(artifact.toString('utf8')), (file, expected) => {
+    const bytes = read(file);
+    if (sha256(bytes) !== expected) return false;
+    write(file, bytes);
+    return true;
+  });
+  if (reason) throw new Error(reason);
+  write('aa.json', artifact);
+  return { revision, hash };
 }
 
 export function aaReadiness(report: { complete: boolean; pass: boolean; points: AARecord[] },

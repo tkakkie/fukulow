@@ -220,7 +220,8 @@ FROM (${bound}) q; COMMIT;`);
         rows.push(result);
         if (checkPage) {
           const page = await queryRows(queryArgs(id, limit));
-          const issues = pageIssues(result, page, w, cursor, limit, query === 'newer', fixed);
+          // The ten-Topic diagnostic fixtures cannot fill a 51-row page.
+          const issues = pageIssues(result, page, w, cursor, limit, query === 'newer', fixed, point.topics >= limit);
           if (issues.length) plans!.fail!(issues.join(', '), { stage, cell, result, page, w, cursor, bindings: bindings[cell.name] });
           bounded.push(page);
         }

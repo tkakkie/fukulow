@@ -25,6 +25,13 @@ test('the fixed-W oracle enforces exact order and limit, both exclusive cursor d
   assert.match(pageIssues(rows, rows.slice(0, 51), 54, 1, 51, true, false)[0], /cursor/);
 });
 
+test('matching short oracle and bounded results fail when the fixture must fill the page', () => {
+  const short = rows.slice(-50);
+  const page = [...short].reverse();
+  assert.match(pageIssues(short, page, 54, 55, 51, false, true)[0], /bounded page differs/);
+  assert.deepEqual(pageIssues(short, page, 54, 55, 51, false, true, false), []);
+});
+
 test('positive Mentions require nonzero counted Topic and main evidence for every selected reader', () => {
   const counts = [{ channel_id: 'target', mention_unread_count: 5, main_mention_unread_count: 1 }];
   assert.deepEqual(mentionIssues(counts, [row(1)], 'target'), []);

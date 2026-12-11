@@ -27,11 +27,12 @@ export interface PageRow {
 }
 
 export function pageIssues(full: PageRow[], page: PageRow[], w: number, cursor: number | null, limit: number,
-    newer: boolean, main: boolean) {
+    newer: boolean, main: boolean, requireFullPage = true) {
   const issues: string[] = [];
   const rows = (result: PageRow[]) => result.filter(row => row.last_seq !== null);
   const expected = rows(full).sort((a, b) => (newer ? 1 : -1) * (a.last_seq! - b.last_seq!)).slice(0, limit);
   if (!isDeepStrictEqual(rows(page), expected) || page.length > limit ||
+      (requireFullPage && (expected.length !== limit || page.length !== limit)) ||
       [full, page].some(result => result.length > 1 && result.some(row => row.last_seq === null)) ||
       [...full, ...page].some(row => row.visible !== true || row.as_of_seq !== w || row.last_seq !== null &&
         (!Number.isSafeInteger(row.last_seq) || row.last_seq > w || cursor !== null &&

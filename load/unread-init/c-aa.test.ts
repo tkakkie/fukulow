@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { aaPairs, aaPoints, aaReadiness, aaScore, collectAA, requireAAEvidence, requireAARehearsal } from './c-aa.ts';
+import { aaPairs, aaPoints, aaReadiness, aaScore, collectAA, requireAAEvidence, requireAARehearsal, retainAAEvidence } from './c-aa.ts';
 import { noControl } from './c-control.ts';
 import { cMatrix, pointId } from './c-fixture.ts';
 import { cLimits } from './c-limits.ts';
 import { cReadCells } from './c-reads.ts';
+import { sha256 } from './paired-arms.ts';
 
 const matrix = cMatrix(false);
 const indexOf = (point: typeof aaPoints[number]) => matrix.findIndex(p => pointId(p) === pointId(point));
@@ -84,14 +85,19 @@ test('A/A drops its template if a read fails', async () => {
   assert.deepEqual(events, ['build', 'read', 'drop']);
 });
 
-test('A/A admission refuses incomplete, reordered, failed, or altered control evidence', () => {
+function passingAA(captureHash: string) {
   const points = aaPoints.map(point => {
     const pairs = pairsFor(point);
     const captures = Object.fromEntries(pairs.flatMap(({ repeat, order }) => order.map(side =>
-      [`aa-${pointId(point)}-r${repeat + 1}-${side}.json.gz`, 'b'.repeat(64)])));
+      [`aa-${pointId(point)}-r${repeat + 1}-${side}.json.gz`, captureHash])));
     return { pairs, score: aaScore(point, indexOf(point), pairs), captures };
   });
-  const report = { complete: true, pass: true, points };
+  return { complete: true, pass: true, points };
+}
+
+test('A/A admission refuses incomplete, reordered, failed, or altered control evidence', () => {
+  const report = passingAA('b'.repeat(64));
+  const { points } = report;
   const verify = (_name: string, hash: string) => hash === 'b'.repeat(64);
   assert.equal(aaReadiness(report, verify), undefined);
   assert.throws(() => aaReadiness(report, () => false), /missing or altered A\/A raw plans/);
@@ -134,5 +140,36 @@ test('extension A/A admission requires a SHA-256 pin for the current revision', 
   for (const invalid of [undefined, null, true, 'proof', [], {}, { hash: valid.hash }, { ...valid, revision: 'other' },
     { ...valid, hash: 1 }, { ...valid, hash: 'a'.repeat(63) }, { ...valid, hash: 'a'.repeat(65) }, { ...valid, hash: 'g'.repeat(64) }]) {
     assert.throws(() => requireAAEvidence(invalid, valid.revision), /pinned A\/A proof with matching revision and a SHA-256 hash/);
+  }
+});
+
+test('each formal look retains verified A/A bytes and refuses a missing or altered parent report or capture', () => {
+  const revision = 'fixture-sha';
+  const raw = Buffer.from('raw plan bytes');
+  const report = passingAA(sha256(raw));
+  const rehearsal = new Map(report.points.flatMap(point => Object.keys(point.captures).map(file => [file, raw])));
+  rehearsal.set('aa.json', Buffer.from(JSON.stringify(report)));
+  const retain = (files: Map<string, Buffer>, output: Map<string, Buffer>, parent?: { revision: string; hash: string }) =>
+    retainAAEvidence(revision, file => {
+      const bytes = files.get(file);
+      if (!bytes) throw new Error(`missing ${file}`);
+      return bytes;
+    }, (file, bytes) => { output.set(file, bytes); }, parent);
+  const first = new Map<string, Buffer>();
+  const pin = retain(rehearsal, first);
+  const second = new Map<string, Buffer>();
+  assert.deepEqual(retain(first, second, pin), pin);
+  assert.deepEqual(first, rehearsal);
+  assert.deepEqual(second, rehearsal);
+
+  const capture = Object.keys(report.points[0].captures)[0];
+  for (const file of ['aa.json', capture]) {
+    const absent = new Map(first);
+    absent.delete(file);
+    assert.throws(() => retain(absent, new Map(), pin), { message: `missing ${file}` });
+    const altered = new Map(first);
+    altered.set(file, Buffer.concat([first.get(file)!, Buffer.from('\n')]));
+    assert.throws(() => retain(altered, new Map(), pin),
+      file === 'aa.json' ? /pinned SHA-256 hash/ : /altered A\/A raw plans/);
   }
 });

@@ -2,12 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cMatrix } from './c-fixture.ts';
 import { emptyReview, reviewPlanSeries } from './c-match-review.ts';
-import { densityCutoff, densityIssues, isInitializerPlan, nestedGcPlans } from './c-nested-writer.ts';
+import { densityCutoff, densityIssues, isInitializerPlan } from './c-nested-writer.ts';
 import { planNotices } from './c-explain-log.ts';
 import { gcPlanVisits } from './c-gc-plans.ts';
+import { gcCall, noCursor } from './c-gc.ts';
+import { gcChunk } from './c-accounting.ts';
 import { comparePlans, requirePlannerDefaults, tempIo, type PlanNode } from './c-plan-review.ts';
 import { cPlanFlags, planGate } from './c-plans.ts';
 import type { Plan } from './plans.ts';
+import { org } from './sql.ts';
 
 const node = (type: string, fields: Partial<PlanNode> = {}): PlanNode =>
   ({ 'Node Type': type, 'Actual Rows': 1, 'Actual Loops': 1, 'Plan Rows': 1, ...fields });
@@ -96,14 +99,6 @@ test('actual density limit stops at cutoff plus one and rejects skipped or mater
 const notice = (query: string, root = node('Result')) => 'NOTICE:  00000: duration: 1.000 ms  plan:\n' +
   JSON.stringify({ 'Query Text': query, Plan: root }, null, 2) + '\nCONTEXT: function\n';
 
-test('nested GC logs must contain analyzed discovery from inside the product function', () => {
-  const raw = notice('WITH page AS MATERIALIZED (...) SELECT ...') + '\n' + notice('SELECT * FROM unread_snapshot_gc(...)');
-  assert.equal(nestedGcPlans(raw).length, 2);
-  assert.equal(nestedGcPlans(raw)[0]['Execution Time'], 1);
-  assert.throws(() => nestedGcPlans(notice('SELECT * FROM unread_snapshot_gc(...)')), /missing nested GC discovery/);
-  assert.throws(() => nestedGcPlans(''), /missing nested GC discovery/);
-});
-
 test('nested notices may span chunks but truncated JSON cannot pass collection', () => {
   const raw = notice('WITH admitted AS MATERIALIZED (...)');
   const sink = planNotices(isInitializerPlan);
@@ -114,16 +109,58 @@ test('nested notices may span chunks but truncated JSON cannot pass collection',
   assert.throws(() => incomplete.finish(), /truncated nested plan/);
 });
 
-test('nested GC requires exact work and terminal visits and scoped header mode', () => {
-  const mark = (label: string) => `NOTICE:  00000: c_gc_capture ${label}\n`;
-  const discovery = notice('WITH page AS MATERIALIZED (...)');
-  const reject = (reason: string): never => { throw new Error(reason); };
-  const control = mark('0/work') + discovery + mark('0/terminal') + discovery;
-  assert.equal(Object.keys(gcPlanVisits(control, 1, false, reject)).length, 2);
-  assert.throws(() => gcPlanVisits(control, 2, false, reject), /partial nested GC plan visits/);
-  assert.throws(() => gcPlanVisits(control.replace('0/work', '1/work'), 1, false, reject), /reordered/);
-  assert.throws(() => gcPlanVisits(control, 1, true, reject), /missing nested GC plans/);
-  const missingScope = notice('SELECT FROM public.unread_snapshots s FOR UPDATE SKIP LOCKED', node('LockRows'));
-  assert.throws(() => gcPlanVisits(mark('0/work') + discovery + missingScope + mark('0/terminal') + discovery,
-    1, true, reject), /not the scoped FOR UPDATE/);
+const gcMark = (label: string) => `NOTICE:  00000: c_gc_capture ${label}\n`;
+const gcScope = notice(`SELECT set_config('fukulow.organization_id',${org}::text,true)`);
+const gcDiscovery = notice('WITH page AS MATERIALIZED (...)');
+const gcOuter = (cursor: string) => notice(`SELECT coalesce(json_agg(q),'[]') FROM (${gcCall(cursor)}) q;`);
+const terminalCursor = "'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid,0::bigint,NULL::uuid";
+const gcTerminal = (i: number) => gcMark(`${i}/terminal`) + gcScope + gcDiscovery + gcOuter(terminalCursor);
+const reject = (reason: string): never => { throw new Error(reason); };
+
+test('nested GC rejects unknown, duplicate, missing and misplaced visit plans', () => {
+  const initial = { own: 0, totals: 0 };
+  const work = gcMark('0/work') + gcScope + gcDiscovery + gcOuter(noCursor);
+  const control = work + gcTerminal(0);
+  const check = (raw: string) => gcPlanVisits(raw, [terminalCursor], initial, reject);
+  const plans = check(control);
+  assert.equal(Object.keys(plans).length, 6);
+  assert.equal(plans['0/work/discovery/1']['Execution Time'], 1);
+  assert.throws(() => gcPlanVisits(control, [terminalCursor, terminalCursor], initial, reject), /partial nested GC plan visits/);
+  assert.throws(() => check(control.replace('0/work', '1/work')), /reordered/);
+  assert.throws(() => check(control.replace(gcDiscovery, '')), /missing nested GC plan at 0\/work\/discovery/);
+  assert.throws(() => check(control.replace(gcDiscovery, gcDiscovery.repeat(2))), /extra nested GC plan at 0\/work\/discovery/);
+  assert.throws(() => check(work + notice('SELECT 1;') + gcTerminal(0)), /unexpected nested GC statement/);
+  assert.throws(() => check(control + notice('DELETE FROM public.unread_snapshots s')), /extra nested GC plan at 0\/terminal\/delete-header/);
+});
+
+test('nested GC distinguishes full own chunks and final deletes with repeated foreign-key probes', () => {
+  const header = 'SELECT FROM public.unread_snapshots s WHERE (s.organization_id, s.channel_id, s.frontier, s.snapshot_id)' +
+    ' = (o, candidate.channel_id, candidate.frontier, candidate.snapshot_id) FOR UPDATE SKIP LOCKED';
+  const active = notice('SELECT candidate.channel_id, candidate.frontier, candidate.snapshot_id') +
+    notice(header, node('LockRows')) + notice('EXISTS (SELECT FROM public.channel_read_positions p (...))') +
+    notice('UPDATE public.unread_snapshots s SET retired_at = clock_timestamp()') +
+    notice('WITH batch AS (...) DELETE FROM public.unread_snapshot_own d USING batch b');
+  const keys = ['organization_id', 'channel_id', 'frontier', 'snapshot_id'];
+  const fk = (table: string, columns: string[], direction: 'reference' | 'key') =>
+    notice(`SELECT 1 FROM ONLY "public"."${table}" x WHERE ${columns.map((column, i) =>
+      direction === 'reference' ? `$${i + 1} OPERATOR(pg_catalog.=) "${column}"` :
+        `"${column}" OPERATOR(pg_catalog.=) $${i + 1}`).join(' AND ')} FOR KEY SHARE OF x`);
+  const totalKey = fk('unread_snapshot_totals', [...keys, 'topic_id'], 'key');
+  const ownReference = fk('unread_snapshot_own', [...keys, 'topic_id'], 'reference');
+  const final = (totalKey + ownReference).repeat(2) +
+    notice('WITH batch AS (...) DELETE FROM public.unread_snapshot_totals d USING batch b') +
+    fk('unread_snapshots', keys, 'key') + fk('unread_snapshot_totals', keys, 'reference') +
+    fk('channel_read_positions', ['organization_id', 'channel_id', 'initial_seq', 'snapshot_id'], 'reference') +
+    notice('DELETE FROM public.unread_snapshots s');
+  const work = (i: number, statements: string) => gcMark(`${i}/work`) + gcScope + gcDiscovery + statements + gcOuter(noCursor) + gcTerminal(i);
+  const log = work(0, active) + work(1, active + final);
+  const check = (raw: string) => gcPlanVisits(raw, [terminalCursor, terminalCursor], { own: gcChunk, totals: 2 }, reject);
+  const plans = check(log);
+  assert.ok(plans['0/work/delete-own/1']);
+  assert.ok(plans['1/work/fk-total-key/2']);
+  assert.throws(() => check(log.replace(totalKey, '')), /missing nested GC plan at 1\/work\/fk-total-key/);
+  assert.throws(() => check(log + totalKey), /extra nested GC plan at 1\/terminal\/fk-total-key/);
+  assert.throws(() => check(log.replace(totalKey, totalKey.repeat(2))), /extra nested GC plan at 1\/work\/fk-total-key/);
+  assert.throws(() => check(log.replace(' = (o, candidate.channel_id, candidate.frontier, candidate.snapshot_id)', '')),
+    /not the scoped FOR UPDATE/);
 });

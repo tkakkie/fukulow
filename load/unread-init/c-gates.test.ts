@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { timedResult } from './c-collect.ts';
 import { cMatrix, historicalPairs, pointId, useSnapshot, type CPoint } from './c-fixture.ts';
 import { compareOracles, cOrder, floors, holdGate, planGate, proportional, requireOracles, scorePoint, type CPair, type TrialMetrics } from './c-gates.ts';
 import { gcVisits } from './c-gc.ts';
@@ -215,6 +216,32 @@ test('missing evidence refuses scoring and unresolved review withholds extension
   const score = scorePoint(largest, 0, zero, look, 21);
   assert.match(score.notEvaluated!, /nonpositive Eager denominator/);
   assert.equal(score.extendable, false);
+});
+
+test('a formal look with a nonpositive Eager denominator cannot be finalized', () => {
+  const pairs = pointPairs(largest);
+  pairs[0].eager.accessRows = 0;
+  const withheld = timedResult([scorePoint(largest, 0, pairs, look, 21)], false, false);
+  assert.equal(withheld.verdict, 'inconclusive');
+  assert.equal(withheld.complete, false);
+  assert.equal(withheld.evaluation.status, 'NOT EVALUATED');
+  assert.ok(withheld.evaluation.reasons.includes('nonpositive Eager denominator for a reduction gate'));
+
+  const unresolved = timedResult([scorePoint(largest, 0, pointPairs(largest), look, 21)], false, false);
+  assert.equal(unresolved.verdict, 'inconclusive');
+  assert.equal(unresolved.complete, true);
+});
+
+test('timed results serialize registered failures as FAIL even when other proof is missing', () => {
+  const pairs = pointPairs(largest);
+  pairs[0].eager.accessRows = 0;
+  for (const pair of pairs) pair.c.latencyMs = 150;
+  const rejected = timedResult([scorePoint(largest, 0, pairs, look, 21)], false, false);
+  assert.equal(rejected.verdict, 'fail');
+  assert.equal(rejected.complete, false);
+  assert.deepEqual(rejected.evaluation, {
+    status: 'FAIL', reasons: [`${pointId(largest)} failed a registered gate`],
+  });
 });
 
 test('lifecycle scoring requires the exact scheduled probe count in each arm', () => {

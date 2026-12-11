@@ -1,5 +1,5 @@
 import { basename } from 'node:path';
-import { archivePlanNotices, planNotices } from './c-explain-log.ts';
+import { archivePlanNotices } from './c-explain-log.ts';
 import type { RecordFailure } from './c-fail-fast.ts';
 import { frontier, historicalPairs, useSnapshot, type CPoint } from './c-fixture.ts';
 import { cProbeTransactions } from './c-limits.ts';
@@ -71,13 +71,3 @@ export const nestedPlanSettings = (name: string) => [
   "auto_explain.log_wal=on", "auto_explain.log_triggers=on", "auto_explain.log_settings=on",
   "auto_explain.log_parameter_max_length=0",
 ].map(setting => `ALTER DATABASE ${name} SET ${setting};`).join('\n');
-
-export function nestedGcPlans(stderr: string) {
-  const capture = planNotices(query => !/^SELECT 1;?$/i.test(query));
-  capture.push(stderr);
-  const { plans } = capture.finish();
-  if (!plans.some(plan => plan['Query Text'].trim().startsWith('WITH page AS MATERIALIZED'))) {
-    throw new Error('missing nested GC discovery plan');
-  }
-  return plans;
-}

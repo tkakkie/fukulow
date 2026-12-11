@@ -4,10 +4,10 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { gzipSync } from 'node:zlib';
-import { aaReadiness, requireAAEvidence, requireAARehearsal, runAA } from './c-aa.ts';
+import { retainAAEvidence, requireAAEvidence, requireAARehearsal, runAA } from './c-aa.ts';
 import { costLabel, costReport } from './c-cost-report.ts';
 import { costTrial, type CostTrial } from './c-cost-trial.ts';
-import { restoreExtension, type CResults } from './c-extension.ts';
+import { restoreExtension, type CResults, type PointResult } from './c-extension.ts';
 import { proveAcl, proveInitializer, switchState } from './c-evidence.ts';
 import { recordFailure } from './c-fail-fast.ts';
 import { cFixture, pointId } from './c-fixture.ts';
@@ -34,6 +34,28 @@ import type { CControl } from './c-control.ts';
 import { cLimits, cLimitPins, cPointCaps, cSessionCap } from './c-limits.ts';
 import type { Capture } from './c-supervisor.ts';
 
+const rejectedScore = (score: PointResult) => score.verdict === 'fail' || score.rehearsal === 'fail';
+
+export function timedResult(scores: PointResult[], rehearsal: boolean, tiny: boolean) {
+  const rustGate = inconclusive('requires exact-SHA green Rust lock-order, race, denial, migration, conversion and restore proof');
+  const verdict = combined([...scores.map(p => ({ verdict: p.verdict, reason: pointId(p.point) })), rustGate]);
+  const rehearsalGate = rehearsal ? combined(scores.map(s => ({ verdict: s.rehearsal, reason: pointId(s.point) }))) : undefined;
+  const failed = scores.find(rejectedScore);
+  const withheld = scores.find(score => score.notEvaluated)?.notEvaluated;
+  const complete = !failed && !withheld && (!rehearsal || rehearsalGate === 'pass');
+  const evaluation = failed ? { status: 'FAIL', reasons: [`${pointId(failed.point)} failed a registered gate`] }
+    : { status: 'NOT EVALUATED', reasons: [
+      ...(tiny ? ['registered A/A is outside the tiny diagnostic'] : []),
+      ...(rehearsal ? ['rehearsal is outside product inference'] : [rustGate.reason]),
+      ...scores.flatMap(score => [
+        ...(score.notEvaluated ? [score.notEvaluated] : []),
+        ...(score.evidence.verdict !== 'pass' ? [score.evidence.reason] : []),
+        ...(score.lifecycle?.overlap.verdict === 'inconclusive' ? [score.lifecycle.overlap.reason] : []),
+      ]),
+    ] };
+  return { complete, verdict, rustGate, rehearsalGate, evaluation };
+}
+
 export async function collectC(argv: string[], capture: Capture, guard: ReturnType<typeof cHostGuard>, control: CControl) {
   const { args, cost, planOnly, rehearsal, points } = cOptions(argv);
   const { repo, out, temp, revision, pinnedNode, dirty } = capture;
@@ -59,6 +81,7 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
   if (extension) control.ceiling(cSessionCap(false, points, selected, extension.look.index));
   const results: CResults = { complete: false, rehearsal, points, look, lookSchedule, readRepetitions: repetitions,
     selected, records: { ...extension?.source.records }, parent: extension?.parent };
+  const scores = () => Object.values(results.records).map(record => record.score);
   const planRecords: Record<string, ReturnType<typeof planPoint>> = {};
   const costTrials: Partial<Record<Arm, CostTrial>> = {};
   const saveCost = (complete: boolean) => {
@@ -80,12 +103,13 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
       .map(f => `load/unread-init/${f}`).concat('load/compose.yml', 'deploy/db-roles.sql', 'load/reactions-629/ubuntu-claim.ts',
         'load/launcher/host-busy.ts', 'load/reactions-629/bounded-exec.ts');
     const sourceHashes = Object.fromEntries(sourceFiles.map(f => [f, sha256(readFileSync(f))]));
-    let aaEvidence: ReturnType<typeof requireAAEvidence> | undefined;
+    let aaEvidence: ReturnType<typeof retainAAEvidence> | undefined;
     if (look) {
       control.stage('aa-admission');
       try {
         if (extension) {
-          aaEvidence = requireAAEvidence(extension.pins.aaEvidence, revision);
+          const pin = requireAAEvidence(extension.pins.aaEvidence, revision);
+          aaEvidence = retainAAEvidence(revision, file => readFileSync(join(extension.parent, file)), write, pin);
         } else {
           const dir = args['rehearsal-evidence'];
           if (!dir) throw new Error('formal collection requires --rehearsal-evidence with passing A/A');
@@ -94,11 +118,7 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
             JSON.parse(read('metadata.json')), JSON.parse(read('results.json')), {
               revision, limitsSha256: cLimitPins.limitsSha256, node: process.version, sourceHashes,
             });
-          const artifact = read('aa.json');
-          const reason = aaReadiness(JSON.parse(artifact), (file, hash) => sha256(readFileSync(join(dir, file))) === hash);
-          if (reason) throw new Error(reason);
-          aaEvidence = { revision, hash: sha256(artifact) };
-          write('aa.json', artifact);
+          aaEvidence = retainAAEvidence(revision, file => readFileSync(join(dir, file)), write);
         }
       } catch (error) {
         return withhold(`A/A admission evidence unavailable: ${String(error)}`);
@@ -277,11 +297,14 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
       }
       results.records[id] = { score: scorePoint(point, index, pairs, look, repetitions),
         pairHash: sha256(json(pairs)), pathHash: sha256(readFileSync(join(out, `${id}-paths.json`))) };
-      const rejected = results.records[id].score.verdict === 'fail' || results.records[id].score.rehearsal === 'fail';
-      const reason = `${id} failed a registered gate`;
-      if (rejected) control.validFailure(reason);
+      if (rejectedScore(results.records[id].score)) {
+        const summary = timedResult(scores(), rehearsal, Boolean(args.tiny));
+        const reason = summary.evaluation.reasons[0];
+        control.validFailure(reason);
+        save('results.json', { ...results, ...summary });
+        throw new Error(reason);
+      }
       save('results.json', results);
-      if (rejected) throw new Error(reason);
       control.stage('point-cleanup');
       for (const arm of ['eager', 'c']) db.drop(`c_seed_${arm}`);
     }
@@ -297,25 +320,14 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
       save('results.pending.json', report);
       console.log(`${label} · ${join(out, 'results.json')}\n${planSummaryTable(points, report.summary)}`);
     } else {
-      const scores = Object.values(results.records).map(r => r.score);
-      const rustGate = inconclusive('requires exact-SHA green Rust lock-order, race, denial, migration, conversion and restore proof');
-      const verdict = combined([...scores.map(p => ({ verdict: p.verdict, reason: pointId(p.point) })), rustGate]);
-      const rehearsalGate = rehearsal ? combined(scores.map(s => ({ verdict: s.rehearsal, reason: pointId(s.point) }))) : undefined;
+      const pointScores = scores();
+      const summary = timedResult(pointScores, rehearsal, Boolean(args.tiny));
       save('host-after.json', hostState());
-      const reasons = [
-        ...(args.tiny ? ['registered A/A is outside the tiny diagnostic'] : []),
-        ...(rehearsal ? ['rehearsal is outside product inference'] : [rustGate.reason]),
-        ...scores.flatMap(score => [
-          ...(score.notEvaluated ? [score.notEvaluated] : []),
-          ...(score.evidence.verdict !== 'pass' ? [score.evidence.reason] : []),
-          ...(score.lifecycle?.overlap.verdict === 'inconclusive' ? [score.lifecycle.overlap.reason] : []),
-        ]),
-      ];
-      const complete = verdict !== 'fail' && (!rehearsal || rehearsalGate === 'pass');
-      save(complete ? 'results.pending.json' : 'results.json', { ...results, complete, verdict, rustGate, rehearsalGate,
-        evaluation: { status: 'NOT EVALUATED', reasons } });
-      console.log(`${label} · ${rehearsalGate ?? verdict} · ${join(out, 'results.json')}`);
-      if (!complete) process.exitCode = 1;
+      save(summary.complete ? 'results.pending.json' : 'results.json', { ...results, ...summary });
+      console.log(`${label} · ${summary.rehearsalGate ?? summary.verdict} · ${join(out, 'results.json')}`);
+      const withheld = pointScores.find(score => score.notEvaluated);
+      if (withheld) return withhold(`${pointId(withheld.point)}: ${withheld.notEvaluated}`);
+      if (!summary.complete) process.exitCode = 1;
     }
   } catch (error) {
     if (cost) save('failure.json', { label, error: String(error) });
