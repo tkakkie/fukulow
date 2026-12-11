@@ -111,7 +111,7 @@ Mac diagnostics only. Night 3 stands (3 FAIL, 1 INVALID). [515-replay steps](../
 
 ## Rust/wasm sync core (#466, #487)
 
-2026-11-21. [Rust/wasm default](decisions/web.md#web-client) accepted despite throttled cold `/` Timeline p95 +16% (#466, `d2fc5ea`). #487 (`c02e1a78`): `step()` p95 426 → 346 µs. Latest memory, #489 (2026-12-03, vs TS core `117e75a1`): steady **MISSED** 15.74 vs 11.47 MiB (+37.2%, limit +10%) ([record](../load/measurements-archive.md#wasm-memory-re-measurement-489-2026-12-03-mac)). Closed follow-ups #954, #488, #727: [archive](../load/measurements-archive.md#wasm-preload-954-2026-11-25).
+2026-11-21. [Rust/wasm default](decisions/web.md#web-client) accepted despite throttled cold `/` Timeline p95 +16% (#466, `d2fc5ea`). #487 (`c02e1a78`): `step()` p95 426 → 346 µs. Latest memory, #489 (2026-12-03, vs TS core `117e75a1`): steady **MISSED** 15.74 vs 11.47 MiB (+37.2%, limit +10%) ([record](../load/measurements-archive.md#wasm-memory-re-measurement-489-2026-12-03-mac)).
 
 Mac, Node 26.13.1. [Commands and record](../load/measurements-archive.md#rustwasm-sync-core-typed-deltas-487-2026-11-21-jst-mac)
 
