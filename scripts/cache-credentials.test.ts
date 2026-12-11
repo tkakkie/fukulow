@@ -13,13 +13,14 @@ const privilegedAction = /actions\/github-script/
 const action = 'actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3'
 const allowed = new Set(['ci.yml/docker-proxy/build-image', 'ci.yml/docker-ops/build-image',
   'ci.yml/docker-ops/build-upgrade-image', 'ci.yml/compose-smoke/build-image',
-  'e2e-compose.yml/acceptance/build-image', 'docker-cache.yml/export/build-image'])
+  'e2e-compose.yml/acceptance/build-image', 'self-hoster.yml/acceptance/build-image', 'docker-cache.yml/export/build-image'])
 // #926: the one step that writes scope=docker; every other credential step only reads it.
 const writer = 'docker-cache.yml/export/build-image'
 // Jobs that hold a credential build step, per workflow.
 const credentialJobs: Record<string, string[]> = {
   'ci.yml': ['docker-proxy', 'docker-ops', 'compose-smoke'],
   'e2e-compose.yml': ['acceptance'],
+  'self-hoster.yml': ['acceptance'],
   'docker-cache.yml': ['export'],
 }
 // Each variant replaces exactly one occurrence, so every credential step is mutated on its own.
@@ -188,7 +189,7 @@ test('credential actions reject startup env at every scope and inputs other than
     ['BASH_ENV', './repository.sh'], ['ENV', './repository.sh'],
     ['PYTHONPATH', './scripts'], ['PATH', './scripts'],
   ]
-  for (const file of ['ci.yml', 'e2e-compose.yml']) for (const job of credentialJobs[file]) {
+  for (const file of Object.keys(credentialJobs)) for (const job of credentialJobs[file]) {
     const workflow = read(`.github/workflows/${file}`)
     for (const [variable, value] of preloads) {
       for (const env of [`env:\n          ${variable}: ${value}`, `env: { ${variable}: "${value}" }`]) {
@@ -234,7 +235,7 @@ test('startup restrictions leave unrelated steps and jobs alone and allow known 
 })
 
 test('inherited env scans past comments at every indent and fails closed on unclassified lines', () => {
-  for (const file of ['ci.yml', 'e2e-compose.yml']) for (const job of credentialJobs[file]) {
+  for (const file of Object.keys(credentialJobs)) for (const job of credentialJobs[file]) {
     const workflow = read(`.github/workflows/${file}`)
     const expected = [...checkWorkflow(file, workflow).keys()]
     for (const indent of [0, 4]) {
@@ -327,7 +328,7 @@ test('child-environment guard rejects implicit credentials on archive helpers an
 
 test('PR and push builds retain cache policy; old-image helpers never receive credentials', async () => {
   for (const event of ['pull_request', 'push']) {
-    for (const file of ['ci.yml', 'e2e-compose.yml', 'docker-cache.yml']) {
+    for (const file of Object.keys(credentialJobs)) {
       for (const [key, script] of checkWorkflow(file, read(`.github/workflows/${file}`))) {
         const calls = await buildCalls(script, event)
         const builds = calls.filter(call => call.credentials)

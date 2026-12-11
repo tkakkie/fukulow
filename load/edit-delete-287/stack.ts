@@ -15,6 +15,7 @@ import type { Placement } from '../slice5/ubuntu-placement.ts';
 import { revision } from './pins.ts';
 import { resources, s6 } from './plan.ts';
 import { ownedProject, projectLabel } from './cleanup.ts';
+import { configureRestoredDatabase } from './wal-retention.ts';
 
 const exec = promisify(execFile);
 // Split the six #796 server CPUs evenly. CPUs 4 and 12 are SMT siblings.
@@ -132,8 +133,7 @@ export async function withStack<T>(options: {scratch: string; app: string; db?: 
       await stop();
       await copy('test -s /scratch/fixture.tar && find /db -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + && tar -C /db -xf /scratch/fixture.tar');
       await start('db');
-      if (diagnostic) stack.sql(`CREATE EXTENSION pg_walinspect;
-        ALTER ROLE fukulow_app SET log_min_duration_statement = 0;`);
+      await configureRestoredDatabase(stack.sql, diagnostic, signal);
       await composeExec('run', '--rm', '--no-deps', '--pull', 'never', '--entrypoint', 'fukulow-server',
         'migrate', 'rotate-history-generation', organization);
       const generation = stack.sql(`SELECT history_generation FROM organizations WHERE organization_id = '${organization}'`);
