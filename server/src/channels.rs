@@ -31,6 +31,9 @@ pub struct Channel {
     /// 1..=128 Unicode scalar values.
     #[schema(min_length = 1, max_length = 128)]
     pub name: String,
+    /// The Channel description, or null when unset.
+    #[schema(required = true, min_length = 1, max_length = 250)]
+    pub description: Option<String>,
     pub visibility: ChannelVisibility,
     pub archived: bool,
     pub capabilities: ChannelCapabilities,
@@ -139,7 +142,7 @@ pub(crate) use access::AccessWatch;
 pub(crate) use access::access_row_for_test;
 pub use create::{__path_create_channel, create_channel};
 pub(crate) use read::{
-    InitialTimelineChannel, default_timeline_channel, timeline_channel, visible_list,
+    InitialTimelineChannel, default_timeline_channel, timeline_channel, visible_ids, visible_list,
 };
 use visibility::visible_channel_sql;
 #[cfg(test)]

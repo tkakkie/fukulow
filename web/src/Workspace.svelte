@@ -139,7 +139,7 @@
       ?? s.archivedList?.channels.find(c => c.id === routeChannelId)
       ?? (routeChannelId ? {
         id: routeChannelId, kind: 'channel', archived: startupHeader?.archived ?? false,
-        name: startupHeader?.name ?? 'チャンネル', visibility: 'public',
+        name: startupHeader?.name ?? 'チャンネル', description: null, visibility: 'public',
         capabilities: { can_add_members: { allowed: false }, can_remove_members: { allowed: false }, can_manage_managers: { allowed: false }, can_leave: { allowed: false }, can_rename: { allowed: false }, can_archive: { allowed: false } },
       } : undefined)
   })
@@ -1863,6 +1863,7 @@
           onselecttopic={handleSelectTopic}
           onstartnewtopic={handleStartNewTopic}
           onrename={(name) => (selected?.kind === 'channel' ? channels.rename(selected.id, name) : Promise.resolve(null))}
+          ondescription={(description) => (selected?.kind === 'channel' ? channels.describe(selected.id, description) : Promise.resolve(null))}
           onarchive={() => (selected?.kind === 'channel' ? channels.archive(selected.id) : Promise.resolve(null))}
           onrestore={() => (selected?.kind === 'channel' ? channels.restore(selected.id) : Promise.resolve(null))}
           oncomposerdisabledchange={(disabled) => {

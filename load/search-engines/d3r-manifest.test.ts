@@ -293,8 +293,32 @@ function pinnedV56(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('v57 adds Attachment download with v56 run conditions', () => {
+function pinnedV57(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v57.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'a2c4d34a795e40fb2d0219f3a3f3d54d45713445d4f325167c2d9a488a47b95f');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v58 adds Channel descriptions with v57 run conditions', () => {
   const {version, date, migrations, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, date: previousDate, migrations: previousMigrations, sourceHashes: previousSources,
+    ...previousConditions} = pinnedV57();
+  const migration = 'server/migrations/202612110005_channel_description.sql';
+  assert.deepEqual([previousVersion, version], [57, 58]);
+  assert.equal(date, previousDate);
+  assert.deepEqual(migrations, [...previousMigrations, migration]);
+  assert.deepEqual(conditions, previousConditions);
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.map(source => source.path), [...before.keys(), migration].sort());
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['.gitattributes', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/manifest.ts',
+      'load/search-engines/summarize.ts', migration, sources.channels]);
+});
+
+test('v57 adds Attachment download with v56 run conditions', () => {
+  const {version, date, migrations, sourceHashes, ...conditions} = pinnedV57();
   const {version: previousVersion, date: previousDate, migrations: previousMigrations, sourceHashes: previousSources,
     ...previousConditions} = pinnedV56();
   const migration = 'server/migrations/202612110004_attachment_download.sql';

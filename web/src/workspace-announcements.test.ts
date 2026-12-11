@@ -159,7 +159,7 @@ it('keeps the reconnect and empty Channel-list timeouts on their original clocks
   const { controller, onAnnounce, view, timeline } = fixture()
   const update = vi.fn()
   const unsubscribe = controller.subscribe(update)
-  const channel = { id: 'A', kind: 'channel' as const, name: 'A', archived: false, visibility: 'public' as const,
+  const channel = { id: 'A', kind: 'channel' as const, description: null, name: 'A', archived: false, visibility: 'public' as const,
     capabilities: { can_add_members: { allowed: false }, can_remove_members: { allowed: false }, can_manage_managers: { allowed: false }, can_leave: { allowed: false }, can_rename: { allowed: false }, can_archive: { allowed: false } } }
   controller.syncChannelList({ status: 'loading', channels: [channel] })
   vi.advanceTimersByTime(10_000)

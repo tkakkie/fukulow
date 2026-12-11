@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { ReadReason } from './activity'
-import { fakeNetwork } from './adapter-test-helpers.svelte'
+import { channel, fakeNetwork } from './adapter-test-helpers.svelte'
 import { CHANNEL_READ_ID_HEADER, type DmListQuery, type ReadPosition, type Result } from './api'
 import { CHANNEL_READ_MARK } from './channels'
 import { dm } from './dm-test-helpers'
@@ -60,7 +60,7 @@ function client(target: Target, { complete = true, organization = 'org', history
       if (detail) reads.push(detail.reasons)
       return Response.json({ history_generation: currentGeneration, channels: isDm ? [] : [listRow(row({ ...counts(), main_mention_unread_count: count }))] })
     }
-    if (pathname === `${listPath}/${id}` && !isDm) return Response.json(row())
+    if (pathname === `${listPath}/${id}` && !isDm) return Response.json(channel(id))
     return new Response(null, { status: 404 })
   })
   const listDms = vi.fn(async (_query: DmListQuery) => ok({

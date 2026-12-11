@@ -656,8 +656,25 @@ export function tokenizeMessageBody(
     return cached
   }
 
-  const atoms = splitAtoms(raw, accepted)
-  const lines = splitAtomsIntoLines(atoms)
+  const blocks = parseBlocks(splitAtomsIntoLines(splitAtoms(raw, accepted)))
+  if (tokenCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = tokenCache.keys().next().value
+    if (oldestKey !== undefined) tokenCache.delete(oldestKey)
+  }
+  tokenCache.set(cacheKey, blocks)
+
+  return blocks
+}
+
+export function tokenizeChannelDescription(body: string, singleLine: boolean): BlockToken[] {
+  const lines: AtomPart[][] = body.split('\n').map(text => text ? [{ type: 'text', text }] : [])
+  if (!singleLine) return parseBlocks(lines)
+  const children = lines.flatMap((line, index): InlineToken[] =>
+    index === 0 ? parseInlineLine(line) : [{ type: 'text', text: ' ' }, ...parseInlineLine(line)])
+  return [{ type: 'line', children }]
+}
+
+function parseBlocks(lines: AtomPart[][]): BlockToken[] {
   const blocks: BlockToken[] = []
 
   let i = 0
@@ -711,12 +728,6 @@ export function tokenizeMessageBody(
     })
     i++
   }
-
-  if (tokenCache.size >= MAX_CACHE_ENTRIES) {
-    const oldestKey = tokenCache.keys().next().value
-    if (oldestKey !== undefined) tokenCache.delete(oldestKey)
-  }
-  tokenCache.set(cacheKey, blocks)
 
   return blocks
 }

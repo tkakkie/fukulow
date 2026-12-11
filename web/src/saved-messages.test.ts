@@ -518,7 +518,7 @@ describe('createSavedMessages controller', () => {
     channelReq.resolve(ok({
       id: 'ch-archived',
       name: '古いプロジェクト',
-      kind: 'channel',
+      kind: 'channel', description: null,
       visibility: 'public',
       archived: true,
       capabilities: emptyCapabilities,
@@ -552,7 +552,7 @@ describe('createSavedMessages controller', () => {
     lateChannel.resolve(ok({
       id: 'ch-stale',
       name: '漏れてはいけない',
-      kind: 'channel',
+      kind: 'channel', description: null,
       visibility: 'public',
       archived: true,
       capabilities: emptyCapabilities,
@@ -569,7 +569,7 @@ describe('createSavedMessages controller', () => {
     const makeChannel = (name: string): Channel => ({
       id: 'ch-1',
       name,
-      kind: 'channel',
+      kind: 'channel', description: null,
       visibility: 'public',
       archived: false,
       capabilities: {
@@ -788,7 +788,7 @@ describe('createSavedMessages controller', () => {
     const getChannel = vi.fn(async (id: string) => ok<Channel>({
       id,
       name: currentChannelName,
-      kind: 'channel',
+      kind: 'channel', description: null,
       visibility: 'public',
       archived: true,
       capabilities: emptyCapabilities,
@@ -860,12 +860,12 @@ describe('createSavedMessages controller', () => {
       message: makeMessage(`m-${i + 1}`, channelId, { topic_id: `t-${i + 1}` }),
     }))
     let activeChannels: Channel[] = [
-      { id: 'ch-active', name: 'general', kind: 'channel', visibility: 'public', archived: false, capabilities: emptyCapabilities },
+      { id: 'ch-active', name: 'general', kind: 'channel', description: null, visibility: 'public', archived: false, capabilities: emptyCapabilities },
     ]
     const getChannel = vi.fn(async (id: string) => ok<Channel>({
       id,
       name: `archived-${id}`,
-      kind: 'channel',
+      kind: 'channel', description: null,
       visibility: 'public',
       archived: true,
       capabilities: emptyCapabilities,
@@ -887,6 +887,7 @@ describe('createSavedMessages controller', () => {
       },
     }))
     const savedApi = makeFakeApi({
+      getChannel,
       listIds: vi.fn(async () => ok({ message_ids: savedItems.map(it => it.message.id), unavailable_count: 0 })),
       list: vi.fn(async () => ok({ items: savedItems, next_cursor: null, unavailable_count: 0 })),
     })
@@ -899,7 +900,7 @@ describe('createSavedMessages controller', () => {
       channelsApi: {
         listChannels: async () => ok({ history_generation: historyGen, channels: activeChannels }),
         createChannel: async () => ({ ok: false, kind: 'network' }),
-        getChannel,
+        getChannel: async id => ok(activeChannels.find(c => c.id === id)!),
       },
       unreadApi: {
         listChannels: async () => ok({ history_generation: historyGen, channels: [] }),
@@ -941,8 +942,8 @@ describe('createSavedMessages controller', () => {
 
       // Unrelated active Channel list change (rename active channel + add new active channel)
       activeChannels = [
-        { id: 'ch-active', name: 'general-renamed', kind: 'channel', visibility: 'public', archived: false, capabilities: emptyCapabilities },
-        { id: 'ch-new', name: 'announcements', kind: 'channel', visibility: 'public', archived: false, capabilities: emptyCapabilities },
+        { id: 'ch-active', name: 'general-renamed', kind: 'channel', description: null, visibility: 'public', archived: false, capabilities: emptyCapabilities },
+        { id: 'ch-new', name: 'announcements', kind: 'channel', description: null, visibility: 'public', archived: false, capabilities: emptyCapabilities },
       ]
       socket.onEvent({ type: 'channel_list_changed' })
       await vi.advanceTimersByTimeAsync(250)
@@ -977,15 +978,15 @@ describe('createSavedMessages controller', () => {
       ['ch-other', { name: 'other-archived', archived: true }],
     ])
     let activeChannels: Channel[] = [
-      { id: 'ch-rename', name: 'rename-old', kind: 'channel', visibility: 'public', archived: false, capabilities: emptyCapabilities },
-      { id: 'ch-archive', name: 'archive-old', kind: 'channel', visibility: 'public', archived: false, capabilities: emptyCapabilities },
+      { id: 'ch-rename', name: 'rename-old', kind: 'channel', description: null, visibility: 'public', archived: false, capabilities: emptyCapabilities },
+      { id: 'ch-archive', name: 'archive-old', kind: 'channel', description: null, visibility: 'public', archived: false, capabilities: emptyCapabilities },
     ]
     const getChannel = vi.fn(async (id: string) => {
       const entry = channelNames.get(id) ?? { name: id, archived: true }
       return ok<Channel>({
         id,
         name: entry.name,
-        kind: 'channel',
+        kind: 'channel', description: null,
         visibility: 'public',
         archived: entry.archived,
         capabilities: emptyCapabilities,
@@ -1010,6 +1011,7 @@ describe('createSavedMessages controller', () => {
     const allIds = ['ch-rename', 'ch-archive', 'ch-other']
     const allTopics = allIds.map(channelId => ({ channelId, topicId: `t-${channelId}` }))
     const savedApi = makeFakeApi({
+      getChannel,
       listIds: vi.fn(async () => ok({ message_ids: ['m-1', 'm-2', 'm-3'], unavailable_count: 0 })),
       list: vi.fn(async () => ok({
         items: allIds.map((channelId, i) => ({
@@ -1029,7 +1031,7 @@ describe('createSavedMessages controller', () => {
       channelsApi: {
         listChannels: async () => ok({ history_generation: historyGen, channels: activeChannels }),
         createChannel: async () => ({ ok: false, kind: 'network' }),
-        getChannel,
+        getChannel: async id => ok(activeChannels.find(c => c.id === id)!),
       },
       unreadApi: {
         listChannels: async () => ok({ history_generation: historyGen, channels: [] }),
@@ -1070,8 +1072,8 @@ describe('createSavedMessages controller', () => {
       // 1) Rename ch-rename: only ch-rename (and its topic) is dropped and looked up again once.
       channelNames.set('ch-rename', { name: 'rename-new', archived: false })
       activeChannels = [
-        { id: 'ch-rename', name: 'rename-new', kind: 'channel', visibility: 'public', archived: false, capabilities: emptyCapabilities },
-        { id: 'ch-archive', name: 'archive-old', kind: 'channel', visibility: 'public', archived: false, capabilities: emptyCapabilities },
+        { id: 'ch-rename', name: 'rename-new', kind: 'channel', description: null, visibility: 'public', archived: false, capabilities: emptyCapabilities },
+        { id: 'ch-archive', name: 'archive-old', kind: 'channel', description: null, visibility: 'public', archived: false, capabilities: emptyCapabilities },
       ]
       socket.onEvent({ type: 'channel_list_changed' })
       await vi.advanceTimersByTimeAsync(250)
@@ -1089,7 +1091,7 @@ describe('createSavedMessages controller', () => {
       // 2) Newly archive ch-archive (disappears from active list): only ch-archive (and its topic) is looked up again once.
       channelNames.set('ch-archive', { name: 'archive-final', archived: true })
       activeChannels = [
-        { id: 'ch-rename', name: 'rename-new', kind: 'channel', visibility: 'public', archived: false, capabilities: emptyCapabilities },
+        { id: 'ch-rename', name: 'rename-new', kind: 'channel', description: null, visibility: 'public', archived: false, capabilities: emptyCapabilities },
       ]
       socket.onEvent({ type: 'channel_list_changed' })
       await vi.advanceTimersByTimeAsync(250)

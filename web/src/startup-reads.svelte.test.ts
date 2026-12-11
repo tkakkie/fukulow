@@ -32,7 +32,7 @@ const channelList = (generation = GEN): ChannelList => ({
   history_generation: generation,
   channels: [{
     id: CHANNEL,
-    kind: 'channel',
+    kind: 'channel', description: null,
     name: 'general',
     visibility: 'public',
     archived: false,

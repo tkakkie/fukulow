@@ -76,6 +76,7 @@
     onselecttopic,
     onstartnewtopic,
     onrename,
+    ondescription,
     onarchive,
     onrestore,
     oncomposerdisabledchange,
@@ -134,6 +135,7 @@
     onselecttopic: (topicId: string) => void
     onstartnewtopic?: () => void
     onrename: (name: string) => Promise<string | null>
+    ondescription: (description: string) => Promise<string | null>
     onarchive: () => Promise<string | null>
     onrestore: () => Promise<string | null>
     oncomposerdisabledchange?: (disabled: boolean) => void
@@ -228,6 +230,8 @@
       unavailable={channelUnavailable}
       pending={archiveStatePending}
       {onrename}
+      {ondescription}
+      {onnavigate}
       {onarchive}
       {onrestore}
       {onannounce}

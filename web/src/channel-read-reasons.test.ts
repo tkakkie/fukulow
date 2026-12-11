@@ -22,7 +22,7 @@ const readMarks = (): MarkDetail[] =>
 
 const channelRow = (id: string, archived = false): UnreadChannel => ({
   id,
-  kind: 'channel',
+  kind: 'channel', description: null,
   name: archived ? 'old' : 'general',
   visibility: 'public',
   archived,

@@ -163,9 +163,10 @@ Keyboard first: every action has a keyboard path; frequent ones have shortcuts a
 ## 10. Japanese copy
 - Every Message view and announcement retains `名前（無効）` for deactivated authors (full-width parentheses, no space). Long names truncate with an ellipsis keeping `（無効）` visible, revealing the full name on hover, row focus and tap, and as ordinary accessible text. Never use colour alone.
 - Polite plain tone (です・ます), short; no exclamation marks; no blame.
-- Errors: what happened + what to do, for example `メッセージを読み込めませんでした。通信状況を確認して、もう一度お試しください。` Never show raw codes, HTTP status or English error values.
+- Errors say what happened and what to do. Omit raw codes, HTTP status and English error values.
 - Desktop notifications (#413): `新しいダイレクトメッセージがあります` for DMs, else `新しいメンションがあります`; no body, sender, names or count.
-- Buttons are verbs: `送信`, `再試行`, `再送する`, `破棄`, `チャンネル一覧へ`.
+- Use action labels on buttons (§5).
 - Unread badges use `未読 n件` as their accessible label (`Badge`); timeline read marker uses `未読` (`ReadMarker`); Reaction chips announce `<label> n件` (plus `（リアクション済み）` when own), picker trigger `リアクションを追加`.
-- Terms only from `docs/spec.md`; no synonyms (not スレッド for 返信のつながり, not ワークスペース for 組織).
+- Use the terms in `docs/spec.md`.
+- Channel `説明` (#1579): `説明を追加` / `説明を編集`, `n/250` counter, `保存` / `キャンセル`; refusal copy in `ChannelDescription.svelte` and `channels.ts` (server `invalid input` names both length and control characters).
 - Channel creation: `公開範囲` groups native radios `公開` (default) / `非公開`. `can_create_channels` gates the form (hidden for Guests). Success resets to `公開`; refusal keeps selection. Capability revalidation keeps an allowed form and input focus mounted while submission waits; a confirmed denial removes it.
