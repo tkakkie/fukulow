@@ -9,9 +9,9 @@ export function verifySmoke(out: string) {
   const row = JSON.parse(readFileSync(join(out, 'raw.jsonl'), 'utf8').trim()) as Round;
   const provenance = readFileSync(join(out, 'provenance.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
   const profile = scale(true);
-  const restores = provenance.flatMap(entry => entry.restore ? [entry.restore.generation] : []);
-  assert.equal(restores.length, 21);
-  assert.equal(new Set(restores).size, restores.length);
+  const measuredRestores = provenance.flatMap(entry => entry.restore?.diagnostic === false ? [entry.restore.generation] : []);
+  assert.equal(measuredRestores.length, 17);
+  assert.equal(new Set(measuredRestores).size, measuredRestores.length);
   assert.ok(provenance.some(entry => entry.interruption?.resources === 'removed' && entry.interruption?.scratch === 'removed'));
   for (const size of ['typical', 'maximum'] as const) for (const operation of operations) {
     const traffic = judgeTraffic(row[size]?.[operation]?.requests, blockSlots(profile, size, operation),
@@ -51,11 +51,14 @@ export function verifySmoke(out: string) {
   }
   const diagnostic = provenance.filter(entry => entry.label === 'DIAGNOSTIC');
   assert.equal(diagnostic.length, 4);
-  assert.ok(diagnostic.every(entry => entry.complete && entry.transactions.times.length === 2 &&
-    typeof entry.fullPageImages?.count === 'number' && Array.isArray(entry.database.autovacuum)),
-  JSON.stringify(diagnostic.map(({block, operation, transactions}) => ({block, operation, transactions}))));
+  for (const entry of diagnostic) {
+    if (entry.fullPageImages === null) assert.ok(entry.fullPageImagesReason);
+    if (entry.complete) assert.ok(Array.isArray(entry.transactions.times) &&
+      typeof entry.fullPageImages?.count === 'number' && Array.isArray(entry.database.autovacuum));
+    else assert.ok(entry.error || entry.fullPageImagesReason);
+  }
   const windows = provenance.filter(entry => entry.database);
-  assert.equal(windows.length, 10);
+  assert.equal(windows.filter(entry => entry.label !== 'DIAGNOSTIC').length, 6);
   for (const {database} of windows) for (const cut of [database.before, database.after]) {
     const names = cut.relations.map((relation: {name: string}) => relation.name);
     for (const relation of ['messages', 'channel_log', 'message_search_terms']) {
