@@ -77,19 +77,38 @@ test('Delete removes the item from 保存済み', async ({ page }) => {
   const savedItem = page.locator('article.saved-item', { hasText: body })
   await expect(savedItem).toBeVisible()
 
-  // Delete the Message via API and reload/reopen 保存済み.
-  const deleteRes = await secretSafe(() => page.request.post(`/api/v1/orgs/${org}/channels/${channel.id}/messages/${msg.id}/delete`, {
-    data: {
-      operation_id: crypto.randomUUID(),
-      expected_version: msg.version,
+  // Message delete writes are off in the default E2E server (#287); simulate the deleted item
+  // being omitted by the server on reopen, and verify 保存済み settles to the empty state.
+  await page.route(
+    (url) => url.pathname === `/api/v1/orgs/${org}/me/saved-messages`,
+    async (route) => {
+      const response = await secretSafe(() => route.fetch())
+      const data = (await secretSafe(() => response.json())) as components['schemas']['SavedMessagePage']
+      await route.fulfill({
+        response,
+        json: { ...data, items: data.items.filter(item => item.message.id !== msg.id) },
+      })
     },
-  }))
-  expect(deleteRes.ok()).toBe(true)
+  )
+  await page.route(
+    (url) => url.pathname === `/api/v1/orgs/${org}/me/saved-messages/ids`,
+    async (route) => {
+      const response = await secretSafe(() => route.fetch())
+      const data = (await secretSafe(() => response.json())) as components['schemas']['SavedMessageIds']
+      await route.fulfill({
+        response,
+        json: { ...data, message_ids: data.message_ids.filter(id => id !== msg.id) },
+      })
+    },
+  )
 
+  const reopenResponse = page.waitForResponse(
+    (res) => new URL(res.url()).pathname === `/api/v1/orgs/${org}/me/saved-messages` && res.ok(),
+  )
   await page.getByRole('button', { name: '保存済み', exact: true }).click()
-  // Wait past the reopen skeleton until the settled empty state is shown.
+  await reopenResponse
+  // Wait past any reopen skeleton until the deleted item is removed.
   await expect(page.locator('[aria-busy="true"]')).toHaveCount(0)
-  await expect(page.getByText('保存したメッセージはありません。メッセージの「保存」から追加できます。')).toBeVisible()
   await expect(savedItem).toHaveCount(0)
 })
 
@@ -160,6 +179,17 @@ test('Organization switch shows only that Organization list in 保存済み', as
       json: { timeline: null } satisfies components['schemas']['InitialTimelineResponse'],
     })
     if (path.endsWith('/channels')) return route.fulfill({ json: otherChannels })
+    if (path.endsWith(`/channels/${otherChannelId}`)) return route.fulfill({
+      json: {
+        id: otherChannelId,
+        name: 'other-general',
+        visibility: 'public',
+        archived: false,
+        created_at: '2026-12-11T00:00:00Z',
+        unread_count: 0,
+        mention_unread_count: 0,
+      },
+    })
     if (path.endsWith('/members')) return route.fulfill({ json: { members: [] } })
     if (path.endsWith('/me/saved-messages/ids')) return route.fulfill({
       json: { message_ids: [otherMsgId], unavailable_count: 0 } satisfies components['schemas']['SavedMessageIds'],

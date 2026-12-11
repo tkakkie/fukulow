@@ -74,9 +74,9 @@
     const belowTop = anchorRect.bottom + gap
     const aboveTop = anchorRect.top - gap - popRect.height
     let top: number
-    if (belowTop + popRect.height <= vh - margin) {
+    if (belowTop >= margin && belowTop + popRect.height <= vh - margin) {
       top = belowTop
-    } else if (aboveTop >= margin) {
+    } else if (aboveTop >= margin && aboveTop + popRect.height <= vh - margin) {
       top = aboveTop
     } else {
       const maxTop = Math.max(margin, vh - margin - popRect.height)
