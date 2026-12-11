@@ -133,12 +133,19 @@ page_positions AS MATERIALIZED (
                         WHERE cr.snapshot_has_own
                             AND (so.organization_id, so.channel_id, so.frontier, so.snapshot_id, so.topic_id, so.member_id)
                                 = ($1, $4, cr.initial_seq, cr.snapshot_id, p.topic_id, $2)
+                            AND EXISTS (
+                                SELECT FROM channel_message_sequences cs
+                                WHERE cs.organization_id = $1 AND cs.channel_id = so.channel_id
+                                    AND cs.seq > so.frontier
+                                OFFSET 0
+                            )
                         OFFSET 0
                     ) so ON true
                     WHERE (st.organization_id, st.channel_id, st.frontier, st.snapshot_id, st.topic_id)
                         = ($1, $4, cr.initial_seq, cr.snapshot_id, p.topic_id)
-                        -- Keep the counter check correlated to the snapshot row so
-                        -- small snapshots also use the full-key lookup.
+                        -- Correlate the counter checks to each snapshot row so
+                        -- both tables use full-key lookups even at small sizes.
+                        -- The Topic's last_seq already puts the counter past the frontier.
                         AND EXISTS (
                             SELECT FROM channel_message_sequences cs
                             WHERE cs.organization_id = $1 AND cs.channel_id = st.channel_id

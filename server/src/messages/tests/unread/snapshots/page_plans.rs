@@ -1,5 +1,6 @@
 use super::*;
 use crate::messages::topics::projection::page_sql;
+use crate::messages::unread::LIST_COUNTS_SQL;
 use sqlx::{Row, postgres::PgRow};
 
 const PLAN_MODES: [&str; 2] = ["force_custom_plan", "force_generic_plan"];
@@ -62,6 +63,10 @@ fn check_scans(node: &Value, bitmap_child: bool, case: &str, limit: i64, expect_
         "topic_read_positions" | "unread_snapshot_totals" | "unread_snapshot_own"
     );
     if bitmap_child || table == "channel_read_positions" || topic_or_snapshot {
+        assert!(
+            node["Actual Loops"].as_f64().unwrap() <= limit as f64,
+            "{case}: {node}"
+        );
         assert!(visits(node) <= limit as f64, "{case}: {node}");
     }
     if topic_or_snapshot && !expect_inheritance {
@@ -73,6 +78,47 @@ fn check_scans(node: &Value, bitmap_child: bool, case: &str, limit: i64, expect_
     for child in node["Plans"].as_array().into_iter().flatten() {
         check_scans(child, bitmap, case, limit, expect_inheritance);
     }
+}
+
+fn check_snapshot_keys(plan: &Value, case: &str) {
+    let mut scans = [0; 2];
+    let mut pending = vec![plan];
+    while let Some(node) = pending.pop() {
+        pending.extend(node["Plans"].as_array().into_iter().flatten());
+        let own = match node["Relation Name"].as_str() {
+            Some("unread_snapshot_own") => true,
+            Some("unread_snapshot_totals") => false,
+            _ => continue,
+        };
+        let loops = node["Actual Loops"].as_f64().unwrap();
+        if loops == 0.0 {
+            continue;
+        }
+        scans[usize::from(own)] += 1;
+        assert!(loops <= 51.0 && visits(node) <= 51.0, "{case}: {node}");
+        let cond = node["Index Cond"].as_str().unwrap_or_default();
+        assert!(
+            !cond.contains(" OR ") && !cond.contains("NOT "),
+            "{case}: {node}"
+        );
+        let equality_keys: Vec<_> = cond
+            .split(" AND ")
+            .filter_map(|clause| clause.trim_start_matches('(').split_once(" = "))
+            .filter(|(_, value)| !value.starts_with("ANY ") && !value.starts_with("ALL "))
+            .map(|(key, _)| key)
+            .collect();
+        let keys = [
+            "organization_id",
+            "channel_id",
+            "frontier",
+            "snapshot_id",
+            "topic_id",
+        ];
+        for key in keys.into_iter().chain(own.then_some("member_id")) {
+            assert!(equality_keys.contains(&key), "{case}: {key}: {node}");
+        }
+    }
+    assert_eq!(scans, [1, 1], "{case}");
 }
 
 async fn prepare_page(fixture: &Shared, mode: &str) -> Transaction<'static, Postgres> {
@@ -87,6 +133,16 @@ async fn prepare_page(fixture: &Shared, mode: &str) -> Transaction<'static, Post
     tx
 }
 
+async fn explain(tx: &mut PgConnection, execute: &str) -> Value {
+    let plan: Value = sqlx::query_scalar(&format!(
+        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE {execute}"
+    ))
+    .fetch_one(tx)
+    .await
+    .unwrap();
+    plan[0]["Plan"].clone()
+}
+
 async fn page_with_visit_bound(
     tx: &mut PgConnection,
     args: &str,
@@ -94,13 +150,8 @@ async fn page_with_visit_bound(
     fetch_limit: i64,
     inherited: bool,
 ) -> Vec<PgRow> {
-    let explain: Value = sqlx::query_scalar(&format!(
-        "EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE page({args})"
-    ))
-    .fetch_one(&mut *tx)
-    .await
-    .unwrap();
-    check_scans(&explain[0]["Plan"], false, case, fetch_limit, inherited);
+    let plan = explain(tx, &format!("page({args})")).await;
+    check_scans(&plan, false, case, fetch_limit, inherited);
 
     sqlx::query(&format!("EXECUTE page({args})"))
         .fetch_all(tx)
@@ -197,6 +248,87 @@ async fn eager_short_page_position_visits_are_bounded(pool: PgPool) {
 async fn snapshot_short_page_position_visits_are_bounded(pool: PgPool) {
     let fixture = fixture_with_positions(&pool, 10, true).await;
     check_pages(&fixture, 10, 51, true, "snapshot position").await;
+}
+
+#[fukulow_test::test]
+async fn small_snapshot_with_own_rows_uses_bounded_full_key_probes(pool: PgPool) {
+    let fixture = Shared::private(&pool, 100).await;
+    // Five returning authors across ten Topics land exactly at the 5% cutoff.
+    let authors = [
+        fixture.viewer,
+        fixture.cohort[0],
+        fixture.cohort[1],
+        fixture.cohort[2],
+        fixture.cohort[3],
+    ];
+    for n in 1..=10 {
+        let name = format!("Page {n}");
+        for author in std::iter::once(fixture.owner).chain(authors) {
+            historical_post(&pool, fixture.org, author, fixture.channel, Some(&name)).await;
+        }
+    }
+    switch(&pool, fixture.org, true).await;
+    fixture.set_visibility(true).await;
+    let (frontier, _, has_own) = fixture.pointer(&pool, fixture.viewer).await.unwrap();
+    assert_eq!(frontier, 60);
+    assert!(has_own);
+    let own_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM unread_snapshot_own WHERE organization_id = $1 AND channel_id = $2",
+    )
+    .bind(fixture.org)
+    .bind(fixture.channel)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(own_rows, 50);
+    for n in 1..=10 {
+        fixture.post(Some(&format!("Page {n}"))).await;
+    }
+    sqlx::raw_sql("ANALYZE").execute(&pool).await.unwrap();
+
+    for mode in PLAN_MODES {
+        let mut tx = prepare_page(&fixture, mode).await;
+        sqlx::raw_sql(&format!("PREPARE counts AS {LIST_COUNTS_SQL}"))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let page = format!(
+            "page('{}','{}',0,'{}',70,NULL,51,true,NULL)",
+            fixture.org, fixture.viewer, fixture.channel
+        );
+        let counts = format!(
+            "counts('{}','{}',0,ARRAY['{}']::uuid[])",
+            fixture.org, fixture.viewer, fixture.channel
+        );
+        for (query, is_page) in [(&page, true), (&counts, false)] {
+            let plan = explain(&mut tx, query).await;
+            let case = format!("{mode}: {query}");
+            if is_page {
+                check_scans(&plan, false, &case, 51, true);
+            }
+            check_snapshot_keys(&plan, &case);
+        }
+        let rows = sqlx::query(&format!("EXECUTE {page}"))
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 10, "{mode}");
+        for row in rows {
+            assert!(row.get::<bool, _>("visible"), "{mode}");
+            assert_eq!(row.get::<i64, _>("read_seq"), frontier, "{mode}");
+            assert_eq!(row.get::<i64, _>("unread_count"), 1, "{mode}");
+        }
+        let row = sqlx::query(&format!("EXECUTE {counts}"))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(row.get::<i64, _>("unread_count"), 10, "{mode}");
+        sqlx::raw_sql("DEALLOCATE page; DEALLOCATE counts")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+    }
 }
 
 #[fukulow_test::test]
