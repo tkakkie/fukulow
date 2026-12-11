@@ -290,6 +290,68 @@ async fn get_and_head_wait_for_in_flight_delete_before_handoff(pool: PgPool) {
 }
 
 #[fukulow_test::test]
+async fn get_and_head_release_download_slot_when_handoff_expires(pool: PgPool) {
+    let mut f = Fixture::new(pool, UploadLimits::default()).await;
+    f.configure_downloads(DownloadLimits {
+        member_concurrent: 1,
+        process_concurrent: 1,
+        deadline_seconds: 2,
+        ..Default::default()
+    })
+    .await;
+    let (other, _) = f.bound(f.channel, b"other".to_vec(), 1).await;
+    let blocked = Blocked::LockQuery("SELECT true FROM public.messages%NOT deleted FOR SHARE");
+    for (seq, method) in [(2, Method::GET), (3, Method::HEAD)] {
+        let (id, message) = f.bound(f.channel, b"bytes".to_vec(), seq).await;
+        let head = method == Method::HEAD;
+        let mut deleting = f.pools.admin.begin().await.unwrap();
+        delete_for_test(&mut *deleting, f.org, message).await;
+        let pending = f.start_download(method, id, &f.token);
+        wait_blocked(
+            &f.pools.admin,
+            blocked,
+            Count::Exactly(1),
+            Duration::from_secs(5),
+        )
+        .await;
+
+        let response = timeout(Duration::from_secs(4), pending)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.headers()[header::RETRY_AFTER], "1");
+        assert!(!response.headers().contains_key(header::ETAG));
+        if head {
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert!(
+                to_bytes(response.into_body(), 1024)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        } else {
+            denial(
+                response,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "attachment_storage_unavailable",
+            )
+            .await;
+        }
+        let next = f.get(other, &f.token, &[]).await;
+        assert_eq!(next.status(), StatusCode::OK);
+        assert_eq!(to_bytes(next.into_body(), 16).await.unwrap(), "other");
+        wait_blocked(
+            &f.pools.admin,
+            blocked,
+            Count::Exactly(0),
+            Duration::from_secs(2),
+        )
+        .await;
+        deleting.commit().await.unwrap();
+    }
+}
+
+#[fukulow_test::test]
 async fn expiry_cannot_remove_bound_blob_and_started_stream_survives_delete(pool: PgPool) {
     let f = Fixture::new(pool, UploadLimits::default()).await;
     let bytes = vec![6; 100_000];

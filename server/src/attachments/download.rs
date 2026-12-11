@@ -91,32 +91,46 @@ pub(super) async fn handoff(
     session: ScopedSession,
     key: BlobKey,
     authorized: (Uuid, Metadata),
+    deadline: Option<Instant>,
     response: impl FnOnce(Metadata) -> Result<Response, ApiError> + Send + 'static,
 ) -> Result<Response, ApiError> {
     let (send, receive) = oneshot::channel();
     let check = tokio::spawn(async move {
-        database::organization(&pool, key.organization_id, async move |conn| {
-            let (_, metadata) = &authorized;
-            // READ COMMITTED rechecks the tombstone if Delete already holds the row.
-            if !attachment_message::lock_live(
-                conn,
-                key.organization_id,
-                metadata.channel_id,
-                metadata.message_id,
-            )
-            .await?
-                || visible(conn, &session, key).await? != authorized
-            {
-                return Err(not_found());
-            }
-            // Publish the response before releasing the lock, without awaiting
-            // blob I/O or network streaming in this transaction.
-            if !send.is_closed() {
-                let _ = send.send(response(authorized.1));
-            }
-            Ok(())
-        })
-        .await
+        let transaction =
+            database::organization_detached(&pool, key.organization_id, async move |conn| {
+                if let Some(deadline) = deadline {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(unavailable());
+                    }
+                    download_rows::set_handoff_timeout(conn, remaining).await?;
+                }
+                let (_, metadata) = &authorized;
+                // READ COMMITTED rechecks the tombstone if Delete already holds the row.
+                if !attachment_message::lock_live(
+                    conn,
+                    key.organization_id,
+                    metadata.channel_id,
+                    metadata.message_id,
+                )
+                .await?
+                    || visible(conn, &session, key).await? != authorized
+                {
+                    return Err(not_found());
+                }
+                // Publish the response before releasing the lock, without awaiting
+                // blob I/O or network streaming in this transaction.
+                if !send.is_closed() {
+                    let _ = send.send(response(authorized.1));
+                }
+                Ok(())
+            });
+        match deadline {
+            Some(deadline) => timeout_at(deadline, transaction)
+                .await
+                .map_err(|_| unavailable())?,
+            None => transaction.await,
+        }
     });
     match receive.await {
         Ok(response) => response,
@@ -155,6 +169,10 @@ impl Download {
 }
 
 impl Uploads {
+    pub(super) fn download_deadline(&self) -> Instant {
+        Instant::now() + Duration::from_secs(self.downloads.limits.deadline_seconds)
+    }
+
     pub(super) async fn prepare_download(
         &self,
         pool: &PgPool,
@@ -162,6 +180,7 @@ impl Uploads {
         member: Uuid,
         content_length: u64,
         start: u64,
+        deadline: Instant,
     ) -> Result<Download, ApiError> {
         let limits = self.downloads.limits;
         let permit = Permit::acquire(
@@ -169,7 +188,6 @@ impl Uploads {
             (key.organization_id, member),
             limits,
         )?;
-        let deadline = Instant::now() + Duration::from_secs(limits.deadline_seconds);
         timeout_at(deadline, async {
             let class_b = Limits::new(limits.class_b_monthly, 60, 10).ok_or_else(unavailable)?;
             if !ledger::allows_local_download(pool, class_b)

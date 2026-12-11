@@ -116,7 +116,7 @@ async fn serve(
     let length = u64::try_from(metadata.content_length).map_err(|_| ApiError::internal())?;
 
     if download_range::not_modified(&request_headers, &etag) {
-        return download::handoff(state.pool, session, key, authorized, move |_| {
+        return download::handoff(state.pool, session, key, authorized, None, move |_| {
             // An exact zero-size hint makes Axum add Content-Length to HEAD.
             let body =
                 Body::from_stream(futures_util::stream::empty::<Result<Bytes, Infallible>>());
@@ -151,24 +151,33 @@ async fn serve(
                 header::CONTENT_RANGE,
                 header_value(&format!("bytes */{length}"))?,
             );
-            return download::handoff(state.pool, session, key, authorized, |_| Ok(response)).await;
+            return download::handoff(state.pool, session, key, authorized, None, |_| Ok(response))
+                .await;
         }
     };
     let uploads = state.attachment_uploads.ok_or_else(unavailable)?;
+    let deadline = uploads.download_deadline();
     let download = uploads
-        .prepare_download(&state.pool, key, *member, length, start)
+        .prepare_download(&state.pool, key, *member, length, start, deadline)
         .await;
-    download::handoff(state.pool, session, key, authorized, move |metadata| {
-        let mut response = (status, download?.into_body(bytes, head)?).into_response();
-        let headers = response.headers_mut();
-        validator_headers(headers, etag);
-        representation_headers(headers, metadata)?;
-        headers.insert(header::CONTENT_LENGTH, bytes.into());
-        if let Some(range) = content_range {
-            headers.insert(header::CONTENT_RANGE, range);
-        }
-        Ok(response)
-    })
+    download::handoff(
+        state.pool,
+        session,
+        key,
+        authorized,
+        Some(deadline),
+        move |metadata| {
+            let mut response = (status, download?.into_body(bytes, head)?).into_response();
+            let headers = response.headers_mut();
+            validator_headers(headers, etag);
+            representation_headers(headers, metadata)?;
+            headers.insert(header::CONTENT_LENGTH, bytes.into());
+            if let Some(range) = content_range {
+                headers.insert(header::CONTENT_RANGE, range);
+            }
+            Ok(response)
+        },
+    )
     .await
 }
 

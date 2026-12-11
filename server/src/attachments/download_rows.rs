@@ -1,7 +1,22 @@
+use std::time::Duration;
+
 use super::download::Metadata;
 use crate::{blobs::BlobKey, channels, messages::attachment_message::LIVE_MESSAGES_SQL};
 use sqlx::PgConnection;
 use uuid::Uuid;
+
+pub(super) async fn set_handoff_timeout(
+    conn: &mut PgConnection,
+    remaining: Duration,
+) -> Result<(), sqlx::Error> {
+    // PostgreSQL can keep waiting for a lock after the client socket is dropped.
+    let milliseconds = remaining.as_nanos().div_ceil(1_000_000);
+    sqlx::query("SELECT set_config('transaction_timeout', $1, true)")
+        .bind(format!("{milliseconds}ms"))
+        .execute(conn)
+        .await?;
+    Ok(())
+}
 
 pub(super) async fn visible(
     conn: &mut PgConnection,
