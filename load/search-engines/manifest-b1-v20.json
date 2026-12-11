@@ -1,5 +1,5 @@
 {
-  "sha256": "114106412eb7edee8b0fab55a501da0f2f9a4c83dff89e292abf0f594de7f12d",
+  "sha256": "f9813c0045705316143aa606972914a02254df0a3a006541ff8e48fcb475c1a9",
   "frozen": {
     "version": 20,
     "date": "2026-12-11",
@@ -20,7 +20,7 @@
       },
       {
         "path": "deploy/db-grants.sql",
-        "sha256": "9b77c9a9e2a03f8ce62496f45781ece12eaa965f1fe3d7fcd447b16d77046202"
+        "sha256": "24d823e53cc0c0bb81ee3e0fa29dfd759c960a1f9664a97ae9d5f230f7e8736b"
       },
       {
         "path": "deploy/db-role-settings.sql",
@@ -72,7 +72,7 @@
       },
       {
         "path": "load/search-engines/manifest.ts",
-        "sha256": "80a1ed3ef97498b543cca1b88205c40c9ca76eab8e7afca76e9f9c4cb0d0d94d"
+        "sha256": "fabcb85d22d55d4abccc7a9d5d1badaf35add52eb21890a9dd37061a7f85c9f9"
       },
       {
         "path": "load/search-engines/pgroonga.sql",

@@ -92,8 +92,8 @@ const visibleSql = required(/fn visible_channel_sql\(\)[\s\S]*?format!\(\s*"([^"
   .replace(/\\\n\s*/g, ' ')
   .replace('{public_roles}', "'owner','admin','member'")
   .replace('{explicit_roles}', "'owner','admin','member','guest'");
-const unfilteredScopeSql = required(/fn search_scopes\([\s\S]*?format!\(\s*"([^"]+)"/, visibilitySource)
-  .replace(/\\\n\s*/g, ' ').replace('{filter_sql}', '').replace('{}', memberSql).replace('{}', visibleSql);
+const unfilteredScopeSql = required(/fn search_scopes_sql\([\s\S]*?\n    format!\(\s*"([^"]+)"/, visibilitySource)
+  .replace(/\\\n\s*/g, ' ').replace('{filter}', '').replace('{}', memberSql).replace('{}', visibleSql);
 
 export const scopeContext = (context: Context) => context === null ? ''
   : `SELECT set_config('fukulow.organization_id', ${literal(context === '' ? '' : org(context))}, true);`;

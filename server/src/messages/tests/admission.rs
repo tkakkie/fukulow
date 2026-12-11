@@ -214,6 +214,15 @@ async fn queued_send_gets_its_full_work_deadline_after_admission(pool: PgPool) {
 
 #[fukulow_test::test]
 async fn send_deadline_includes_pool_acquisition_and_releases_admission(pool: PgPool) {
+    send_deadline_at_checkout(pool, false).await;
+}
+
+#[fukulow_test::test]
+async fn fifo_send_deadline_includes_pool_acquisition_and_releases_admission(pool: PgPool) {
+    send_deadline_at_checkout(pool, true).await;
+}
+
+async fn send_deadline_at_checkout(pool: PgPool, fifo: bool) {
     let (_, organization, sender, channel, _) = fixture(&pool).await;
     let app_pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
@@ -223,10 +232,19 @@ async fn send_deadline_includes_pool_acquisition_and_releases_admission(pool: Pg
     let first = app_pool.acquire().await.unwrap();
     let mut state = AppState::with_test_pool(pool.clone());
     state.message_delivery = Delivery::new(app_pool.clone(), 0, Default::default());
+    if fifo {
+        state.message_delivery.enable_send_fifo();
+    }
     let delivery = &state.message_delivery;
     let task = {
         let state = state.clone();
         tokio::spawn(async move {
+            let delivery = &state.message_delivery;
+            let mut waiter = delivery
+                .admission()
+                .reserve_send(organization, channel)
+                .unwrap();
+            let _work = delivery.handoff_writer(&mut waiter);
             persist(
                 &state,
                 organization,
@@ -239,11 +257,7 @@ async fn send_deadline_includes_pool_acquisition_and_releases_admission(pool: Pg
                     client_message_id: Uuid::new_v4(),
                     body: "pool wait".into(),
                 },
-                state
-                    .message_delivery
-                    .admission()
-                    .reserve_send(organization, channel)
-                    .unwrap(),
+                waiter,
             )
             .await
         })
@@ -267,6 +281,11 @@ async fn send_deadline_includes_pool_acquisition_and_releases_admission(pool: Pg
     assert_eq!(delivery.admission().available_permits(), 1);
     assert_eq!(delivery.admission().queued_sends(), 0);
     drop(first);
+    let mut waiter = delivery
+        .admission()
+        .reserve_send(organization, channel)
+        .unwrap();
+    let _work = delivery.handoff_writer(&mut waiter);
     let message = persist(
         &state,
         organization,
@@ -279,10 +298,7 @@ async fn send_deadline_includes_pool_acquisition_and_releases_admission(pool: Pg
             client_message_id: Uuid::new_v4(),
             body: "after timeout".into(),
         },
-        delivery
-            .admission()
-            .reserve_send(organization, channel)
-            .unwrap(),
+        waiter,
     )
     .await
     .unwrap();

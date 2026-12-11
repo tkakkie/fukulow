@@ -17,6 +17,7 @@ import { histogramsSql } from './dms-formal-histograms.ts';
 import { applyBaselinePatch, checkoutSource, toolchainBases } from './dms-formal-source.ts';
 import { localDockerArgs, revisionLabel, type LocalImages } from './dms-formal-images.ts';
 import { overheadOrder } from './dms-formal-overhead.ts';
+import { recordExpectedPoolLayout } from './dms-formal-pool-layout.ts';
 import { reduceAttempt, retainRaw } from './dms-formal-arm-artifacts.ts';
 import { scaledLoad, localCopy, harnessCaddyfile, type LocalLimits } from './dms-formal-local.ts';
 import { overheadTiming } from './dms-formal-timing.ts';
@@ -314,6 +315,7 @@ async function generators(s: HostState, attempt: number, epoch: number) {
   const { ramp, warm, core, seconds } = overheadTiming(!!(s.pilot || s.formalRehearsal), s.pilotSeconds!);
   const starts = Array<number>(11).fill(epoch);
   save(`${directory}/window-starts.json`,starts);
+  const arm=s.pilot?'C':overheadOrder[attempt-1];
   requireHeadroom(root,s.mode==='smoke'||s.target==='local'?2*GiB:100*GiB);
   let storageFault=false;
   const monitor=setInterval(()=>{
@@ -348,7 +350,6 @@ async function generators(s: HostState, attempt: number, epoch: number) {
   }));
   } finally {clearInterval(monitor);}
   save(`${directory}/exits.json`,results);
-  const arm=s.pilot?'C':overheadOrder[attempt-1];
   if(s.overhead)save(`${directory}/overhead-context.json`,{target:s.target,label:s.label,...(s.ubuntuMachine?{ubuntuMachine:s.ubuntuMachine}:{}),loadScale:load.factor,load,pilot:s.pilot,...(s.formalRehearsal?rehearsalMark:{}),arm,sha:s.sha,patchSha256:s.patchSha256,expectedRevision:arm==='B'?s.localImages?.baseline?.revision ?? s.sha:s.sha,expectedImage:s.target==='local'?image(s,arm):JSON.parse(readFileSync(root+'/overhead-images.json','utf8'))[arm],epoch,window:{from:epoch+(ramp+warm)*1000,to:epoch+(ramp+warm+core)*1000},generatorBefore,generatorAfter:await generatorObservation(s),generator:{fixtures:Object.fromEntries(Array.from({length:11},(_,i)=>{const path=i===10?'deep.json':'formal/org-'+i+'.json';return [path,createHash('sha256').update(readFileSync(root+'/'+path)).digest('hex')];})),configurations,host:s.target==='local'?localHostIdentity(localPlatform()):await command('cat',['/etc/machine-id']),node:await command('node',['--version']),docker:await docker(['version','--format','{{json .}}']),k6:await docker(['image','inspect','--format','{{.Id}}',s.k6]),settings:{...load,scenario:'main',ramp,warm,core,seconds},harness:createHash('sha256').update(readFileSync(root+'/harness.tgz')).digest('hex')},toolchains:JSON.parse(readFileSync(root+'/source-toolchains.json','utf8'))});
   if(storageFault) {save(`${directory}/storage-failure.json`,{failed:true,operation:'generator-storage-monitor'});throw new Error('Generator storage budget/headroom failed');}
   const drained = { attempted:0, succeeded:0, failed:0 };
@@ -444,6 +445,10 @@ async function stageLocalImages(s: HostState) {
 
 async function ship(s: HostState, attempt: number) {
   const directory=`${root}/attempt-${attempt}`;
+  // The app worker has the pinned checkout from the SSH build or local image staging.
+  if (s.role === 'app' && (!s.overhead || s.pilot || overheadOrder[attempt-1] === 'C')) {
+    await recordExpectedPoolLayout(execute, root+'/source', s.sha, directory);
+  }
   if(s.target==='local') {
     const destination=s.localRoot+'/generator/attempt-'+attempt;mkdirSync(destination,{recursive:true,mode:0o700});
     for(const file of readdirSync(directory))await localCopy(execute,directory+'/'+file,destination+'/'+file,900000);

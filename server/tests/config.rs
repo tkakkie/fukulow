@@ -752,6 +752,28 @@ fn startup_rejects_invalid_websocket_origins_before_database_access() {
 }
 
 #[test]
+fn startup_accepts_only_off_or_fifo_for_send_group_commit() {
+    for (value, expected) in [
+        (None, "DATABASE_URL is invalid"),
+        (Some("off"), "DATABASE_URL is invalid"),
+        (Some("fifo"), "DATABASE_URL is invalid"),
+        (Some(""), "FUKULOW_SEND_GROUP_COMMIT must be off or fifo"),
+        (Some("on"), "FUKULOW_SEND_GROUP_COMMIT must be off or fifo"),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fukulow-server"));
+        command
+            .env_clear()
+            .env("DATABASE_URL", "https://localhost/unused")
+            .env("FUKULOW_SETUP_TOKEN", "setup-token-test-only");
+        if let Some(value) = value {
+            command.env("FUKULOW_SEND_GROUP_COMMIT", value);
+        }
+        let stderr = startup_stderr(&mut command);
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+}
+
+#[test]
 fn startup_rejects_invalid_pool_configuration_before_database_access() {
     for (name, values) in [
         (

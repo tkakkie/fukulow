@@ -56,11 +56,11 @@ impl Default for Preparation {
 
 pub(in crate::messages) struct Prepared<T> {
     payload: T,
+    lane: SendLane,
     retained: Retained,
 }
 
 struct Retained {
-    lane: SendLane,
     memory: OwnedSemaphorePermit,
     _work: crate::shutdown::Guard,
 }
@@ -73,7 +73,7 @@ pub(super) struct PreparedSend {
 
 impl<T> Prepared<T> {
     pub(in crate::messages) async fn admit(self) -> Result<(SendPermit, T), MessageError> {
-        let permit = self.retained.lane.admit().await?;
+        let permit = self.lane.admit().await?;
         // The global writer permit now bounds the term sets through persistence.
         drop(self.retained.memory);
         Ok((permit, self.payload))
@@ -183,29 +183,45 @@ impl Preparation {
         }
         let stopped = Arc::new(AtomicBool::new(false));
         let check = stopped.clone();
+        // A timed-out FIFO head can advance while the cancelled worker winds down.
+        // The legacy lane stays in the worker through cancellation as before.
+        let (ordered_lane, legacy_lane) = if lane.is_ordered() {
+            (Some(lane), None)
+        } else {
+            (None, Some(lane))
+        };
         // Register before dispatch while the outer write is still counted. A
         // cancelled join leaves the job counted until its reservations drop.
         let scheduled = (
             worker,
+            legacy_lane,
             Retained {
-                lane,
                 memory: retained,
                 _work: work.enter(),
             },
         );
         let job = tokio::task::spawn_blocking(move || {
-            let (worker, retained) = scheduled;
+            let (worker, legacy_lane, retained) = scheduled;
             let _worker = worker;
             let payload = prepare(&check)?;
-            (!check.load(Relaxed)).then_some(Prepared { payload, retained })
+            (!check.load(Relaxed)).then_some((payload, legacy_lane, retained))
         });
         let _cancel = CancelJob {
             stopped,
             abort: job.abort_handle(),
         };
-        job.await
+        let (payload, legacy_lane, retained) = job
+            .await
             .map_err(|_| MessageError::PreparationFailed)?
-            .ok_or(MessageError::AdmissionRejected)
+            .ok_or(MessageError::AdmissionRejected)?;
+        let lane = ordered_lane
+            .or(legacy_lane)
+            .ok_or(crate::database::InternalError::Invariant)?;
+        Ok(Prepared {
+            payload,
+            lane,
+            retained,
+        })
     }
 }
 

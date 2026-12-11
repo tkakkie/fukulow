@@ -18,6 +18,7 @@ mod search_terms_cli;
 const USAGE: &str = "Usage: fukulow-server [init --version TAG@sha256:DIGEST [--domain HOST] [--proxy caddy|nginx|none|trial] | probe | migrate [roles] | rotate-history-generation <organization UUID | --all> | search-terms verify|repair <organization UUID>]";
 const DATABASE_URL: &str = "DATABASE_URL";
 const PURGE_DATABASE_URL: &str = "FUKULOW_RECEIPT_PURGE_DATABASE_URL";
+const SEND_GROUP_COMMIT: &str = "FUKULOW_SEND_GROUP_COMMIT";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let observability = fukulow_server::observability::init();
@@ -209,6 +210,9 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
     state
         .message_delivery
         .set_reaction_limit(config.reaction_limit);
+    if config.send_fifo {
+        state.message_delivery.enable_send_fifo();
+    }
     let list_admission = state.channel_list_admission.clone();
     let metrics = tokio::spawn(async move {
         tokio::join!(
@@ -222,6 +226,7 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         (Some(receipt_expiry), true),
         (Some(unread_snapshot_gc), true),
         (Some(reclamation), true),
+        (state.message_delivery.spawn_send_fifo_sampler(), false),
         (Some(metrics), false),
         (Some(pool_metrics), false),
     ];
@@ -259,6 +264,7 @@ struct ServerConfig {
     cookie_secure: bool,
     serve_options: ServeOptions,
     send_limit: SendLimit,
+    send_fifo: bool,
     reaction_limit: ReactionLimit,
     addr: String,
     pool_config: PoolConfig,
@@ -297,6 +303,11 @@ impl ServerConfig {
             optional_env("FUKULOW_SEND_BURST")?.as_deref(),
             optional_env("FUKULOW_SEND_REFILL_PER_SECOND")?.as_deref(),
         )?;
+        let send_fifo = match optional_env(SEND_GROUP_COMMIT)?.as_deref() {
+            None | Some("off") => false,
+            Some("fifo") => true,
+            Some(_) => return Err(format!("{SEND_GROUP_COMMIT} must be off or fifo").into()),
+        };
         let reaction_limit = ReactionLimit::configured(
             optional_env("FUKULOW_REACTION_BURST")?.as_deref(),
             optional_env("FUKULOW_REACTION_REFILL_PER_SECOND")?.as_deref(),
@@ -323,6 +334,7 @@ impl ServerConfig {
                 allowed_host,
             },
             send_limit,
+            send_fifo,
             reaction_limit,
             addr,
             pool_config,

@@ -1,5 +1,5 @@
 {
-  "sha256": "8a0b861abc42522fd0e706e989649eefe73b0065c435763f2db5852008564c12",
+  "sha256": "add2f34f03a1c0fba90a3078ab041f5336add6d818c395fa40890b61ecc14b54",
   "frozen": {
     "version": 59,
     "schemaCommit": "66e6e266477b1a860358b1d735ad271e7d4f6489",
@@ -143,7 +143,7 @@
       },
       {
         "path": "deploy/db-grants.sql",
-        "sha256": "9b77c9a9e2a03f8ce62496f45781ece12eaa965f1fe3d7fcd447b16d77046202"
+        "sha256": "24d823e53cc0c0bb81ee3e0fa29dfd759c960a1f9664a97ae9d5f230f7e8736b"
       },
       {
         "path": "deploy/db-role-settings.sql",
@@ -303,7 +303,7 @@
       },
       {
         "path": "load/search-engines/d3r/path.ts",
-        "sha256": "9fb976932a2bf67cab013f6b874d2e4d2c0773b90867e78da89b21880450f1c4"
+        "sha256": "a6fe707da1b0eea6f27898315e9b1517357a29e694e9eb6c992ea7e12da56cad"
       },
       {
         "path": "load/search-engines/d3r/rls.ts",
@@ -343,7 +343,7 @@
       },
       {
         "path": "load/search-engines/manifest.ts",
-        "sha256": "80a1ed3ef97498b543cca1b88205c40c9ca76eab8e7afca76e9f9c4cb0d0d94d"
+        "sha256": "fabcb85d22d55d4abccc7a9d5d1badaf35add52eb21890a9dd37061a7f85c9f9"
       },
       {
         "path": "load/search-engines/pgroonga.sql",
@@ -619,11 +619,11 @@
       },
       {
         "path": "server/src/channels.rs",
-        "sha256": "f5c4428d09221c776a9acef0d2cf2ea632f30611178cfcc748a94e437ec8d81c"
+        "sha256": "c240bc4c9732cf65cd25a4922735d5be7a0d2c0c5890600b99d992f1ae34c155"
       },
       {
         "path": "server/src/channels/visibility.rs",
-        "sha256": "094d87f326d7550649a317094e3d68d4780f1654ac5af3aaf980cd8167b47b9f"
+        "sha256": "843e7e6f5fc0a300c3e67d17258d652bd45463ab326efe642b9c2f8cb2973979"
       },
       {
         "path": "server/src/database/context.rs",

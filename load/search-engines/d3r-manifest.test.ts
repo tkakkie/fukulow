@@ -269,11 +269,36 @@ function pinnedV53(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('v54 pins Attachment storage with v53 run conditions', () => {
+function pinnedV54(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v54.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '0236dd0cf704458d93dca0fd8815455291fb264445e2d06a2937c0b144f2af63');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v55 adds Attachment storage after Saved Messages with v54 run conditions', () => {
   const {version, date, migrations, sourceHashes, ...conditions} = loadManifest().frozen;
-  const {version: previousVersion, date: previousDate, migrations: previousMigrations,
-    sourceHashes: previousSources, ...previousConditions} = pinnedV53();
-  const migration = 'server/migrations/202612110001_attachment_storage.sql';
+  const {version: previousVersion, date: previousDate, migrations: previousMigrations, sourceHashes: previousSources,
+    ...previousConditions} = pinnedV54();
+  const migration = 'server/migrations/202612110002_attachment_storage.sql';
+  assert.deepEqual([previousVersion, version], [54, 55]);
+  assert.equal(date, previousDate);
+  assert.equal(previousMigrations.at(-1), 'server/migrations/202612110001_saved_messages.sql');
+  assert.deepEqual(migrations, [...previousMigrations, migration]);
+  assert.deepEqual(conditions, previousConditions);
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.map(source => source.path), [...before.keys(), migration].sort());
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r/manifest.ts',
+      'load/search-engines/manifest.ts', 'load/search-engines/summarize.ts', migration]);
+});
+
+test('v54 pins Saved Messages sources with v53 run conditions', () => {
+  const {version, date, migrations, sourceHashes, ...conditions} = pinnedV54();
+  const {version: previousVersion, date: previousDate, migrations: previousMigrations, sourceHashes: previousSources,
+    ...previousConditions} = pinnedV53();
+  const migration = 'server/migrations/202612110001_saved_messages.sql';
   assert.deepEqual([previousVersion, version], [53, 54]);
   assert.deepEqual([previousDate, date], ['2026-12-09', '2026-12-11']);
   assert.deepEqual(migrations, [...previousMigrations, migration]);
@@ -281,8 +306,8 @@ test('v54 pins Attachment storage with v53 run conditions', () => {
   const before = new Map(previousSources.map(source => [source.path, source.sha256]));
   assert.deepEqual(sourceHashes.map(source => source.path), [...before.keys(), migration].sort());
   assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
-    ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/manifest.ts',
-      'load/search-engines/summarize.ts', migration]);
+    ['.gitattributes', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/d3r/path.ts', 'load/search-engines/manifest.ts',
+      'load/search-engines/summarize.ts', migration, sources.channels, sources.channelVisibility]);
 });
 
 test('v53 pins read-position grants with v52 run conditions', () => {

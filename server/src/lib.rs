@@ -258,6 +258,23 @@ pub fn app(
             axum::routing::post(messages::authors::lookup_authors),
         )
         .route(
+            "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/saved",
+            axum::routing::put(messages::saved::handlers::save)
+                .delete(messages::saved::handlers::unsave),
+        )
+        .route(
+            "/api/v1/orgs/{org}/me/saved-messages",
+            get(messages::saved::handlers::list),
+        )
+        .route(
+            "/api/v1/orgs/{org}/me/saved-messages/ids",
+            get(messages::saved::handlers::ids),
+        )
+        .route(
+            "/api/v1/orgs/{org}/me/saved-messages/unavailable",
+            axum::routing::delete(messages::saved::handlers::clear_unavailable),
+        )
+        .route(
             "/api/v1/orgs/{org}/search",
             get(messages::search::search).layer(axum::Extension(search_engine)),
         )

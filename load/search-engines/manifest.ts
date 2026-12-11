@@ -47,8 +47,13 @@ export const smokeLabel = 'SMOKE / NON-EVALUATION';
 // B1 v17 records the #287 grants with the same schema and conditions.
 // B1 v18 records the #1330 grants with the same schema and conditions.
 // B1 v19 records the #1540 grants with the same schema and conditions.
-// B1 v20 records the #1550 ledger grants with the same schema and conditions.
-export const manifestFile = 'load/search-engines/manifest-b1-v20.json';
+// B1 v20 refreshes the source pins for #1578 with the same schema and conditions.
+// B1 v21 pins Saved Messages and Attachment storage without changing the run schema.
+export const manifestFile = 'load/search-engines/manifest-b1-v21.json';
+export const currentMigrationSources = [
+  'server/migrations/202612110001_saved_messages.sql',
+  'server/migrations/202612110002_attachment_storage.sql',
+];
 const migrationPrefix = 'server/migrations/';
 type SourceHash = {path:string;sha256:string};
 const frozenMigrations = (sources: SourceHash[]) => sources.filter(source=>source.path.startsWith(migrationPrefix));
@@ -79,10 +84,10 @@ export function snapshot() {
   const files = ['.gitattributes','.node-version','load/package-lock.json',
     ...['load/search-engines','load/search-engines/quality'].flatMap(dir=>
       readdirSync(new URL(dir,sourceRoot)).filter(n=>!n.includes('.test.') && /\.(ts|sql)$/.test(n)).map(n=>`${dir}/${n}`)),
-    ...qualityMigrations(),
+    ...qualityMigrations(), ...currentMigrationSources,
     'load/search-engines/Dockerfile','deploy/db-grants.sql','deploy/db-roles.sql','deploy/db-role-settings.sql'].sort();
   const data = corpus();
-  return {version:20,date:'2026-12-11',generator:{version:1,seed,clock:new Date(epoch).toISOString()},
+  return {version:21,date:'2026-12-11',generator:{version:1,seed,clock:new Date(epoch).toISOString()},
     node:readSource('.node-version').trim(),
     sourceHashes:files.map(path=>({path,sha256:hash(readSource(path))})),
     quality:{querySet:qualityQueries.map(({gold,...q})=>({...q,relevantKeys:gold.map(id=>data.find(m=>m.id===id)?.key)})),

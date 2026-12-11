@@ -2,7 +2,7 @@
 
 use sqlx::{PgConnection, PgPool, migrate::Migrator};
 
-const STORAGE_MIGRATION: i64 = 202612110001;
+const STORAGE_MIGRATION: i64 = 202612110002;
 
 fn migrations_before_attachment_storage() -> Migrator {
     let mut previous = sqlx::migrate!();
@@ -86,7 +86,7 @@ async fn attachment_migration_revokes_default_ledger_grants_before_reapply(pool:
         .await
         .unwrap();
     sqlx::raw_sql(include_str!(
-        "../migrations/202612110001_attachment_storage.sql"
+        "../migrations/202612110002_attachment_storage.sql"
     ))
     .execute(&mut *tx)
     .await

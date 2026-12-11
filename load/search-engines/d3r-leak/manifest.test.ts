@@ -277,16 +277,39 @@ function pinnedV58(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('leak v59 pins Attachment ledger grant sources with v58 schema and conditions', () => {
+function pinnedV59(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v59.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '56d83432ca0d1c4fc866b90820d23fe045d78bfaca456c32d64902adcdaa26ff');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('leak v60 pins both migrations with v59 schema and conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV59();
+  const migrations = ['server/migrations/202612110001_saved_messages.sql',
+    'server/migrations/202612110002_attachment_storage.sql'];
+  assert.deepEqual([previousVersion, version], [59, 60]);
+  assert.deepEqual(conditions, previousConditions);
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.map(source => source.path), [...before.keys(), ...migrations].sort());
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r-leak/manifest.ts',
+      'load/search-engines/d3r/manifest.ts', 'load/search-engines/manifest.ts', 'load/search-engines/summarize.ts',
+      ...migrations]);
+});
+
+test('leak v59 pins Saved Messages sources with v58 schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV59();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV58();
   assert.deepEqual([previousVersion, version], [58, 59]);
   assert.deepEqual(conditions, previousConditions);
   assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
   const before = new Map(previousSources.map(source => [source.path, source.sha256]));
   assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
-    ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts',
-      'load/search-engines/manifest.ts', 'load/search-engines/summarize.ts']);
+    ['.gitattributes', 'load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/d3r/path.ts',
+      'load/search-engines/manifest.ts', 'load/search-engines/summarize.ts', sources.channels, sources.channelVisibility]);
 });
 
 test('leak v58 pins read-position grant sources with v57 schema and conditions', () => {

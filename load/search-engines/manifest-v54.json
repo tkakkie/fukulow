@@ -1,5 +1,5 @@
 {
-  "sha256": "a682a413d24254c23fc8893b577dff4387da02845af77cd8fb4c3b06eb1be645",
+  "sha256": "1c48b83509f467cf97c17eb7061b82bcef00891fe3ca3498117225ca3e030417",
   "frozen": {
     "version": 54,
     "date": "2026-12-11",
@@ -64,7 +64,7 @@
       },
       {
         "path": "deploy/db-grants.sql",
-        "sha256": "9b77c9a9e2a03f8ce62496f45781ece12eaa965f1fe3d7fcd447b16d77046202"
+        "sha256": "24d823e53cc0c0bb81ee3e0fa29dfd759c960a1f9664a97ae9d5f230f7e8736b"
       },
       {
         "path": "deploy/db-role-settings.sql",
@@ -136,7 +136,7 @@
       },
       {
         "path": "load/search-engines/d3r/path.ts",
-        "sha256": "9fb976932a2bf67cab013f6b874d2e4d2c0773b90867e78da89b21880450f1c4"
+        "sha256": "a6fe707da1b0eea6f27898315e9b1517357a29e694e9eb6c992ea7e12da56cad"
       },
       {
         "path": "load/search-engines/d3r/rls.ts",
@@ -172,7 +172,7 @@
       },
       {
         "path": "load/search-engines/manifest.ts",
-        "sha256": "80a1ed3ef97498b543cca1b88205c40c9ca76eab8e7afca76e9f9c4cb0d0d94d"
+        "sha256": "fabcb85d22d55d4abccc7a9d5d1badaf35add52eb21890a9dd37061a7f85c9f9"
       },
       {
         "path": "load/search-engines/pgroonga.sql",
@@ -439,8 +439,8 @@
         "sha256": "901ec31547a9794f47c04b42a63ac303db6877ff0ef4c276974247fce918fcf7"
       },
       {
-        "path": "server/migrations/202612110001_attachment_storage.sql",
-        "sha256": "e0059bcc10380307c639a1dd1124477b713fbc78b040ae6c8ad92938538ad65d"
+        "path": "server/migrations/202612110001_saved_messages.sql",
+        "sha256": "86ee9c3270e2b38161cf15640168a1320b5ee97585d8cb863afbef09e4520d7f"
       },
       {
         "path": "server/src/auth.rs",
@@ -476,11 +476,11 @@
       },
       {
         "path": "server/src/channels.rs",
-        "sha256": "f5c4428d09221c776a9acef0d2cf2ea632f30611178cfcc748a94e437ec8d81c"
+        "sha256": "c240bc4c9732cf65cd25a4922735d5be7a0d2c0c5890600b99d992f1ae34c155"
       },
       {
         "path": "server/src/channels/visibility.rs",
-        "sha256": "094d87f326d7550649a317094e3d68d4780f1654ac5af3aaf980cd8167b47b9f"
+        "sha256": "843e7e6f5fc0a300c3e67d17258d652bd45463ab326efe642b9c2f8cb2973979"
       },
       {
         "path": "server/src/database/context.rs",
@@ -561,7 +561,7 @@
       "server/migrations/202612090003_unread_snapshot_recount.sql",
       "server/migrations/202612090004_unread_snapshot_gc.sql",
       "server/migrations/202612090005_unread_position_grants.sql",
-      "server/migrations/202612110001_attachment_storage.sql"
+      "server/migrations/202612110001_saved_messages.sql"
     ],
     "setup": {
       "forceSearchRls": "ALTER TABLE public.messages FORCE ROW LEVEL SECURITY;\nALTER TABLE public.message_search_terms FORCE ROW LEVEL SECURITY;\nALTER TABLE public.users FORCE ROW LEVEL SECURITY;\nALTER TABLE public.channels FORCE ROW LEVEL SECURITY;\nALTER TABLE public.channel_members FORCE ROW LEVEL SECURITY;",

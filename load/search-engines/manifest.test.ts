@@ -13,6 +13,7 @@ const b1V16 = 'manifest-b1-v16.json';
 const b1V17 = 'manifest-b1-v17.json';
 const b1V18 = 'manifest-b1-v18.json';
 const b1V19 = 'manifest-b1-v19.json';
+const b1V20 = 'manifest-b1-v20.json';
 function pinnedB1V14() {
   const text = readFileSync(new URL(b1V14,import.meta.url),'utf8');
   assert.equal(hash(text),'b07db612f78adede8866468342147f1e8c4303175357b7be4c0e37dcb5147851');
@@ -56,12 +57,33 @@ function pinnedB1V19() {
   assert.equal(doc.sha256,hash(JSON.stringify(doc.frozen)));
   return doc.frozen as typeof frozen;
 }
+function pinnedB1V20() {
+  const text = readFileSync(new URL(b1V20,import.meta.url),'utf8');
+  assert.equal(hash(text),'3b945b5fd6351de5cb1e343587fc48143aa0b71b9c39eb2ef743ebc9df9b2d5a');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256,hash(JSON.stringify(doc.frozen)));
+  return doc.frozen as typeof frozen;
+}
 test('checked-in current manifest matches the evaluation inputs',()=>{
-  assert.equal(manifestFile,'load/search-engines/manifest-b1-v20.json');
+  assert.equal(manifestFile,'load/search-engines/manifest-b1-v21.json');
   assert.equal(loadManifest().sha256,document.sha256);
 });
-test('B1 v20 pins Attachment ledger grants with v19 schema and conditions',()=>{
+test('B1 v21 pins both migrations with v20 schema and conditions',()=>{
   const {version,date,sourceHashes,...conditions} = frozen;
+  const {version:previousVersion,date:previousDate,sourceHashes:previousSources,...previousConditions} = pinnedB1V20();
+  const migrations = ['server/migrations/202612110001_saved_messages.sql',
+    'server/migrations/202612110002_attachment_storage.sql'];
+  assert.deepEqual([previousVersion,version],[20,21]);
+  assert.equal(date,previousDate);
+  assert.deepEqual(conditions,previousConditions);
+  const before = new Map(previousSources.map(source=>[source.path,source.sha256]));
+  assert.deepEqual(sourceHashes.map(source=>source.path),[...before.keys(),...migrations].sort());
+  assert.deepEqual(sourceHashes.filter(source=>before.get(source.path)!==source.sha256).map(source=>source.path),
+    ['.gitattributes','deploy/db-grants.sql','load/search-engines/manifest.ts','load/search-engines/summarize.ts',
+      ...migrations]);
+});
+test('B1 v20 refreshes source pins with v19 schema and conditions',()=>{
+  const {version,date,sourceHashes,...conditions} = pinnedB1V20();
   const {version:previousVersion,date:previousDate,sourceHashes:previousSources,...previousConditions} = pinnedB1V19();
   assert.deepEqual([previousVersion,version],[19,20]);
   assert.deepEqual([previousDate,date],['2026-12-09','2026-12-11']);
@@ -69,7 +91,7 @@ test('B1 v20 pins Attachment ledger grants with v19 schema and conditions',()=>{
   const before = new Map(previousSources.map(source=>[source.path,source.sha256]));
   assert.deepEqual(sourceHashes.map(source=>source.path),[...before.keys()]);
   assert.deepEqual(sourceHashes.filter(source=>before.get(source.path)!==source.sha256).map(source=>source.path),
-    ['.gitattributes','deploy/db-grants.sql','load/search-engines/manifest.ts','load/search-engines/summarize.ts']);
+    ['.gitattributes','load/search-engines/manifest.ts','load/search-engines/summarize.ts']);
 });
 test('B1 v19 pins read-position grants with v18 schema and conditions',()=>{
   const {version,date,sourceHashes,...conditions} = pinnedB1V19();
@@ -304,7 +326,7 @@ test('LF attributes cover exactly the frozen inputs and manifests',()=>{
   const attributes = readFileSync(new URL('../../.gitattributes',import.meta.url),'utf8')
     .split('\n').filter(line=>line && !line.startsWith('#'));
   assert.deepEqual(attributes,[...frozen.sourceHashes.map(source=>source.path),
-    'load/search-engines/manifest-v1.json','load/search-engines/manifest-v2.json','load/search-engines/manifest-v3.json','load/search-engines/manifest-v4.json','load/search-engines/manifest-v5.json','load/search-engines/manifest-v6.json','load/search-engines/manifest-v7.json','load/search-engines/manifest-v8.json','load/search-engines/manifest-v9.json','load/search-engines/manifest-v11.json','load/search-engines/manifest-v12.json','load/search-engines/manifest-v13.json',`load/search-engines/${b1V14}`,`load/search-engines/${b1V15}`,`load/search-engines/${b1V16}`,`load/search-engines/${b1V17}`,`load/search-engines/${b1V18}`,`load/search-engines/${b1V19}`,manifestFile]
+    'load/search-engines/manifest-v1.json','load/search-engines/manifest-v2.json','load/search-engines/manifest-v3.json','load/search-engines/manifest-v4.json','load/search-engines/manifest-v5.json','load/search-engines/manifest-v6.json','load/search-engines/manifest-v7.json','load/search-engines/manifest-v8.json','load/search-engines/manifest-v9.json','load/search-engines/manifest-v11.json','load/search-engines/manifest-v12.json','load/search-engines/manifest-v13.json',`load/search-engines/${b1V14}`,`load/search-engines/${b1V15}`,`load/search-engines/${b1V16}`,`load/search-engines/${b1V17}`,`load/search-engines/${b1V18}`,`load/search-engines/${b1V19}`,`load/search-engines/${b1V20}`,manifestFile]
     .sort().map(path=>`/${path} text eol=lf`));
 });
 test('manifest content tampering is refused',()=>{
