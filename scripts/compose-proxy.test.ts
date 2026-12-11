@@ -6,6 +6,18 @@ import { cwd, env, args, checkRestrictions } from './compose-test-helpers.ts'
 
 const permissionsPolicy = 'accelerometer=(), autoplay=(), camera=(), clipboard-read=(), clipboard-write=(self), display-capture=(), encrypted-media=(), fullscreen=(), geolocation=(), gyroscope=(), hid=(), idle-detection=(), magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(), screen-wake-lock=(), serial=(), usb=(), web-share=(), xr-spatial-tracking=()'
 
+test('CI Caddy publishes only ephemeral loopback HTTPS', () => {
+  const services = JSON.parse(execFileSync('docker', [
+    'compose', '--env-file', '/dev/null', '-f', 'compose.yml', '-f', 'compose.dev.yml',
+    '-f', 'compose.ci-caddy.yml', '--profile', 'caddy', 'config', '--format', 'json',
+  ], { cwd, env, encoding: 'utf8' })).services
+  assert.deepEqual(Object.keys(services).sort(), ['app', 'caddy', 'db', 'migrate'])
+  assert.deepEqual(Object.keys(services).filter(name => services[name].ports?.length), ['caddy'])
+  assert.equal(services.caddy.ports.length, 1)
+  const { host_ip, protocol, published, target } = services.caddy.ports[0]
+  assert.deepEqual([host_ip, protocol, published ?? '0', target], ['127.0.0.1', 'tcp', '0', 443])
+})
+
 test('none publishes only loopback by default and keeps bundled proxy trust isolated', () => {
   const file = 'compose.external-proxy.yml'
   const domain = { FUKULOW_DOMAIN: 'chat.example.com' }
