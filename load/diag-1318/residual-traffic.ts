@@ -45,7 +45,10 @@ export function reconcileSends(sends: Send[], points: K6Point[],
     'other transport failure count differs from k6 summary');
   assert.equal(points.reduce((sum, point) => sum + ('drop' in point ? point.drop : 0), 0), traffic.dropped,
     'timed drops differ from k6 summary');
-  assert.ok(points.every(point => point.at >= start - recording.baselineMs && point.at <= recordedThrough),
+  const baselineStart = start - recording.baselineMs;
+  // k6 can sample zero active VUs while paused before the baseline starts.
+  assert.ok(points.every(point => point.at <= recordedThrough &&
+    (point.at >= baselineStart || ('vus' in point && point.vus === 0))),
     'k6 metric timestamp outside the recording');
   const vuTimes = points.filter(point => 'vus' in point && point.vus > 0 && point.at >= start && point.at < arrivalsEnd)
     .map(point => point.at).sort((a, b) => a - b);
