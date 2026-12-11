@@ -1,11 +1,18 @@
 name: release
-# #808: a maintainer-created vX.Y.Z or vX.Y.Z-pre tag publishes ghcr.io/tkakkie/fukulow.
+# A maintainer-created vX.Y.Z or vX.Y.Z-pre tag publishes the GHCR image (#808) and bundle (#809).
 # Pull requests touching the release path run a dry run: the same build and checks, no push.
 on:
   push:
     tags: ['v*']
   pull_request:
-    paths: [.github/workflows/release.yml, 'scripts/release-*.ts', Dockerfile, .dockerignore, compose.yml]
+    paths:
+      - .github/workflows/release.yml
+      - 'scripts/release-*.ts'
+      - Dockerfile
+      - .dockerignore
+      - .env.example
+      - 'compose*.yml'
+      - 'deploy/**'
 permissions: {}
 concurrency:
   group: release-${{ github.ref }}
@@ -79,9 +86,11 @@ jobs:
             --label "org.opencontainers.image.licenses=$license" \
             --output "type=docker,oci-mediatypes=true,dest=$ARCHIVE,name=fukulow-release:$ARCH,rewrite-timestamp=true" .
       - name: Platform, non-root user and OCI labels
+        id: oci
+        shell: bash
         env:
           LICENSE: ${{ steps.build.outputs.license }}
-        run: node scripts/release-oci.ts check "$ARCHIVE" "$ARCH" "$VERSION" "$GITHUB_SHA" "$LICENSE"
+        run: node scripts/release-oci.ts check "$ARCHIVE" "$ARCH" "$VERSION" "$GITHUB_SHA" "$LICENSE" | tee -a "$GITHUB_OUTPUT"
       - name: Load the exact archive for the pre-publish checks
         run: docker load -i "$ARCHIVE"
       - name: License and notice files (#807)
@@ -101,6 +110,11 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
           dependency-snapshot: false
+      - name: Build and verify the deployment bundle offline
+        if: github.event_name == 'pull_request' && matrix.arch == 'amd64'
+        env:
+          DIGEST: ${{ steps.oci.outputs.digest }}
+        run: node scripts/release-bundle-smoke.ts "v$VERSION" "ghcr.io/tkakkie/fukulow:$VERSION@$DIGEST" "fukulow-release:$ARCH"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ matrix.arch }}
@@ -233,7 +247,13 @@ jobs:
         with: { fetch-depth: 0, persist-credentials: false }
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version-file: .node-version }
-      - name: GitHub Release with digests, upgrade notes and generated notes
+      - name: Build the deployment bundle with the published index digest
+        env:
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          INDEX: ${{ needs.publish.outputs.index }}
+        run: node scripts/release-bundle.ts "$TAG" "$RUNNER_TEMP" "ghcr.io/tkakkie/fukulow:$VERSION@$INDEX"
+      - name: GitHub Release with the bundle, digests and notes
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -250,4 +270,5 @@ jobs:
           flags=(--verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes "--latest=$LATEST")
           if [ -n "$PREVIOUS" ]; then flags+=(--notes-start-tag "$PREVIOUS"); fi
           if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
-          gh release create "$TAG" "${flags[@]}"
+          bundle="$RUNNER_TEMP/fukulow-$TAG.tar.gz"
+          gh release create "$TAG" "${flags[@]}" "$bundle" "$bundle.sha256"

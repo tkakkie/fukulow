@@ -98,9 +98,10 @@ To leave bundled: stop writers, back up, restore externally, stop the bundled DB
 - The binary is PID 1, with Docker’s default SIGTERM and a 75 s stop grace (#195). It starts no children and needs no init wrapper.
 
 ### Releases (#808)
-- A ruleset limits `v*` writes. After green `ci`, `e2e-compose`, `gitleaks` and `security` push runs, the maintainer tags `vX.Y.Z` or `vX.Y.Z-pre` on `main`. `release.yml` enforces the gates. Retry after CI. Never move version tags.
-- Native amd64/arm64 Linux builds skip cache. Push archives by digest after platform, UID, OCI label, license and Compose security checks. Only publish can write packages and attest platform/index SBOM and provenance. A fresh runner verifies attestations and runs the index Compose smoke before releasing digests, migration/config changes and notes.
+- After `ci`, `e2e-compose`, `gitleaks` and `security` pass on the `main` push, the maintainer tags `vX.Y.Z` or `vX.Y.Z-pre`. The `v*` ruleset limits writes. Retry after CI. Never move version tags.
+- Uncached native amd64/arm64 builds check platform, UID, OCI labels, license and Compose security. Only publish pushes by digest and attests platform/index SBOM and provenance. A fresh runner verifies attestations and runs the Compose smoke before release.
 - Publish `X.Y.Z` plus `X.Y` and `latest` if newest in the line and overall, respectively (`0.x` until 1.0). Pre-releases publish only `X.Y.Z-pre`.
+- The release bundle (#809) is `fukulow-vX.Y.Z[-pre].tar.gz` with a `.sha256` file. It holds `compose.yml`, overlays, proxy and DB role files, `.env.example` and a docs link. App and migrate pin the GHCR tag and index digest.
 - Upgrade: check out the tag, set `FUKULOW_VERSION=X.Y.Z@sha256:<index>`, then follow the database upgrade above. Rollback limits: [workflow §15](../workflow.md#15-releases).
 - For a new bundled DB, run `docker run --rm --read-only --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work <image> init --version <release-pin>` in the Compose directory. `caddy` (default), `nginx` and `none` require `--domain HOST` and refuse `localhost` and its subdomains regardless of case. `--proxy trial` defaults to `localhost`. The setup token and both DB passwords each use 32 OS-random bytes in lowercase hex.
 - Init publishes a new 0600 `.env` via unnamed Linux staging or 0600 `.env.init`. If interrupted, wait for init to stop, remove `.env.init` if present and retry only if `.env` is absent.
