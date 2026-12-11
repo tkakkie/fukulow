@@ -1,5 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { Database, Session } from './database.ts';
+import type { Database, Session } from './database.ts';
+import type { CControl } from './c-control.ts';
+import type { cProbeTransactions } from './c-limits.ts';
 import type { Point } from './model.ts';
 import { multiSender, multiWriter, probeChannelsSql, probeLocksSql, seedControls } from './multi-channel-sql.ts';
 import { accessChannelCount, channels } from './paired-rules.ts';
@@ -27,9 +29,14 @@ export function orderProbeChannels(point: Point, sorted: FixtureChannel[]): Prob
     : c.fixtureIndex === 1 ? 1 : null }));
 }
 
+export function timedProbeSender(target: ProbeChannel, statement: string, overlapTransaction?: string) {
+  return timedSender(statement, target.acquisitionIndex === null ? begin : overlapTransaction);
+}
+
 export async function measureMultiChannel<Evidence>(db: Database, seed: string, point: Point, tracking: FunctionTracking = 'none',
     proof?: { switchState: (clone: string) => unknown;
-      before: (writer: Session, observer: Session) => Promise<() => Promise<Evidence>> }) {
+      before: (writer: Session, observer: Session) => Promise<() => Promise<Evidence>> },
+    bounds?: { tx: ReturnType<typeof cProbeTransactions>; control: CControl; rendezvous: number }) {
   const name = tracking === 'pl' ? 'multi_frontier_trial' : 'multi_trial';
   const baselineName = 'multi_baseline';
   db.clone(name, seed);
@@ -40,7 +47,7 @@ export async function measureMultiChannel<Evidence>(db: Database, seed: string, 
     const statement = ({ fixtureIndex }: FixtureChannel) =>
       senderStatement(`md5('channel-${fixtureIndex}')::uuid`, `sender-probe-${fixtureIndex}`);
     db.clone(baselineName, name);
-    const baseline = new Session(db.name, baselineName);
+    const baseline = db.open(baselineName);
     const baselines = new Map<number, number>();
     const roles: Record<string, RuntimeRole> = {};
     let baselineSwitch;
@@ -48,15 +55,20 @@ export async function measureMultiChannel<Evidence>(db: Database, seed: string, 
       baselineSwitch = proof?.switchState(baselineName);
       roles.multiSenderBaseline = await captureRuntimeRole(baseline, 'multiSenderBaseline');
       for (const target of targets) baselines.set(target.fixtureIndex, await warmSenderBaseline(baseline, statement(target)));
+    } catch (error) {
+      bounds?.control.abort(error);
+      throw error;
     } finally {
+      bounds?.control.stage('ten-channel-baseline-cleanup');
       await baseline.close();
       db.drop(baselineName);
     }
 
+    bounds?.control.stage('ten-channel-writer-setup');
     if (tracking === 'pl') enableFrontierTracking(db, name);
-    const writer = new Session(db.name, name);
-    const observer = new Session(db.name, name, 'postgres');
-    const senders = targets.map(target => ({ target, session: new Session(db.name, name) }));
+    const writer = db.open(name);
+    const observer = db.open(name, 'postgres');
+    const senders = targets.map(target => ({ target, session: db.open(name) }));
     try {
       await Promise.all([writer.query(`SET application_name='${multiWriter}';`),
         ...senders.map(({ session, target }) => session.query(`SET application_name='${multiSender(target.fixtureIndex)}';`))]);
@@ -82,25 +94,35 @@ export async function measureMultiChannel<Evidence>(db: Database, seed: string, 
         const deadline = performance.now() + 10_000;
         do {
           if (failure) throw failure;
-          if (collect(await sampleLocks())) return;
+          const locks = await sampleLocks();
+          if (collect(locks)) {
+            bounds?.control.evidence(locks);
+            return;
+          }
           await delay(2);
-        } while (performance.now() < deadline);
+        } while (bounds || performance.now() < deadline);
         throw new Error(message);
       };
+      const rendezvous = (phase: string, wait: () => Promise<void>) => bounds
+        ? bounds.control.within(phase, bounds.rendezvous, { phase }, wait) : wait();
       const finish = await proof?.before(writer, observer);
-      const changed = watch(writer.query(`${begin}\n${accessSql};\n${probeLocksSql(channels)}`));
+      const change = () => watch(writer.query(`${bounds?.tx.access ?? begin}\n${accessSql};\n${bounds?.tx.endAccess ? bounds.tx.endAccess + '\n' : ''}${probeLocksSql(channels)}`));
       const firstLock = (locks: LockSample[]) => locks.find(l => l.application === multiWriter && l.fixtureIndex === first.fixtureIndex);
       let releaseLocks: LockSample[] = [];
-      await collectUntil(locks => {
-        releaseLocks = locks;
-        return firstLock(locks) !== undefined;
-      }, 'access change did not reach its first #135 lock');
+      let changed: ReturnType<typeof change> | undefined;
+      await rendezvous('ten-channel-writer-barrier', async () => {
+        changed = change();
+        await collectUntil(locks => {
+          releaseLocks = locks;
+          return firstLock(locks) !== undefined;
+        }, 'access change did not reach its first #135 lock');
+      });
 
-      const releasedAt = performance.now();
+      let allSendersReachedMs = 0;
       const reached = new Set<number>();
       const waiting = new Set<number>();
-      const sent = watch(Promise.all(senders.map(async ({ target, session }) => {
-        const output = documents(await session.query(timedSender(statement(target))));
+      const send = () => watch(Promise.all(senders.map(async ({ target, session }) => {
+        const output = documents(await session.query(timedProbeSender(target, statement(target), bounds?.tx.sender)));
         reached.add(target.fixtureIndex);
         return (output.at(-1) as { latency_ms: number }).latency_ms;
       })));
@@ -109,15 +131,22 @@ export async function measureMultiChannel<Evidence>(db: Database, seed: string, 
       // artificial synchronisation can add wait that differs between arms.
       // The sender gates measure wait under this barrier and do not establish
       // production behaviour.
-      await collectUntil(locks => {
-        for (const l of locks) if (l.application !== multiWriter) {
-          reached.add(l.fixtureIndex);
-          if (!l.granted) waiting.add(l.fixtureIndex);
-        }
-        return reached.size === channels;
-      }, 'multi-Channel senders did not reach their #135 locks');
+      let sent: ReturnType<typeof send> | undefined;
+      await rendezvous('ten-channel-sender-barrier', async () => {
+        const releasedAt = performance.now();
+        sent = send();
+        await collectUntil(locks => {
+          for (const l of locks) if (l.application !== multiWriter) {
+            reached.add(l.fixtureIndex);
+            if (!l.granted) waiting.add(l.fixtureIndex);
+          }
+          return reached.size === channels;
+        }, 'multi-Channel senders did not reach their #135 locks');
+        allSendersReachedMs = performance.now() - releasedAt;
+      });
+      if (!changed || !sent) throw new Error('missing ten-Channel probe queries');
+      bounds?.control.stage('ten-channel-access');
       if (!waiting.has(first.fixtureIndex)) throw new Error('first sender did not overlap the access change');
-      const allSendersReachedMs = performance.now() - releasedAt;
       const acquired = (JSON.parse(await changed) as LockSample[]).filter(l => l.application === multiWriter && l.granted);
       if (targets.some(c => acquired.some(l => l.fixtureIndex === c.fixtureIndex) !== (c.acquisitionIndex !== null))) {
         throw new Error('access change acquired an unexpected set of #135 locks');
@@ -139,7 +168,11 @@ export async function measureMultiChannel<Evidence>(db: Database, seed: string, 
       const writerEvidence = await finish?.();
       return { samples, roles, frontier, releaseLocks, acquired, allSendersReachedMs,
         ...(proof && { writerSwitch, baselineSwitch, writerEvidence, accessSql, senderSql: targets.map(statement) }) };
+    } catch (error) {
+      bounds?.control.abort(error);
+      throw error;
     } finally {
+      bounds?.control.stage('ten-channel-cleanup');
       await writer.close();
       await Promise.allSettled([observer.close(), ...senders.map(({ session }) => session.close())]);
     }

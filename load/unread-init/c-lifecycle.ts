@@ -1,4 +1,7 @@
-import { Database, Session } from './database.ts';
+import type { Database } from './database.ts';
+import type { RecordFailure } from './c-fail-fast.ts';
+import type { CControl } from './c-control.ts';
+import { cLimits, cProbeTransactions } from './c-limits.ts';
 import { allTableStats, capturePhase, lifecycleTotals, positionTables, storageSql, type RowStats } from './c-accounting.ts';
 import { captureRoute, switchState, verifyAccessRows } from './c-evidence.ts';
 import { frontier, historicalPairs, memberId, type CPoint } from './c-fixture.ts';
@@ -35,15 +38,17 @@ const lossSql = `UPDATE channels SET visibility='private' WHERE organization_id=
 export const lifecycleRoleKeys = ['lifecycleWriter', 'accessSender', 'gcReader', 'gcSender', 'gcMarker'] as const;
 
 export async function measureLifecycle(db: Database, seed: string, p: CPoint, enabled: boolean,
-    sql: CReadSql, topicFile: string) {
+    sql: CReadSql, topicFile: string, control: CControl, fail: RecordFailure) {
+  const bounds = { tx: cProbeTransactions(p), control };
+  control.stage('lifecycle-clone');
   const name = 'c_lifecycle';
   db.clone(name, seed);
-  const writer = new Session(db.name, name);
-  const observer = new Session(db.name, name, 'postgres');
-  const vacuum = new Session(db.name, name, 'postgres');
-  const reader = new Session(db.name, name);
-  const sender = new Session(db.name, name);
-  const marker = new Session(db.name, name);
+  const writer = db.open(name);
+  const observer = db.open(name, 'postgres');
+  const vacuum = db.open(name, 'postgres');
+  const reader = db.open(name);
+  const sender = db.open(name);
+  const marker = db.open(name);
   try {
     const state = switchState(db, name, enabled);
     db.sql(positionTables.map(t => `ALTER TABLE public.${t} SET (autovacuum_enabled=false);`).join('\n'), name);
@@ -51,19 +56,23 @@ export async function measureLifecycle(db: Database, seed: string, p: CPoint, en
       captureRuntimeRole(writer, 'lifecycleWriter'), captureRuntimeRole(reader, 'gcReader'),
       captureRuntimeRole(sender, 'gcSender'), captureRuntimeRole(marker, 'gcMarker'),
     ]);
-    const access = await measureAccess(db, name, writer, p, true, 'none', allTableStats);
+    control.stage('lifecycle-access-barrier');
+    const access = await measureAccess(db, name, writer, p, true, 'none', allTableStats,
+      { ...bounds, accessPhase: 'lifecycle-access' });
     if (!access.writerWal) throw new Error('missing lifecycle access WAL');
     verifyAccessRows(p, enabled, access.deltas as RowStats);
+    control.stage('lifecycle-access-oracle');
     const route = await captureRoute(writer, p, enabled);
     await writer.query(`${begin}${postGrant(p.topics, frontier(p), false, true)} COMMIT;`);
     db.sql('ANALYZE;', name);
+    control.stage('lifecycle-marks');
     const marks = await capturePhase(writer, observer, async () => {
       const plans = [];
       const statements = [];
       let commitMs = 0;
       for (let index = 1; index <= p.members; index++) {
         const statement = `${clockStart}
-${begin} SET LOCAL lock_timeout='5s';
+${begin} SET LOCAL lock_timeout='${cLimits.sql.gcAndMark}ms';
 EXPLAIN (ANALYZE,BUFFERS,WAL,TIMING OFF,FORMAT JSON) ${advancingMarks(p, index).split(';\n').join(';\nEXPLAIN (ANALYZE,BUFFERS,WAL,TIMING OFF,FORMAT JSON) ')};
 COMMIT; ${clockEnd}`;
         const raw = await writer.query(statement);
@@ -74,9 +83,11 @@ COMMIT; ${clockEnd}`;
       }
       return { statements, plans, commitMs };
     });
+    control.stage('lifecycle-marked-oracle');
     const parents = JSON.parse(await writer.query(`${begin}${normalizedParents} COMMIT;`));
     await snapshotTopicPositions(writer, normalizedTopics);
     const topics = await captureTopicPositions(writer, topicFile);
+    control.stage('lifecycle-loss');
     const lossStatement = `${begin} EXPLAIN (ANALYZE,BUFFERS,WAL,TIMING OFF,FORMAT JSON) ${lossSql}; COMMIT;`;
     const loss = await capturePhase(writer, observer, async () => ({ statement: lossStatement,
       plans: documents(await writer.query(lossStatement)) }));
@@ -93,8 +104,11 @@ COMMIT;`));
         loss.rows.topic_read_positions.delete !== (enabled ? sparseRows : p.members * p.topics)) {
       issues.push('cohort loss did not remove the admitted positions');
     }
+    if (issues.length) fail(issues.join(', '), { marks, loss, cohortLeft });
     await reader.query(prepareReads(sql));
-    const gc = await collectGc(writer, observer, reader, sender, marker, p.topics, historicalPairs(p), enabled);
+    control.stage('lifecycle-gc');
+    const gc = await collectGc(writer, observer, reader, sender, marker, p.topics, historicalPairs(p), enabled, fail);
+    control.stage('lifecycle-vacuum');
     const beforeVacuum = JSON.parse(await observer.query(storageSql));
     // VACUUM requires table ownership/MAINTAIN. Record WAL and reclaimed space
     // for this maintenance command without using its owner latency in inference.
@@ -116,7 +130,11 @@ COMMIT;`));
     return { state, route, access, marks, loss, gc, cohortLeft, issues: [...issues, ...gc.issues],
       vacuum: { ...maintenance, sql: vacuumSql, verbose: vacuum.stderr, before: beforeVacuum, after: afterVacuum, reclaim },
       totals, oracle: { parents, topics }, roles: { lifecycleWriter, accessSender: access.senderRole, gcReader, gcSender, gcMarker } };
+  } catch (error) {
+    control.abort(error);
+    throw error;
   } finally {
+    control.stage('lifecycle-cleanup');
     await writer.close();
     await Promise.allSettled([observer, vacuum, reader, sender, marker].map(s => s.close()));
     db.drop(name);

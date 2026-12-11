@@ -8,6 +8,7 @@
     type = 'button',
     disabled = false,
     ariaLabel,
+    title,
     ariaDescribedBy,
     ariaCurrent,
     ariaExpanded,
@@ -16,6 +17,7 @@
     tabindex,
     testid,
     buttonRef = $bindable(null),
+    onpointerdown,
     onclick,
     onkeydown,
     children,
@@ -24,6 +26,7 @@
     type?: 'button' | 'submit' | 'reset'
     disabled?: boolean
     ariaLabel?: string
+    title?: string
     ariaDescribedBy?: string
     ariaCurrent?: 'page' | 'step' | 'location' | 'date' | 'time' | 'true' | 'false'
     ariaExpanded?: boolean
@@ -32,6 +35,7 @@
     tabindex?: number
     testid?: string
     buttonRef?: HTMLButtonElement | null
+    onpointerdown?: (e: PointerEvent) => void
     onclick?: (e: MouseEvent) => void
     onkeydown?: (e: KeyboardEvent) => void
     children?: Snippet
@@ -44,6 +48,7 @@
   {type}
   {disabled}
   aria-label={ariaLabel}
+  {title}
   aria-describedby={ariaDescribedBy}
   aria-current={ariaCurrent}
   aria-expanded={ariaExpanded}
@@ -51,6 +56,7 @@
   aria-pressed={ariaPressed}
   {tabindex}
   data-testid={testid}
+  {onpointerdown}
   {onclick}
   {onkeydown}
 >

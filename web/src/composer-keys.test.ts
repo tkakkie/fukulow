@@ -6,6 +6,7 @@ import {
   IME_COMPOSING_KEY_CODE,
   emojiKey,
   isImeComposing,
+  isRepeatedSubmitEnter,
   mentionKey,
   resolveRovingMessageId,
   shouldCloseOnEscape,
@@ -53,7 +54,16 @@ describe('composer-keys: IME-safe Enter, Escape, shortcuts and ARIA tabs (docs/u
     expect(shouldSubmitOnEnter({ key: 'Enter', ctrlKey: true })).toBe(false)
     expect(shouldSubmitOnEnter({ key: 'Enter', metaKey: true })).toBe(false)
     expect(shouldSubmitOnEnter({ key: 'Enter', defaultPrevented: true })).toBe(false)
+    expect(shouldSubmitOnEnter({ key: 'Enter', repeat: true })).toBe(false)
+    expect(shouldSubmitOnEnter({ key: 'Enter', repeat: false })).toBe(true)
     expect(shouldSubmitOnEnter({ key: 'a' })).toBe(false)
+
+    expect(isRepeatedSubmitEnter({ key: 'Enter', repeat: true })).toBe(true)
+    expect(isRepeatedSubmitEnter({ key: 'Enter', repeat: false })).toBe(false)
+    expect(isRepeatedSubmitEnter({ key: 'Enter' })).toBe(false)
+    expect(isRepeatedSubmitEnter({ key: 'Enter', repeat: true, shiftKey: true })).toBe(false)
+    expect(isRepeatedSubmitEnter({ key: 'Enter', repeat: true, isComposing: true })).toBe(false)
+    expect(isRepeatedSubmitEnter({ key: 'Enter', repeat: true, defaultPrevented: true })).toBe(false)
   })
 
   it('handles Escape only when not composing and without modifiers or defaultPrevented', () => {

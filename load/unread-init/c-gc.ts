@@ -1,3 +1,5 @@
+import { stopOnPlanFailure, type RecordFailure } from './c-fail-fast.ts';
+import { cLimits } from './c-limits.ts';
 import type { Session } from './database.ts';
 import { capturePhase, clockMs, gcChunk, gcHoldLimit, gcLock, setScope, wall } from './c-accounting.ts';
 import { memberId } from './c-fixture.ts';
@@ -45,12 +47,12 @@ const cursorSql = `SELECT coalesce(json_agg(q),'[]') FROM (${gcCall(noCursor)}) 
 const keyIsSafe = (key: string) => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(key);
 
 export async function collectGc(writer: Session, observer: Session, reader: Session, sender: Session, marker: Session,
-    topics: number, density: number, switched: boolean) {
+    topics: number, density: number, switched: boolean, fail: RecordFailure) {
   const initial = await backlog(writer);
   const steps = [];
   const issues: string[] = [];
   if (initial.headers !== Number(switched) || initial.totals !== (switched ? topics : 0)
-      || initial.own !== (switched ? density : 0) || initial.retired !== 0) issues.push('unexpected backlog after cohort loss');
+      || initial.own !== (switched ? density : 0) || initial.retired !== 0) fail('unexpected backlog after cohort loss', { initial });
   let before = initial;
   // Both arms issue the same number of GC/competing workload transactions.
   // Also allow one final header-only visit if a full chunk left it behind.
@@ -74,7 +76,7 @@ ${wall('after_lock')}`);
         reader.query(`${wall('before')} ${begin} SET LOCAL plan_cache_mode=force_custom_plan;
 EXPLAIN (ANALYZE,TIMING OFF,BUFFERS,FORMAT JSON) EXECUTE ${ownerCounts}; COMMIT; ${timeWindow}`),
         sender.query(`${wall('before')} ${begin}${senderStatement(channel, `gc-probe-${suffix}`)} COMMIT; ${timeWindow}`),
-        marker.query(`${wall('before')} ${begin} SET LOCAL lock_timeout='5s';
+        marker.query(`${wall('before')} ${begin} SET LOCAL lock_timeout='${cLimits.sql.gcAndMark}ms';
 EXPLAIN (ANALYZE,BUFFERS,WAL,TIMING OFF,FORMAT JSON)
 UPDATE channel_read_positions SET read_seq=GREATEST(read_seq,initial_seq+1)
 WHERE organization_id=${org} AND channel_id=${channel} AND member_id=${memberId(0)};
@@ -93,17 +95,20 @@ ROLLBACK; ${timeWindow}`),
       return { ...result, probes: { read, send, mark, concurrent,
         flags: read.plans.flatMap(([plan]) => cPlanFlags(plan, 'counts', topics, 1, 51)) } };
     });
-    const after = await backlog(writer);
-    if (!gcProgress(before, after, expectedWork) ||
-        Boolean(phase.result.cursor) !== expectedWork || phase.result.cursorEnd.length) issues.push('GC batch progress/cursor mismatch');
     if (phase.result.lock.upper > gcHoldLimit || phase.result.cursorHoldMs > gcHoldLimit
         || phase.result.lock.lower < 0 || phase.result.lock.upper < phase.result.lock.lower) {
-      issues.push('GC lock bracket exceeds limit');
+      fail('GC lock bracket exceeds limit', { visit, phase });
+    }
+    if ('probes' in phase.result && phase.result.probes) stopOnPlanFailure(fail, phase.result.probes.flags, { visit, phase });
+    const after = await backlog(writer);
+    if (!gcProgress(before, after, expectedWork) ||
+        Boolean(phase.result.cursor) !== expectedWork || phase.result.cursorEnd.length) {
+      fail('GC batch progress/cursor mismatch', { visit, phase, before, after });
     }
     steps.push({ ...phase, backlog: after });
     before = after;
   }
-  if (before.headers || before.totals || before.own || before.retired) issues.push('GC did not reach quiescence within the batch budget');
+  if (before.headers || before.totals || before.own || before.retired) fail('GC did not reach quiescence within the batch budget', { initial, steps, before });
   return { initial, steps, issues, budget };
 }
 
