@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { walWindow, type Snapshot, type Stack } from '../slice5/stack.ts';
 import { nearestRank } from '../harness-core/nearest-rank.ts';
+import { diagnosticError } from './wal-retention.ts';
 
 export function watchedRelations(stack: Stack): number[] {
   return JSON.parse(stack.sql(`WITH tables AS (
@@ -60,12 +61,17 @@ export function databaseWindow(stack: Stack, before: Snapshot, after: Snapshot,
     after.wal.fpi - before.wal.fpi : null, autovacuum};
 }
 
-export function exactFullPageImages(stack: Stack, before: Snapshot, after: Snapshot) {
-  for (const lsn of [before.lsn, after.lsn]) if (!/^[0-9A-F]+\/[0-9A-F]+$/.test(lsn)) throw new Error('Invalid WAL boundary');
-  if (before.lsn === after.lsn) return {count: 0, bytes: 0};
-  return JSON.parse(stack.sql(`SELECT json_build_object('count', count(*) FILTER (WHERE block_fpi_length > 0),
-    'bytes', coalesce(sum(block_fpi_length),0)) FROM pg_get_wal_block_info('${before.lsn}', '${after.lsn}', false)`)) as
-    {count: number; bytes: number};
+export async function exactFullPageImages(before: string, after: string, query: (sql: string) => Promise<string>) {
+  try {
+    for (const lsn of [before, after]) if (!/^[0-9A-F]+\/[0-9A-F]+$/.test(lsn)) throw new Error('Invalid WAL boundary');
+    if (before === after) return {fullPageImages: {count: 0, bytes: 0}};
+    const fullPageImages = JSON.parse(await query(`SELECT json_build_object('count', count(*) FILTER (WHERE block_fpi_length > 0),
+      'bytes', coalesce(sum(block_fpi_length),0)) FROM pg_get_wal_block_info('${before}', '${after}', false)`)) as
+      {count: number; bytes: number};
+    return {fullPageImages};
+  } catch (error) {
+    return {fullPageImages: null, fullPageImagesReason: diagnosticError(error)};
+  }
 }
 
 export function throughput(latencies: number[], completed: number, totalMs: number, refusals: number, writer: object) {
