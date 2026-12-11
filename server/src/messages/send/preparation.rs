@@ -271,10 +271,12 @@ impl Preparation {
             },
         );
         let job = tokio::task::spawn_blocking(move || {
-            let (worker, legacy_lane, retained) = scheduled;
-            let _worker = worker;
-            let payload = prepare(&check)?;
-            (!check.load(Relaxed)).then_some((payload, legacy_lane, retained))
+            // Keep the reservations together on early exit so the legacy lane
+            // drops before the drain guard.
+            let reservations = scheduled;
+            let payload = prepare(&check).filter(|_| !check.load(Relaxed))?;
+            let (_worker, legacy_lane, retained) = reservations;
+            Some((payload, legacy_lane, retained))
         });
         let _cancel = CancelJob {
             stopped,

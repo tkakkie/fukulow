@@ -1,12 +1,14 @@
 use super::*;
 use crate::{
     messages::{
+        admission::BEFORE_SEND_WAITER_RELEASE,
         limiter::BURST,
         send::preparation::pause_preparation,
         tests::authors::{grant, revoke},
     },
     test_support::eventually,
 };
+use futures_util::FutureExt;
 use std::time::Duration;
 use tokio::{net::TcpListener, sync::oneshot, time};
 
@@ -201,7 +203,17 @@ async fn shutdown_drains_expired_search_preparation_before_closing_pool(pool: Pg
     assert_eq!(delivery.admission().queued_sends(), 1);
     assert!(!f.pools.app.is_closed());
     assert!(!serving.is_finished());
+
+    let waiter = BEFORE_SEND_WAITER_RELEASE.register((f.org, f.public));
     pause.release();
+    waiter.entered().await;
+    let drained_early = delivery.drained().now_or_never().is_some();
+    waiter.release();
+    assert!(
+        !drained_early,
+        "shutdown drain completed before slot release"
+    );
+
     assert!(
         time::timeout(Duration::from_secs(5), serving)
             .await
