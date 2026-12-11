@@ -1515,4 +1515,107 @@ describe('Timeline, TopicView and ReplyPanel first-unread jump behaviour (#1586)
       session.close()
     }
   })
+
+  it('persistent failure during a jump-started main re-anchor makes 1 request and shows a visible error', async () => {
+    const initialMessages = Array.from({ length: 10 }, (_, i) => ({
+      ...record(i + 1, 'c1'),
+      sender: 'other',
+      body: `msg ${i + 1}`,
+    }))
+    const history_generation = initialMessages[0].history_generation
+
+    const net = fakeNetwork()
+    let failReanchor = false
+    let reanchorCalls = 0
+    const baseOptions = net.options('me')
+    const customTopicsApi = {
+      ...baseOptions.topicsApi!,
+      async listTimeline(_channelId: string, query?: { before_position?: number }) {
+        if (failReanchor) {
+          reanchorCalls++
+          await new Promise<void>((resolve) => setTimeout(resolve, 0))
+          return { ok: false as const, kind: 'network' as const }
+        }
+        return ok({
+          authors: { identities: [] },
+          history_generation,
+          as_of_seq: 10,
+          observed_seq: 10,
+          has_more: false,
+          items: initialMessages.map((message) => ({ kind: 'message' as const, message })),
+        })
+      },
+    }
+    net.pages.c1 = ok({ history_generation, as_of_seq: 10, observed_seq: 10, messages: initialMessages, has_more: false })
+    net.unreadChannels.c1 = {
+      ...channel('c1', 'general'),
+      history_generation,
+      as_of_seq: 10,
+      read_seq: 2,
+      unread_count: 8,
+      main_unread_count: 8,
+      mention_unread_count: 0,
+      main_mention_unread_count: 0,
+    }
+
+    const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...baseOptions, topicsApi: customTopicsApi })
+    net.lists[0].resolve(ok({ history_generation, channels: [channel('c1', 'general')] }))
+    net.socket.onReady()
+    await settle()
+    await session.sync.watch('c1')
+    net.subscribed('c1', 10)
+    await settle()
+
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const ch = syncAdapter(session.sync).channel('c1')
+    const topics = topicsAdapter(session.topics, 'c1')
+    const unread = unreadAdapter(session.unread, 'c1')
+    const inst = mount(Timeline, {
+      target: host as unknown as Element,
+      props: { channel: ch, topics, unread, channelId: 'c1', selfId: 'me' },
+    }) as ReturnType<typeof mount> & { jumpToFirstUnread(): Promise<boolean> }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await settle()
+      await flushFrames(3)
+
+      // Push oldest retained row past the paging snapshot (as_of_seq = 10) via live Messages
+      for (let seq = 11; seq <= 420; seq++) {
+        net.event({
+          type: 'message',
+          seq,
+          kind: 'create',
+          message: { ...record(seq, 'c1'), sender: 'other', body: `live ${seq}` },
+        })
+      }
+      await settle()
+      const firstLine = session.topics.get('c1').lines[0]
+      expect(firstLine?.kind === 'message' && firstLine.message.created_seq > 10).toBe(true)
+
+      const scroll = host.querySelector('.timeline-scroll')!
+      setRowGeometry(scroll as never, session.topics.get('c1').lines.length)
+      scroll.scrollTop = 200
+      scroll.dispatchEvent(new MiniDomEvent('scroll'))
+      await flushFrames(2)
+      expect(buttonsByText(host, '最初の未読へ ↑')).toHaveLength(1)
+
+      failReanchor = true
+      const jumpResult = await Promise.race([
+        inst.jumpToFirstUnread(),
+        new Promise<'looped'>((resolve) => {
+          timer = setTimeout(() => resolve('looped'), 150)
+        }),
+      ])
+      await settle()
+      expect(jumpResult).toBe(false)
+      expect(reanchorCalls).toBe(1)
+      expect(session.topics.get('c1').main.error).toBe(true)
+      expect(host.querySelector('[role="alert"]')?.textContent).toContain('以前のメッセージを読み込めませんでした。')
+    } finally {
+      if (timer) clearTimeout(timer)
+      await unmount(inst)
+      session.close()
+    }
+  })
 })

@@ -856,7 +856,6 @@ export function createTopics(sync: Sync, options: {
   async function reanchorMain(channel: string, w: Window, shouldPublishError?: () => boolean) {
     if (!current(channel, w)) return false
     const p = w.main
-    w.mainEpoch++
     p.loading = true; p.error = false; p.hasNewer = true; notify(channel)
     const { result, isCurrent } = await read(channel, w, 'main', () => options.api.listTimeline(channel, {}))
     if (!isCurrent() || w.main !== p) return false
