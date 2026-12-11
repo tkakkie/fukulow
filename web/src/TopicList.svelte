@@ -41,6 +41,9 @@
   const hasOlderPages = $derived(topicState.list.asOfSeq !== undefined && topicState.list.hasMore)
   let filterQuery = $state('')
   let filterInputRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
+  // Keeps the cleared field (and its focus) mounted when no loaded Topic remains.
+  let keepFilterOpen = $state(false)
+  const showFilter = $derived(orderedTopics.length > 0 || filterQuery.length > 0 || keepFilterOpen)
   const filteredTopics = $derived(
     filterLoadedTopics(orderedTopics, filterQuery, (t) => t.baseline?.summary.name),
   )
@@ -48,6 +51,7 @@
   let lastResetScope: { key: string; topics: TopicsAdapter } | null = null
 
   function clearFilter() {
+    keepFilterOpen = orderedTopics.length === 0
     filterQuery = ''
     filterInputRef?.focus()
   }
@@ -60,6 +64,7 @@
       (lastResetScope.key !== scopeKey || lastResetScope.topics !== currentTopics)
     ) {
       filterQuery = ''
+      keepFilterOpen = false
     }
     lastResetScope = { key: scopeKey, topics: currentTopics }
   })
@@ -67,6 +72,7 @@
   $effect(() => {
     if (isUnavailable) {
       filterQuery = ''
+      keepFilterOpen = false
     }
   })
 
@@ -97,7 +103,7 @@
       />
     {/if}
 
-    {#if orderedTopics.length > 0}
+    {#if showFilter}
       {#if onstartnewtopic}
         <div class="topic-list-panel__actions">
           <Button variant="secondary" onclick={onstartnewtopic}>＋ 新しいトピック</Button>
@@ -113,6 +119,7 @@
             autocomplete="off"
             bind:value={filterQuery}
             bind:inputRef={filterInputRef}
+            onblur={() => (keepFilterOpen = false)}
           />
         </div>
         {#if filterQuery.length > 0}
@@ -143,18 +150,22 @@
             </li>
           {/each}
         </ul>
-      {:else}
+      {:else if filterQuery.length > 0}
         <EmptyState title="読み込み済みのトピックに一致する名前がありません。" />
       {/if}
-    {:else if topicState.list.loading}
-      <Skeleton rows={3} label="トピックを読み込み中" />
-    {:else if !topicState.list.error && !hasOlderPages}
-      <EmptyState
-        title="まだトピックがありません。"
-        description="メッセージ入力欄でトピック名を指定して最初のメッセージを送信すると、トピックが作成されます。"
-        actionLabel={onstartnewtopic ? '新しいトピックを作成' : undefined}
-        onaction={onstartnewtopic}
-      />
+    {/if}
+
+    {#if orderedTopics.length === 0 && filterQuery.length === 0}
+      {#if topicState.list.loading}
+        <Skeleton rows={3} label="トピックを読み込み中" />
+      {:else if !topicState.list.error && !hasOlderPages}
+        <EmptyState
+          title="まだトピックがありません。"
+          description="メッセージ入力欄でトピック名を指定して最初のメッセージを送信すると、トピックが作成されます。"
+          actionLabel={onstartnewtopic ? '新しいトピックを作成' : undefined}
+          onaction={onstartnewtopic}
+        />
+      {/if}
     {/if}
 
     {#if hasOlderPages}

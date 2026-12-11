@@ -5,7 +5,7 @@ Shared web UI rules beyond code/tests (#200). Layout A2 (A2–A2-4); wins over [
 ## 1. Layout
 - Left to right (§4 tokens): **rail** (`--rail-width`: logo, navigation, presence, settings, self), rounded **チャンネル column** (`--channel-col-width`, `--navbox`), fluid rounded **main** card (minimum `--main-min-width` only at widths >= 960px), rounded **right panel** card (`--panel-width`, opens/closes).
 - Separate surfaces by tone, radius and `--region-gap`, never lines.
-- Each チャンネル in the column is an accordion row. Open rows show that チャンネル's recent and Unread トピック first (up to 5), then `すべてのトピック(n)›` to open the panel's トピック tab. Leave room for personal sections (#204).
+- Each チャンネル in the column is an accordion row. Open rows show that チャンネル's recent and Unread トピック first (up to 5), then `すべてのトピック(n)›` to open the panel's トピック tab.
 - Place Channel creation before the チャンネル list so loading rows cannot move the form under the pointer. Reserve space for the permission hint so revalidation cannot move the rows.
 - Main shows one **view** (a チャンネル's main timeline or one トピック view). Its Composer is part of that view and posts to it.
 - The panel holds one **layer** (tabs トピック / 概要 / メンバー or a 返信のつながり).
@@ -127,7 +127,7 @@ Render states consistently (A2-2); each fixed-copy state is one component and vi
 
 ## 7. Theme and text size
 - Per-device settings in the rail's 設定 dialog. Theme: `システムに合わせる` (default, `prefers-color-scheme`), `ライト`, `ダーク`. Size: `小`, `標準` (default), `大`, `特大`. Scale root font in `web/src/app.css`: `html` for 標準, `data-text-size` values `s`, `l`, `xl` for 小, 大, 特大. Browser zoom still works.
-- The sole web-storage exemption is `web/src/ui-settings.ts` (#48): `fukulow.ui.theme` (`light | dark`, absent = system) and `fukulow.ui.text-size` (`s | l | xl`, absent = standard). Validate reads, removing unknown values and using defaults (storage errors use in-memory defaults); no other key or value may be stored.
+- The sole web-storage exemption is `web/src/ui-settings.ts` (#48): `fukulow.ui.theme` (`light | dark`, absent = system) and `fukulow.ui.text-size` (`s | l | xl`, absent = standard). Reads drop invalid values; storage errors use in-memory defaults. Tests: no other key/value stored (`ui-settings.test.ts`), no other storage file (`web-boundary.test.ts`).
 - Apply in `main.ts` before mount. No inline script (CSP, #197).
 
 ## 8. Timeline scroll

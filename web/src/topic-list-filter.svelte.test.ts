@@ -670,4 +670,100 @@ describe('TopicList filter in the right panel', () => {
     await unmount(instance)
     sessionModel.close()
   })
+
+  it('keeps an active filter visible and clearable when a live deletion removes the last loaded Topic', async () => {
+    const net = fakeNetwork()
+    const baseOptions = net.options('me')
+    const mOnly = { ...record(3, 'c1'), id: 'm-3', sender: 'other', body: '本文', topic_id: 't-only' }
+
+    const rawSession = createSession({
+      selfId: 'me',
+      organizationId: 'org-1',
+      onEnded: () => {},
+      ...baseOptions,
+      topicsApi: {
+        ...baseOptions.topicsApi!,
+        async listTopics(channelId, query, signal) {
+          if (channelId === 'c1') {
+            return ok({
+              history_generation: HISTORY_GENERATION,
+              as_of_seq: 3,
+              observed_seq: 3,
+              has_more: false,
+              topics: [topicSummaryItem('t-only', '削除されるトピック', mOnly, { firstSeq: 3, lastSeq: 3 })],
+            })
+          }
+          return baseOptions.topicsApi!.listTopics(channelId, query, signal)
+        },
+      },
+    })
+    const sessionModel = createTopicWorkspaceSession(rawSession)
+
+    net.timelines.c1 = ok({
+      authors: { identities: [] },
+      history_generation: HISTORY_GENERATION,
+      as_of_seq: 3,
+      observed_seq: 3,
+      has_more: false,
+      items: [],
+    })
+    net.socket.onReady()
+    net.lists[0].resolve(ok({ history_generation: HISTORY_GENERATION, channels: [channel('c1', 'general')] }))
+
+    const { navigation } = createTopicWorkspaceNavigation('/o/org-1/c/c1?panel=topics')
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const instance = mount(Workspace, {
+      target: host as unknown as Element,
+      props: {
+        navigation,
+        session: sessionModel,
+        organization: topicWorkspaceOrganization(),
+        selectedOrganizationId: 'org-1',
+      },
+    })
+
+    await settle()
+    net.subscribed('c1', 3)
+    await settle()
+    flushSync()
+
+    const panel = host.querySelector('#panel-content')!
+    setInputValue(filterInputIn(panel)!, '削除')
+    expect(topicButtonsIn(panel).map((b) => b.getAttribute('data-topic-id'))).toEqual(['t-only'])
+
+    net.event({
+      type: 'message',
+      kind: 'delete',
+      seq: 4,
+      message: { ...mOnly, version: 4, deleted: true, body: undefined, mentions: undefined },
+    })
+    flushSync()
+    await settle()
+    flushSync()
+
+    expect(topicButtonsIn(panel)).toHaveLength(0)
+    const input = filterInputIn(panel)
+    expect(input).toBeDefined()
+    expect(input!.value).toBe('削除')
+    expect(panel.textContent).toContain('読み込み済みのトピックに一致する名前がありません。')
+    expect(panel.textContent).not.toContain('まだトピックがありません。')
+
+    const clearBtn = buttonsByText(panel, '絞り込みを解除')[0]
+    expect(clearBtn).toBeDefined()
+    clearBtn!.click()
+    flushSync()
+
+    const inputAfterClear = filterInputIn(panel)
+    expect(inputAfterClear).toBe(input)
+    expect(inputAfterClear!.value).toBe('')
+    expect(dom.doc.activeElement).toBe(inputAfterClear)
+    expect(buttonsByText(panel, '絞り込みを解除')).toHaveLength(0)
+    expect(panel.textContent).not.toContain('読み込み済みのトピックに一致する名前がありません。')
+    expect(panel.textContent).toContain('まだトピックがありません。')
+
+    navigation.destroy()
+    await unmount(instance)
+    sessionModel.close()
+  })
 })
