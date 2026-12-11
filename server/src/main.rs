@@ -8,6 +8,7 @@ use fukulow_server::{
 };
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
+mod attachment_config;
 mod http_trial;
 mod init;
 mod measurement_listener;
@@ -123,6 +124,7 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         }
         _ => return Err(USAGE.into()),
     }
+    let _blobs = attachment_config::open().await?;
     let config = ServerConfig::from_env()?;
     if !config.cookie_secure {
         tracing::warn!(target: "fukulow", event = "http_trial", "Local HTTP trial uses non-Secure cookies. Do not use in production.");

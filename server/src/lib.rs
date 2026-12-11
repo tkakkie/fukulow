@@ -1,5 +1,7 @@
 mod allowed_host;
+pub mod attachments;
 pub mod auth;
+pub mod blobs;
 pub mod channels;
 pub mod database;
 mod health;

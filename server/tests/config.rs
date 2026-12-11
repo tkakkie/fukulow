@@ -39,6 +39,44 @@ fn run_startup_cases<T: Send>(cases: impl IntoIterator<Item = T>, run: impl Fn(T
 }
 
 #[test]
+fn startup_defaults_attachments_off_and_only_accepts_disabled_or_fs() {
+    let unused_dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    for mode in [None, Some("disabled")] {
+        let mut command = server_command();
+        command.env("FUKULOW_ATTACHMENTS_DIR", &unused_dir);
+        if let Some(mode) = mode {
+            command.env("FUKULOW_ATTACHMENTS", mode);
+        }
+        assert!(startup_stderr(&mut command).contains("DATABASE_URL is missing"));
+        assert!(!unused_dir.exists());
+    }
+    for invalid in [OsStr::new("s3"), OsStr::new(""), OsStr::new("FS")] {
+        assert_config_error(
+            server_command().env("FUKULOW_ATTACHMENTS", invalid),
+            "FUKULOW_ATTACHMENTS must be disabled or fs",
+        );
+    }
+    assert_config_error(
+        server_command().env("FUKULOW_ATTACHMENTS", OsStr::from_bytes(INVALID_UTF8)),
+        "FUKULOW_ATTACHMENTS must be valid UTF-8; set it as UTF-8 text or unset it",
+    );
+    assert_config_error(
+        server_command()
+            .env("FUKULOW_ATTACHMENTS", "fs")
+            .env("FUKULOW_ATTACHMENTS_DIR", &unused_dir),
+        "FUKULOW_ATTACHMENTS_DIR must name an existing private directory",
+    );
+    assert!(
+        startup_stderr(
+            server_command()
+                .env("FUKULOW_ATTACHMENTS", "fs")
+                .env("FUKULOW_ATTACHMENTS_DIR", std::env::temp_dir())
+        )
+        .contains("DATABASE_URL is missing")
+    );
+}
+
+#[test]
 fn startup_rejects_invalid_measurement_send_buffers_before_database_access() {
     run_startup_cases(
         ["", "0", "-1", "+1", "1.5", "2147483648", "secret-buffer"],

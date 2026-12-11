@@ -261,8 +261,32 @@ function pinnedV52(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
+function pinnedV53(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v53.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '4b98fc90554aed9232987677d84c0663327f49b905fb17b90a08a0b0b474f560');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v54 pins Attachment storage with v53 run conditions', () => {
+  const {version, date, migrations, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, date: previousDate, migrations: previousMigrations,
+    sourceHashes: previousSources, ...previousConditions} = pinnedV53();
+  const migration = 'server/migrations/202612110001_attachment_storage.sql';
+  assert.deepEqual([previousVersion, version], [53, 54]);
+  assert.deepEqual([previousDate, date], ['2026-12-09', '2026-12-11']);
+  assert.deepEqual(migrations, [...previousMigrations, migration]);
+  assert.deepEqual(conditions, previousConditions);
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.map(source => source.path), [...before.keys(), migration].sort());
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['.gitattributes', 'deploy/db-grants.sql', 'load/search-engines/d3r/manifest.ts', 'load/search-engines/manifest.ts',
+      'load/search-engines/summarize.ts', migration]);
+});
+
 test('v53 pins read-position grants with v52 run conditions', () => {
-  const {version, migrations, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version, migrations, sourceHashes, ...conditions} = pinnedV53();
   const {version: previousVersion, migrations: previousMigrations, sourceHashes: previousSources,
     ...previousConditions} = pinnedV52();
   const migration = 'server/migrations/202612090005_unread_position_grants.sql';
