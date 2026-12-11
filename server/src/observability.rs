@@ -428,13 +428,15 @@ tokio::task_local! {
 }
 
 #[cfg(test)]
-pub(crate) async fn test_admission_counts<T>(body: impl Future<Output = T>) -> (T, [u64; 2]) {
+pub(crate) async fn test_admission_counts<T, const N: usize>(
+    kinds: [Admission; N],
+    body: impl Future<Output = T>,
+) -> (T, [u64; N]) {
     let metrics = Arc::new(Metrics::new());
     let result = TEST_ADMISSIONS.scope(metrics.clone(), body).await;
     (
         result,
-        [Admission::WatermarkChannel, Admission::WatermarkGlobal]
-            .map(|kind| metrics.admissions[kind as usize].load(Relaxed)),
+        kinds.map(|kind| metrics.admissions[kind as usize].load(Relaxed)),
     )
 }
 

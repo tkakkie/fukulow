@@ -201,3 +201,6 @@ fn expire_jobs(jobs: &mut [(Instant, Option<Job>)], phase: Admission) -> Option<
     }
     next
 }
+
+#[cfg(test)]
+mod tests;

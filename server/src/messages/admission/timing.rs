@@ -17,7 +17,7 @@ async fn watermark_stage_outcomes() {
         (Scope::Global, "closed"),
     ] {
         let timing = TimingFixture::new();
-        let ((), rejections) = test_admission_counts(timing.scope(async {
+        let work = timing.scope(async {
             let admission = Admission::for_test(4, 8);
             let warm = admission
                 .acquire_permit(key.0, key.1, Some(Caller::Projection))
@@ -84,8 +84,9 @@ async fn watermark_stage_outcomes() {
                 "cancelled" => drop(work),
                 _ => unreachable!(),
             }
-        }))
-        .await;
+        });
+        let kinds = [Rejection::WatermarkChannel, Rejection::WatermarkGlobal];
+        let ((), rejections) = test_admission_counts(kinds, work).await;
         let mut expected = [0; 6];
         let mut refused = [0; 2];
         let stage = scope as usize;

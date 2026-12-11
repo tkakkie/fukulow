@@ -21,7 +21,7 @@ fn select(pending: &VecDeque<Entry>) -> Selection {
         };
         bytes += job.bytes();
         if bytes > GROUP_BYTE_CAP {
-            return Selection::Ready(count);
+            return Selection::Ready(count.max(1));
         }
         count += 1;
         if count == GROUP_CAP {
