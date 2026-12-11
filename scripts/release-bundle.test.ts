@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -10,6 +10,7 @@ import { buildBundle } from './release-bundle.ts'
 const project = join(import.meta.dirname, '..')
 const repository = 'ghcr.io/tkakkie/fukulow'
 const digest = `sha256:${'a'.repeat(64)}`
+const stableImage = `${repository}:1.2.3@${digest}`
 const entries = [
   '.env.example', 'README.txt', 'compose.external-db.yml', 'compose.external-proxy.yml', 'compose.trial.yml', 'compose.yml',
   'deploy/Caddyfile', 'deploy/db-grants.sql', 'deploy/db-role-settings.sql', 'deploy/db-roles.sql',
@@ -35,9 +36,8 @@ function checkout(t: TestContext) {
 test('stable and pre-release bundles contain the sorted deployment files and pin both services', (t) => {
   const source = checkout(t)
   const output = scratch(t)
-  for (const [tag, supplied] of [['v1.2.3', undefined], ['v1.2.3-rc.1', `${repository}:1.2.3-rc.1@${digest}`]] as const) {
-    const image = supplied ?? `${repository}:${tag.slice(1)}`
-    const { archivePath, checksumPath } = buildBundle(source, output, tag, supplied)
+  for (const [tag, image] of [['v1.2.3', stableImage], ['v1.2.3-rc.1', `${repository}:1.2.3-rc.1@${digest}`]]) {
+    const { archivePath, checksumPath } = buildBundle(source, output, tag, image)
     const filename = `fukulow-${tag}.tar.gz`
     assert.equal(archivePath, join(output, filename))
     assert.equal(checksumPath, join(output, `${filename}.sha256`))
@@ -61,14 +61,22 @@ test('stable and pre-release bundles contain the sorted deployment files and pin
 test('bundle refuses a mismatched release image or an unexpected Compose image', (t) => {
   const source = checkout(t)
   const output = join(scratch(t), 'output')
-  for (const image of [`${repository}:1.2.4@${digest}`, `${repository}:1.2.3-rc.1`, `${repository}:latest`,
-    'ghcr.io/other/fukulow:1.2.3', `${repository}:1.2.3@sha256:abc`]) {
+  for (const image of [`${repository}:1.2.4@${digest}`, `${repository}:1.2.3`,
+    `ghcr.io/other/fukulow:1.2.3@${digest}`, `${repository}:1.2.3@sha256:abc`]) {
     assert.throws(() => buildBundle(source, output, 'v1.2.3', image), /requires image ghcr\.io\/tkakkie\/fukulow:1\.2\.3/)
   }
-  assert.throws(() => buildBundle(source, output, '1.2.3'), /release tag must be/)
+  assert.throws(() => buildBundle(source, output, '1.2.3', stableImage), /release tag must be/)
   const path = join(source, 'compose.yml')
-  writeFileSync(path, readFileSync(path, 'utf8').replace(/^    image: ghcr\.io\/tkakkie\/fukulow:.*$/m, `    image: ${repository}:1.2.4`))
-  assert.throws(() => buildBundle(source, output, 'v1.2.3'), /compose.yml app must use/)
+  writeFileSync(path, readFileSync(path, 'utf8').replace(/^    image: ghcr\.io\/tkakkie\/fukulow:.*$/m, `    image: ${stableImage}`))
+  assert.throws(() => buildBundle(source, output, 'v1.2.3', stableImage), /compose.yml app must use/)
+  assert.equal(existsSync(output), false)
+})
+
+test('bundle CLI requires an image argument', (t) => {
+  const output = join(scratch(t), 'output')
+  const result = spawnSync(process.execPath, [join(project, 'scripts/release-bundle.ts'), 'v1.2.3', output], { encoding: 'utf8' })
+  assert.equal(result.status, 1, result.error?.message)
+  assert.match(result.stderr, /usage: release-bundle\.ts .* <ghcr\.io\/tkakkie\/fukulow:VERSION@sha256:DIGEST>/)
   assert.equal(existsSync(output), false)
 })
 
@@ -76,18 +84,18 @@ test('bundle refuses to emit assets with a missing deployment file', (t) => {
   const source = checkout(t)
   const output = join(scratch(t), 'output')
   rmSync(join(source, 'deploy/db-roles.sql'))
-  assert.throws(() => buildBundle(source, output, 'v1.2.3'), /required bundle file.*deploy\/db-roles\.sql/)
+  assert.throws(() => buildBundle(source, output, 'v1.2.3', stableImage), /required bundle file.*deploy\/db-roles\.sql/)
   assert.equal(existsSync(output), false)
 })
 
 test('two builds with different checkout metadata are byte-identical', (t) => {
   const source = checkout(t)
-  const first = buildBundle(source, scratch(t), 'v1.2.3')
+  const first = buildBundle(source, scratch(t), 'v1.2.3', stableImage)
   const script = join(source, 'deploy/init-db-roles.sh')
   const timestamp = new Date('2026-01-01T00:00:00Z')
   utimesSync(script, timestamp, timestamp)
   chmodSync(script, 0o600)
-  const second = buildBundle(source, scratch(t), 'v1.2.3')
+  const second = buildBundle(source, scratch(t), 'v1.2.3', stableImage)
   assert.deepEqual(readFileSync(first.archivePath), readFileSync(second.archivePath))
   assert.deepEqual(readFileSync(first.checksumPath), readFileSync(second.checksumPath))
 })

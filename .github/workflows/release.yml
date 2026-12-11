@@ -5,7 +5,14 @@ on:
   push:
     tags: ['v*']
   pull_request:
-    paths: [.github/workflows/release.yml, 'scripts/release-*.ts', Dockerfile, .dockerignore, compose.yml]
+    paths:
+      - .github/workflows/release.yml
+      - 'scripts/release-*.ts'
+      - Dockerfile
+      - .dockerignore
+      - .env.example
+      - 'compose*.yml'
+      - 'deploy/**'
 permissions: {}
 concurrency:
   group: release-${{ github.ref }}

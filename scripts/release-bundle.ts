@@ -59,13 +59,11 @@ function tarEntry(path: string, contents: Buffer): Buffer[] {
   return [header, contents, Buffer.alloc(padding)]
 }
 
-export function buildBundle(root: string, output: string, tag: string, image?: string) {
+export function buildBundle(root: string, output: string, tag: string, image: string) {
   const { version } = parseTag(tag)
-  const tagImage = `${imageRepository}:${version}`
-  const pinned = image ?? tagImage
-  const digest = pinned.slice(tagImage.length + 1)
-  if (pinned !== tagImage && !(pinned.startsWith(`${tagImage}@`) && /^sha256:[0-9a-f]{64}$/.test(digest))) {
-    throw new Error(`bundle ${tag} requires image ${tagImage} with an optional SHA-256 digest`)
+  const imagePrefix = `${imageRepository}:${version}@`
+  if (typeof image !== 'string' || !image.startsWith(imagePrefix) || !/^sha256:[0-9a-f]{64}$/.test(image.slice(imagePrefix.length))) {
+    throw new Error(`bundle ${tag} requires image ${imagePrefix}sha256:<64 lowercase hex digits>`)
   }
 
   const pointer = `Deployment documentation for ${tag}\nhttps://github.com/tkakkie/fukulow/blob/${tag}/docs/spec/deployment.md\n`
@@ -74,7 +72,7 @@ export function buildBundle(root: string, output: string, tag: string, image?: s
     const path = join(root, file)
     if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) throw new Error(`required bundle file is missing or not a regular file: ${file}`)
     const contents = readFileSync(path)
-    files.set(file, file === 'compose.yml' ? Buffer.from(pinCompose(contents.toString('utf8'), pinned)) : contents)
+    files.set(file, file === 'compose.yml' ? Buffer.from(pinCompose(contents.toString('utf8'), image)) : contents)
   }
 
   const blocks = [...files.keys()].sort().flatMap(path => tarEntry(path, files.get(path)!))
@@ -91,7 +89,7 @@ export function buildBundle(root: string, output: string, tag: string, image?: s
 
 if (import.meta.main) {
   const [tag, output, image, extra] = process.argv.slice(2)
-  if (!tag || !output || extra !== undefined) throw new Error('usage: release-bundle.ts <vX.Y.Z[-pre]> <output-dir> [ghcr.io/tkakkie/fukulow:VERSION[@sha256:DIGEST]]')
+  if (!tag || !output || !image || extra !== undefined) throw new Error('usage: release-bundle.ts <vX.Y.Z[-pre]> <output-dir> <ghcr.io/tkakkie/fukulow:VERSION@sha256:DIGEST>')
   const bundle = buildBundle(join(import.meta.dirname, '..'), output, tag, image)
   console.log(bundle.archivePath)
   console.log(bundle.checksumPath)
