@@ -20,6 +20,7 @@ export type PaletteCommand =
   | { readonly kind: 'nav-next' }
   | { readonly kind: 'nav-prev-unread' }
   | { readonly kind: 'nav-next-unread' }
+  | { readonly kind: 'jump-first-unread' }
 
 export type PaletteItem = {
   readonly id: string
@@ -61,6 +62,7 @@ export type PaletteActionAvailability = {
   readonly navNext: boolean
   readonly navPrevUnread: boolean
   readonly navNextUnread: boolean
+  readonly jumpFirstUnread?: boolean
 }
 
 export type PaletteSourceInput = {
@@ -202,6 +204,16 @@ export function buildPaletteItems(input: PaletteSourceInput): PaletteItem[] {
       shortcut: formatShortcut('nav-next-unread', platform),
       keywords: ['次', '未読', 'unread'],
       command: { kind: 'nav-next-unread' },
+    })
+  }
+
+  if (input.availability.jumpFirstUnread) {
+    items.push({
+      id: 'action:jump-first-unread',
+      group: 'action',
+      label: '最初の未読へ移動',
+      keywords: ['最初', '未読', '移動', 'unread', 'first'],
+      command: { kind: 'jump-first-unread' },
     })
   }
 

@@ -102,6 +102,15 @@ const BASE_SHORTCUTS = [
     allowInNonEmptyTextField: false,
   },
   {
+    id: 'jump-first-unread',
+    category: 'navigation',
+    scopes: [],
+    label: '最初の未読へ移動',
+    where: '未読マーカーが画面外のとき',
+    chords: [],
+    allowInNonEmptyTextField: false,
+  },
+  {
     id: 'close-layer',
     category: 'navigation',
     scopes: ['global', 'message-row'],

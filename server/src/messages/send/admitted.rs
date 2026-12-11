@@ -64,7 +64,7 @@ pub(in crate::messages) async fn persist(
     })?
 }
 
-async fn persist_admitted(
+pub(super) async fn persist_admitted(
     state: &AppState,
     organization_id: Uuid,
     sender: (Uuid, i64),

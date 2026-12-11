@@ -81,7 +81,7 @@
     panelToggleBtn = $bindable<HTMLButtonElement | null>(null),
     composerRef = $bindable<HTMLInputElement | HTMLTextAreaElement | null>(null),
     topicInputRef = $bindable<HTMLInputElement | HTMLTextAreaElement | null>(null),
-    timelineRef = $bindable<{ isPositioning(): boolean; quoteMessage(message: Message): boolean; insertMention(memberId: string): boolean } | null>(null),
+    timelineRef = $bindable<{ isPositioning(): boolean; canJumpFirstUnread(): boolean; jumpToFirstUnread(): Promise<boolean>; quoteMessage(message: Message): boolean; insertMention(memberId: string): boolean } | null>(null),
     onsearchinput,
     onsearchsubmit,
     onclosesearch,
@@ -110,6 +110,7 @@
     onswitchorganization,
     onpositioningchange,
     oncomposerdisabledchange,
+    onfirstunreadavailablechange,
   }: {
     searchState?: SearchState
     searchOpen?: boolean
@@ -163,7 +164,7 @@
     panelToggleBtn?: HTMLButtonElement | null
     composerRef?: HTMLInputElement | HTMLTextAreaElement | null
     topicInputRef?: HTMLInputElement | HTMLTextAreaElement | null
-    timelineRef?: { isPositioning(): boolean; quoteMessage(message: Message): boolean; insertMention(memberId: string): boolean } | null
+    timelineRef?: { isPositioning(): boolean; canJumpFirstUnread(): boolean; jumpToFirstUnread(): Promise<boolean>; quoteMessage(message: Message): boolean; insertMention(memberId: string): boolean } | null
     onsearchinput?: (value: string) => void
     onsearchsubmit?: (value: string) => void
     onclosesearch?: () => void
@@ -192,6 +193,7 @@
     onswitchorganization?: () => void
     onpositioningchange?: (positioning: boolean) => void
     oncomposerdisabledchange?: (disabled: boolean) => void
+    onfirstunreadavailablechange?: (available: boolean) => void
   } = $props()
 
   let confirmClearUnavailableOpen = $state(false)
@@ -436,6 +438,7 @@
             {onswitchorganization}
             {onpositioningchange}
             {oncomposerdisabledchange}
+            {onfirstunreadavailablechange}
           />
         {/key}
       {:else}
@@ -483,6 +486,7 @@
             {onswitchorganization}
             {onpositioningchange}
             {oncomposerdisabledchange}
+            {onfirstunreadavailablechange}
           />
         {/key}
       {/if}

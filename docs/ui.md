@@ -14,7 +14,7 @@ Write shared web UI rules beyond code and tests (#200), including layout, naviga
 ## 2. Navigation: トピック and 返信のつながり
 - Open a トピック view from a トピック in the チャンネル column, a トピック summary line, the panel's トピック tab or the command palette. It replaces the main timeline. Its header shows `# チャンネル ›` and a back button to the main timeline.
 - A Message's `返信 n件›` or reply action opens its 返信のつながり in the right panel over the current tab. Header `‹` appears only if a tab was open and returns to it. `×` closes the panel. No deeper stack.
-- URL: `/o/{organization_id}/c/{channel_id}`, optional `/t/{topic_id}`, `?panel=topics|overview|members|reply:{message_id}`, `?m={message_id}&s={created_seq}` (Message link, resolved via history API; `aria-current="true"` highlight) and `/o/{organization_id}/saved` (`保存済み`; opening an item pushes its Message link). URLs are hints only; API decides access (C9/C10); unavailable targets show §5's state.
+- URL: `/o/{organization_id}/c/{channel_id}`, optional `/t/{topic_id}`, `?panel=topics|overview|members|reply:{message_id}`, `?m={message_id}&s={created_seq}` (Message link, resolved via history API; `aria-current="true"` highlight) and `/o/{organization_id}/saved` (`保存済み`; an item pushes its Message link). URLs are hints only; API decides access (C9/C10); unavailable targets show §5's state.
 
 | Action | History | Main | Panel | Focus |
 |---|---|---|---|---|
@@ -86,7 +86,7 @@ Compose screens from the shared components (one per kind) in `web/src/ui/`: Butt
 - `MessageRow` gives each timeline one confirmed row `tabindex={0}` (active, else latest, §9); `Tab` enters without clearing drafts, and active-row links, Reaction chips and actions share `tabindex={0}`. Row `Enter`/`R` passes `rowRef`; reply click (`tabindex={-1}`) passes `buttonRef`.
 - Reactions (#629): `ReactionBar` shows count chips (`aria-current="true"` read-only; `aria-pressed="true"` writable) in `--tint`/`--on-tint`, opening paged `ReactorListDialog` (`名前（無効）`). `reactionWritesEnabled` gates writes and `ReactionPickerDialog` (300 ms settle, one in flight per (Message, emoji), 20-distinct limit allowing joins).
 - Edit/Delete (#287): edited Messages show muted `(編集済み)` without re-announcing; deleted roots show `このメッセージは削除されました` without meta/actions; `messageWritesEnabled` gates `編集`/`削除`, `E`/`Delete`, inline edit (`Esc` -> row focus) and delete `<dialog>` (cancel focused).
-- Saved Messages (#1578): row action `保存`/`保存を解除` (`aria-pressed`); `保存済み` view (rail, palette `保存済みを開く`) lists newest-saved first with roving `↑`/`↓`, `Enter` open, unsave focus (next -> previous -> heading), and `unavailable_count` notice with confirmation `<dialog>` (`表示できない保存をまとめて解除`, also shown with the 1,000-cap error).
+- Saved Messages (#1578): row action `保存`/`保存を解除` (`aria-pressed`); `保存済み` view (rail, palette `保存済みを開く`) lists newest first, roving `↑`/`↓`, `Enter` open, unsave focus (next/previous/heading), `unavailable_count` notice with confirm `<dialog>` (`表示できない保存をまとめて解除`, also on the 1,000-cap error).
 - Composer emoji: `:query` opens the emoji listbox; `Enter`/`Tab` accepts while open (local exception to §9 `Tab`).
 - `Timeline`, `TopicView` and `ReplyPanel` share the Timeline and Viewport Controllers (§8).
 - Sender labels: show authorized Messages once positioned after a short bounded wait for first-page author names, rendering `メンバー` for pending or unknown authors and updating labels in place when names arrive without remounting rows or re-announcing; see §10 for deactivated authors.
@@ -109,6 +109,7 @@ Render states consistently everywhere (A2-2). Each state with fixed copy is one 
 | Send failed, target unavailable | text stays visible and selectable on the failed Message + `破棄` | C9/C10 terminal state wins over both rows above: no `再送する` or `編集して送り直す`, not hidden behind a disabled button; C6 unchanged; only that チャンネル or 組織 is affected |
 | After `破棄` | the Message is removed | focus goes to the Composer |
 | New Messages below | `新着 n件 ↓` button | only when not pinned (§8) |
+| Unread marker offscreen | `最初の未読へ ↑`/`↓` | top centre, main/トピック only; not live (§8) |
 | Sign in | board A2-3 | an ended Account Session (4001 or 401, S4 and C6) shows `ログインの有効期限が切れました。` |
 | Auth operation pending | sign-in, Invite acceptance and recovery buttons disabled | one shared guard until the request and state transition finish; no queued submissions |
 | Invite acceptance session 401 | error + `ログアウトして続ける` | explicit click only; waits for sign-out 204/401, then clears the error for manual resubmission; keeps the Invite and sign-in route |
@@ -129,14 +130,14 @@ Render states consistently everywhere (A2-2). Each state with fixed copy is one 
 - Apply in `main.ts` before mount. No inline script (CSP, #197).
 
 ## 8. Timeline scroll
-- Main, Topic and Reply timelines mount viewport rows with 560px overscan. Attached rows use ResizeObserver; one persistent IntersectionObserver attaches/detaches rows for presentation. Spacer heights use measured geometry via `--row-space`; native scroll anchoring is disabled because the shared controller preserves the anchor.
+- Main, Topic and Reply timelines mount viewport rows with 560px overscan (ResizeObserver on attached rows; one persistent IntersectionObserver for presentation). Spacers use `--row-space`; native scroll anchoring is off so the shared controller preserves the anchor.
 - Arrow/Home/End navigate retained Message IDs and mount their destination before focus; Tab enters one mounted confirmed row. Evicted focus falls back to the Composer. A visit's Unread marker returns when its row is mounted again.
 - Pinned = scrolled to within 64px of the bottom. When pinned, new Messages keep the view at the bottom; when not pinned, the position does not move and `新着 n件 ↓` appears.
 - First confirmation of your send can scroll to bottom and exit Search, even after an unknown outcome. Newer viewport input preserves position and Search. Geometry-only overlay scrollbar drags cannot override placement.
-- Older pages, gap fills and reordering above the viewport keep the first visible Message at the same offset (measured anchor, not only `overflow-anchor`); focus does not move.
-- Selecting another Message in the same Reply chain reveals that row. A cached target already fully in view keeps the scroll position and virtual list; an offscreen target is mounted before revealing it. The active navigation anchor remains available separately from bounded history.
-- Main and トピック views snapshot the scope's read position on entry, paging older projections to the first Unread from another sender and keeping `ReadMarker` (`未読`) above it; with no Unread, open pinned at bottom without a marker. Until entry positioning (#968), keep rows mounted, hidden and inert under `Skeleton` (`aria-busy`) while keeping the Composer usable. On boundary failure, 10 s load, or confirmed own send with scroll intent intact, open at bottom without a marker; late boundaries never shift or add a marker.
-- A confirmed Message of the active scope is marked presented when its row is inside the timeline viewport while that view is selected and `document.visibilityState === 'visible'`. Hidden tabs, main-timeline `TopicSummaryLine` rows and `ReplyPanel` never advance read positions.
+- Older pages, gap fills and reordering above viewport keep the first visible Message at the same offset (measured anchor, not only `overflow-anchor`); focus stays.
+- Selecting another Message in the same Reply chain reveals it. A cached target fully in view keeps scroll position and virtual list; offscreen targets mount before reveal. The active navigation anchor stays available separately from bounded history.
+- Main and トピック snapshot read position on entry, page older history to the first other-sender Unread above it and open there with `ReadMarker` (`未読`) kept for the visit. With no Unread, open pinned at bottom without a marker. Until positioned (#968), keep rows mounted, hidden and inert under `Skeleton` (`aria-busy`), Composer usable. On boundary failure, 10 s timeout or own confirmed send with scroll intent intact, open at bottom without a marker; late boundaries add none. While offscreen/evicted, show `最初の未読へ ↑`/`↓` (palette `最初の未読へ移動`, no shortcut) to reveal/focus it as close to the top as scrolling allows (next row if deleted/Moved; page older if evicted, keep scroll/focus on error).
+- Confirmed Messages of the active scope are marked presented when inside the timeline viewport while selected and `document.visibilityState === 'visible'`. Hidden tabs, `TopicSummaryLine` and `ReplyPanel` never advance reads.
 
 ## 9. Keyboard and command palette
 Keyboard first: every action has a keyboard path; frequent ones have shortcuts and a visible control. `⌘` on macOS is `Ctrl` elsewhere.

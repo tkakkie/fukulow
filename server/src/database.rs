@@ -33,9 +33,9 @@ pub use owner::{
 };
 pub(crate) use ready::ready;
 pub use scoped_checkout::ScopedCheckout;
-pub(crate) use transaction::detached_query;
 pub use transaction::read_only;
 use transaction::{Access, Discard, transaction};
+pub(crate) use transaction::{deployment_transaction, detached_query};
 
 #[cfg(test)]
 pub(crate) mod test_support;

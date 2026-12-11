@@ -23,7 +23,8 @@ async fn check_organization_ids(pool: &PgPool) -> Result<(), String> {
                'organizations', -- Tenant root, not owned by another organization.
                '_sqlx_migrations', -- SQLx bookkeeping shared by all organizations.
                'accounts', -- Global authentication identities.
-               'account_sessions' -- Global credentials for one Account.
+               'account_sessions', -- Global credentials for one Account.
+               'attachment_usage' -- Deployment-wide counters (D12).
            ))
            AND NOT EXISTS (
                SELECT 1 FROM information_schema.columns c
@@ -246,6 +247,7 @@ async fn schema_guard_rejects_missing_and_nullable_organization_id(pool: PgPool)
          CREATE TABLE other._sqlx_migrations (id bigint PRIMARY KEY);
          CREATE TABLE other.accounts (id uuid PRIMARY KEY);
          CREATE TABLE other.account_sessions (id uuid PRIMARY KEY);
+         CREATE TABLE other.attachment_usage (counter text PRIMARY KEY);
          CREATE TABLE other.valid (organization_id uuid NOT NULL);",
     )
     .execute(&pool)
@@ -254,7 +256,7 @@ async fn schema_guard_rejects_missing_and_nullable_organization_id(pool: PgPool)
 
     assert_eq!(
         check_organization_ids(&pool).await.unwrap_err(),
-        "tables missing NOT NULL organization_id: [(\"other\", \"_sqlx_migrations\"), (\"other\", \"account_sessions\"), (\"other\", \"accounts\"), (\"other\", \"organizations\"), (\"public\", \"missing_organization\"), (\"public\", \"nullable_organization\")]"
+        "tables missing NOT NULL organization_id: [(\"other\", \"_sqlx_migrations\"), (\"other\", \"account_sessions\"), (\"other\", \"accounts\"), (\"other\", \"attachment_usage\"), (\"other\", \"organizations\"), (\"public\", \"missing_organization\"), (\"public\", \"nullable_organization\")]"
     );
 
     sqlx::raw_sql(
@@ -262,6 +264,7 @@ async fn schema_guard_rejects_missing_and_nullable_organization_id(pool: PgPool)
          ALTER TABLE nullable_organization ALTER COLUMN organization_id SET NOT NULL;
          ALTER TABLE other.accounts ADD COLUMN organization_id uuid NOT NULL;
          ALTER TABLE other.account_sessions ADD COLUMN organization_id uuid NOT NULL;
+         ALTER TABLE other.attachment_usage ADD COLUMN organization_id uuid NOT NULL;
          ALTER TABLE other.organizations ADD COLUMN organization_id uuid NOT NULL;
          ALTER TABLE other._sqlx_migrations ADD COLUMN organization_id uuid NOT NULL;",
     )
@@ -283,7 +286,8 @@ async fn check_row_level_security(pool: &PgPool) -> Result<(), String> {
                AND NOT (n.nspname = 'public' AND c.relname IN (
                    '_sqlx_migrations', -- SQLx bookkeeping; the app role may only SELECT it.
                    'accounts', -- Global authentication identities.
-                   'account_sessions' -- Global credentials for one Account.
+                   'account_sessions', -- Global credentials for one Account.
+                   'attachment_usage' -- Deployment-wide counters (D12).
                ))
          ), guarded AS (
              -- #515: append-only tables get exactly a SELECT and an INSERT policy, so
@@ -358,6 +362,7 @@ async fn schema_guard_rejects_tables_without_reviewed_row_level_security(pool: P
          CREATE POLICY account_read ON users FOR SELECT USING (account_id IS NOT NULL);
          CREATE SCHEMA other;
          CREATE TABLE other.accounts (organization_id uuid NOT NULL);
+         CREATE TABLE other.attachment_usage (organization_id uuid NOT NULL);
          ALTER TABLE invites DISABLE ROW LEVEL SECURITY;
          CREATE POLICY org_isolation ON channel_log FOR ALL
              USING (organization_id = fukulow_current_org())
@@ -373,6 +378,8 @@ async fn schema_guard_rejects_tables_without_reviewed_row_level_security(pool: P
         "row level security violations: [\
          (\"other\", \"accounts\", \"missing org_isolation\"), \
          (\"other\", \"accounts\", \"row level security disabled\"), \
+         (\"other\", \"attachment_usage\", \"missing org_isolation\"), \
+         (\"other\", \"attachment_usage\", \"row level security disabled\"), \
          (\"public\", \"channel_log\", \"missing org_append\"), \
          (\"public\", \"channel_log\", \"unexpected policy org_isolation\"), \
          (\"public\", \"channels\", \"unexpected policy broad\"), \

@@ -55,6 +55,10 @@ pub(super) struct SendWaiter {
 }
 
 impl SendWaiter {
+    pub(super) fn key(&self) -> ChannelKey {
+        self.key
+    }
+
     pub(super) fn enqueue(&mut self, dispatcher: &Arc<fifo::Dispatcher>) {
         self.fifo = Some(dispatcher.enqueue(self.key));
     }
@@ -169,6 +173,10 @@ pub(super) struct CheckedOutSendPermit {
 }
 
 impl SendPermit {
+    pub(super) fn take_turn(&mut self) -> Option<fifo::Ticket> {
+        self._turn.take()
+    }
+
     pub(super) async fn checkout(
         self,
     ) -> Result<(crate::database::Checkout, CheckedOutSendPermit), sqlx::Error> {
@@ -186,6 +194,20 @@ pub(super) struct WatermarkPermit {
 }
 
 impl Admission {
+    pub(super) async fn retry_send_in_turn(
+        self: &Arc<Self>,
+        key: ChannelKey,
+        deadline: Instant,
+    ) -> Result<SendPermit, InternalError> {
+        let mut permit = self.channel_permit(key);
+        permit.acquire_channel(None, deadline).await?;
+        permit.acquire_global(None, deadline).await?;
+        Ok(SendPermit {
+            permit,
+            _turn: None,
+        })
+    }
+
     pub(super) async fn close_admitted_pool(&self) {
         self.send_admitted.close().await;
     }
