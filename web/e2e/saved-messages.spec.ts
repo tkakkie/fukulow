@@ -87,6 +87,9 @@ test('Delete removes the item from 保存済み', async ({ page }) => {
   expect(deleteRes.ok()).toBe(true)
 
   await page.getByRole('button', { name: '保存済み', exact: true }).click()
+  // Wait past the reopen skeleton until the settled empty state is shown.
+  await expect(page.locator('[aria-busy="true"]')).toHaveCount(0)
+  await expect(page.getByText('保存したメッセージはありません。メッセージの「保存」から追加できます。')).toBeVisible()
   await expect(savedItem).toHaveCount(0)
 })
 

@@ -21,6 +21,7 @@
 
 <script lang="ts">
   import { tick } from 'svelte'
+  import { SvelteMap } from 'svelte/reactivity'
   import type { SavedMessage } from './api'
   import { isImeComposing } from './composer-keys'
   import type { MentionName } from './mentions'
@@ -66,9 +67,12 @@
   } = $props()
 
   let activeItemId = $state<string | null>(null)
+  let focusedItemId = $state<string | null>(null)
   let confirmClearOpen = $state(false)
   let clearBtnRef = $state<HTMLButtonElement | null>(null)
   const itemRefs = new Map<string, HTMLElement>()
+  const metaRefs = new SvelteMap<string, HTMLElement>()
+  const senderRefs = new Map<string, SenderName>()
   let pendingFocusAfterUnsave: {
     removedId: string
     nextId: string | null
@@ -95,6 +99,22 @@
       },
       destroy() {
         if (itemRefs.get(id) === node) itemRefs.delete(id)
+      },
+    }
+  }
+
+  function registerMeta(node: HTMLElement, id: string) {
+    metaRefs.set(id, node)
+    return {
+      update(nextId: string) {
+        if (nextId !== id) {
+          metaRefs.delete(id)
+          id = nextId
+          metaRefs.set(id, node)
+        }
+      },
+      destroy() {
+        if (metaRefs.get(id) === node) metaRefs.delete(id)
       },
     }
   }
@@ -215,9 +235,7 @@
     </div>
   {/if}
 
-  {#if savedState.status === 'loading'}
-    <Skeleton rows={4} label="保存済みメッセージを読み込み中" />
-  {:else if savedState.status === 'error' && savedState.loadError}
+  {#if savedState.loadError}
     <StatusBanner
       tone="danger"
       role="alert"
@@ -225,9 +243,13 @@
       actionLabel={savedState.loadError.retryable ? '再試行' : undefined}
       onaction={savedState.loadError.retryable ? onretry : undefined}
     />
-  {:else if savedState.items.length === 0}
+  {/if}
+
+  {#if savedState.status === 'loading' && savedState.items.length === 0}
+    <Skeleton rows={4} label="保存済みメッセージを読み込み中" />
+  {:else if savedState.items.length === 0 && !savedState.loadError}
     <EmptyState title={SAVED_EMPTY_MESSAGE} />
-  {:else}
+  {:else if savedState.items.length > 0}
     <ol class="saved-view__list" aria-label="保存済みメッセージ一覧">
       {#each savedState.items as item, index (item.message.id)}
         {@const isRoving = rovingId === item.message.id}
@@ -240,7 +262,19 @@
             class="saved-item"
             use:registerItem={item.message.id}
             tabindex={itemTabindex}
-            onfocus={() => { activeItemId = item.message.id }}
+            onfocus={(e) => {
+              activeItemId = item.message.id
+              if (e.target === e.currentTarget) {
+                focusedItemId = item.message.id
+                senderRefs.get(item.message.id)?.handleRowFocus()
+              }
+            }}
+            onblur={(e) => {
+              if (e.target === e.currentTarget) {
+                if (focusedItemId === item.message.id) focusedItemId = null
+                senderRefs.get(item.message.id)?.handleRowBlur()
+              }
+            }}
             onkeydown={(e) => handleItemKeydown(e, index, item)}
           >
             <header class="saved-item__header">
@@ -250,8 +284,16 @@
                   <Chip>返信のつながり</Chip>
                 {/if}
               </div>
-              <div class="saved-item__meta">
-                <SenderName senderName={resolveSender(item.message.sender)} />
+              <div class="saved-item__meta" use:registerMeta={item.message.id}>
+                <SenderName
+                  bind:this={() => senderRefs.get(item.message.id), (inst) => {
+                    if (inst) senderRefs.set(item.message.id, inst)
+                    else senderRefs.delete(item.message.id)
+                  }}
+                  senderName={resolveSender(item.message.sender)}
+                  anchorEl={metaRefs.get(item.message.id) ?? null}
+                  rowFocused={focusedItemId === item.message.id}
+                />
                 <time class="saved-item__time" datetime={item.message.created_at}>
                   {formatSavedTime(item.message.created_at)}
                 </time>

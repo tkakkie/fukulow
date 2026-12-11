@@ -22,7 +22,7 @@ import { createReactorList, type ReactorListApi } from './reactor-list'
 import { repliesApi, type RepliesApi } from './replies'
 import { createReplyCounts, type ReplyCountsApi } from './reply-counts'
 import { createReplySync } from './reply-sync'
-import { createSavedMessages, type SavedMessagesApi } from './saved-messages'
+import { createSavedMessages, savedMessagesApi, type SavedMessagesApi } from './saved-messages'
 import { createSections, sectionsApi, type SectionsApi } from './sections'
 import { timelineApi, type SyncOptions } from './sync'
 import { createTopicSync } from './topic-sync'
@@ -164,7 +164,10 @@ export function createSession(options: SessionOptions) {
       dms?.access(id); unread.activityAccess(id); topics.activityAccess(id); channels.refreshOpen()
       if (savedMessages.isActivated()) savedMessages.onChannelListChanged()
     },
-    reconcile: () => unread.activityReconcile(),
+    reconcile: () => {
+      unread.activityReconcile()
+      if (savedMessages.isActivated()) savedMessages.resetHistory()
+    },
     random: options.sync?.random,
   })
   const isDm = (id: string) => dms?.get().rows.some(row => row.identity.id === id) ?? false
@@ -483,19 +486,28 @@ export function createSession(options: SessionOptions) {
     return state.openChannel?.id === id && !state.openChannelPending && state.openChannel.visibility === 'public'
   }
   isKnownOrdinary = id => !closed && !unavailable && isVerifiedNonGuest() && hasFreshAccess(id) && channels.isOrdinary(id) && !isDm(id) && knownPublicChannel(id)
+  const savedContextApi = {
+    ...(source.getChannel
+      ? { getChannel: (id: string, signal?: AbortSignal) => observe(() => source.getChannel!(id, signal ?? new AbortController().signal)) }
+      : {}),
+    getTopicSummary: (channelId: string, topicId: string, signal?: AbortSignal) =>
+      observeHistory(() => signal ? topicSource.getTopicSummary(channelId, topicId, signal) : topicSource.getTopicSummary(channelId, topicId)),
+  }
   const savedMessages = createSavedMessages({
     organizationId,
-    api: options.savedMessagesApi,
+    api: options.savedMessagesApi
+      ? { ...savedContextApi, ...options.savedMessagesApi }
+      : { ...savedMessagesApi(organizationId), ...savedContextApi },
     onAccess: reportAccess,
   })
-  let lastAuthorizedChannelKey = ''
+  let lastAuthorizedChannelKey: string | null = null
   const stopAuthorizedList = channels.authorizedList.subscribe(() => {
     const auth = channels.authorizedList.get()
     if (auth.current) {
       listFreshVersion++
-      const key = auth.channels.map(c => c.id).join(',')
+      const key = JSON.stringify(auth.channels.map(c => [c.id, c.name, c.visibility, c.archived]))
       if (key !== lastAuthorizedChannelKey) {
-        const hadPrevious = lastAuthorizedChannelKey !== ''
+        const hadPrevious = lastAuthorizedChannelKey !== null
         lastAuthorizedChannelKey = key
         if (hadPrevious && savedMessages.isActivated()) savedMessages.onChannelListChanged()
       }

@@ -38,12 +38,47 @@ export function formatClearedUnavailableNotice(removed: number): string {
   return `${removed} 件の保存を解除しました。`
 }
 
+export type AfterPaintScheduler = (callback: () => void) => () => void
+
+function defaultScheduleAfterPaint(callback: () => void): () => void {
+  let cancelled = false
+  let rafId: number | null = null
+  let timerId: ReturnType<typeof setTimeout> | null = null
+  const runMacrotask = () => {
+    timerId = setTimeout(() => {
+      timerId = null
+      if (!cancelled) callback()
+    }, 0)
+  }
+  if (typeof requestAnimationFrame === 'function') {
+    rafId = requestAnimationFrame(() => {
+      rafId = null
+      if (!cancelled) runMacrotask()
+    })
+  } else {
+    runMacrotask()
+  }
+  return () => {
+    cancelled = true
+    if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId)
+      rafId = null
+    }
+    if (timerId !== null) {
+      clearTimeout(timerId)
+      timerId = null
+    }
+  }
+}
+
 export type SavedMessagesApi = {
   save(channelId: string, messageId: string, signal?: AbortSignal): Promise<api.Result<undefined>>
   unsave(channelId: string, messageId: string, signal?: AbortSignal): Promise<api.Result<undefined>>
   list(cursor?: string, signal?: AbortSignal): Promise<api.Result<api.SavedMessagePage>>
   listIds(signal?: AbortSignal): Promise<api.Result<api.SavedMessageIds>>
   clearUnavailable(signal?: AbortSignal): Promise<api.Result<api.SavedMessagesRemoved>>
+  getChannel?: (channelId: string, signal?: AbortSignal) => Promise<api.Result<api.Channel>>
+  getTopicSummary?: (channelId: string, topicId: string, signal?: AbortSignal) => Promise<api.Result<api.TopicSummaryResponse>>
 }
 
 export function savedMessagesApi(organizationId: string): SavedMessagesApi {
@@ -53,6 +88,8 @@ export function savedMessagesApi(organizationId: string): SavedMessagesApi {
     list: (cursor, signal) => api.listSavedMessages(organizationId, cursor, undefined, signal),
     listIds: (signal) => api.listSavedMessageIds(organizationId, undefined, signal),
     clearUnavailable: (signal) => api.clearUnavailableSavedMessages(organizationId, undefined, signal),
+    getChannel: (channelId, signal) => api.getChannel(organizationId, channelId, undefined, signal),
+    getTopicSummary: (channelId, topicId, signal) => api.getTopicSummary(organizationId, channelId, topicId, undefined, signal),
   }
 }
 
@@ -85,6 +122,8 @@ export type SavedMessagesState = {
   readonly clearingUnavailable: boolean
   readonly clearUnavailableNotice: string | null
   readonly clearUnavailableError: string | null
+  readonly resolvedChannelNames: ReadonlyMap<string, string>
+  readonly resolvedTopicNames: ReadonlyMap<string, string>
 }
 
 export type SavedMessagesOptions = {
@@ -92,6 +131,7 @@ export type SavedMessagesOptions = {
   api?: SavedMessagesApi
   onAccess?: (result: api.Result<unknown>) => void
   loadingTimeoutMs?: number
+  scheduleAfterPaint?: AfterPaintScheduler
 }
 
 function isAccessDenial(result: Extract<api.Result<unknown>, { ok: false }>): boolean {
@@ -147,6 +187,8 @@ function emptyState(organizationId: string): SavedMessagesState {
     clearingUnavailable: false,
     clearUnavailableNotice: null,
     clearUnavailableError: null,
+    resolvedChannelNames: new Map<string, string>(),
+    resolvedTopicNames: new Map<string, string>(),
   }
 }
 
@@ -154,12 +196,14 @@ export function createSavedMessages(options: SavedMessagesOptions) {
   let currentOrgId = options.organizationId
   let source = options.api ?? savedMessagesApi(options.organizationId)
   const loadingTimeoutMs = options.loadingTimeoutMs ?? SAVED_MESSAGES_LOADING_TIMEOUT_MS
+  const scheduleAfterPaint = options.scheduleAfterPaint ?? defaultScheduleAfterPaint
   const listeners = new Set<() => void>()
 
   let state: SavedMessagesState = emptyState(currentOrgId)
   let closed = false
   let unavailable = false
   let activated = false
+  let loadedPageCount = 1
   let scopeGen = 0
   let idsGen = 0
   let listGen = 0
@@ -171,7 +215,14 @@ export function createSavedMessages(options: SavedMessagesOptions) {
   let loadMoreAbort: AbortController | null = null
   let clearAbort: AbortController | null = null
   const mutationAborts = new Set<AbortController>()
+  const contextAborts = new Set<AbortController>()
+  const attemptedChannels = new Set<string>()
+  const attemptedTopics = new Set<string>()
   let loadingTimer: ReturnType<typeof setTimeout> | null = null
+  let loadMoreTimer: ReturnType<typeof setTimeout> | null = null
+  let cancelPendingPaint: (() => void) | null = null
+  let pendingIdsFetch = false
+  let pendingOpenFetch = false
 
   function emit() {
     for (const listener of [...listeners]) listener()
@@ -189,18 +240,97 @@ export function createSavedMessages(options: SavedMessagesOptions) {
     }
   }
 
+  function clearLoadMoreTimer() {
+    if (loadMoreTimer !== null) {
+      clearTimeout(loadMoreTimer)
+      loadMoreTimer = null
+    }
+  }
+
+  function clearPendingPaint() {
+    pendingIdsFetch = false
+    pendingOpenFetch = false
+    if (cancelPendingPaint !== null) {
+      const cancel = cancelPendingPaint
+      cancelPendingPaint = null
+      cancel()
+    }
+  }
+
   function abortAll() {
+    clearPendingPaint()
     clearLoadingTimer()
+    clearLoadMoreTimer()
     idsAbort?.abort(); idsAbort = null; idsInFlight = false
     listAbort?.abort(); listAbort = null
     loadMoreAbort?.abort(); loadMoreAbort = null
     clearAbort?.abort(); clearAbort = null
     for (const ctrl of mutationAborts) ctrl.abort()
     mutationAborts.clear()
+    for (const ctrl of contextAborts) ctrl.abort()
+    contextAborts.clear()
+    attemptedChannels.clear()
+    attemptedTopics.clear()
   }
 
   function isActiveScope(gen: number): boolean {
     return !closed && !unavailable && gen === scopeGen
+  }
+
+  function schedulePaintTask(needList: boolean) {
+    pendingIdsFetch = true
+    if (needList) pendingOpenFetch = true
+    if (cancelPendingPaint !== null) return
+    const gen = scopeGen
+    cancelPendingPaint = scheduleAfterPaint(() => {
+      cancelPendingPaint = null
+      const runList = pendingOpenFetch
+      const runIds = pendingIdsFetch
+      pendingOpenFetch = false
+      pendingIdsFetch = false
+      if (!isActiveScope(gen)) return
+      activated = true
+      if (runList && state.open) {
+        void refreshIds()
+        void refreshList(true)
+      } else if (runIds && !state.idsLoaded && !idsInFlight) {
+        void refreshIds()
+      }
+    })
+  }
+
+  function armListDeadline(gen: number, reqGen: number, abort: AbortController) {
+    clearLoadingTimer()
+    if (loadingTimeoutMs <= 0) return
+    loadingTimer = setTimeout(() => {
+      loadingTimer = null
+      if (!isActiveScope(gen) || reqGen !== listGen || !state.open) return
+      ++listGen
+      ++loadMoreGen
+      abort.abort()
+      if (listAbort === abort) listAbort = null
+      const keepRows = state.items.length > 0
+      update({
+        status: keepRows ? 'ready' : 'error',
+        loadError: { message: SAVED_LIST_LOAD_FAILURE_MESSAGE, retryable: true },
+      })
+    }, loadingTimeoutMs)
+  }
+
+  function armLoadMoreDeadline(gen: number, reqListGen: number, reqMoreGen: number, abort: AbortController) {
+    clearLoadMoreTimer()
+    if (loadingTimeoutMs <= 0) return
+    loadMoreTimer = setTimeout(() => {
+      loadMoreTimer = null
+      if (!isActiveScope(gen) || reqListGen !== listGen || reqMoreGen !== loadMoreGen || !state.open) return
+      ++loadMoreGen
+      abort.abort()
+      if (loadMoreAbort === abort) loadMoreAbort = null
+      update({
+        status: 'ready',
+        loadMoreError: { message: SAVED_LOAD_MORE_FAILURE_MESSAGE, retryable: true },
+      })
+    }, loadingTimeoutMs)
   }
 
   async function refreshIds(): Promise<void> {
@@ -235,60 +365,93 @@ export function createSavedMessages(options: SavedMessagesOptions) {
     listAbort?.abort()
     loadMoreAbort?.abort(); loadMoreAbort = null
     clearLoadingTimer()
+    clearLoadMoreTimer()
     const abort = new AbortController()
     listAbort = abort
 
-    if (showSkeleton || state.status === 'idle' || state.status === 'error') {
+    const hasRows = state.items.length > 0
+    const showInitialSkeleton = !hasRows && (showSkeleton || state.status === 'idle' || state.status === 'error' || state.status === 'loading')
+    const targetPages = !showSkeleton && hasRows && loadedPageCount > 1 ? loadedPageCount : 1
+
+    if (showInitialSkeleton) {
       update({
         status: 'loading',
         loadError: null,
         loadMoreError: null,
       })
-      if (loadingTimeoutMs > 0) {
-        loadingTimer = setTimeout(() => {
-          loadingTimer = null
-          if (!isActiveScope(gen) || reqGen !== listGen || state.status !== 'loading') return
-          abort.abort()
-          if (listAbort === abort) listAbort = null
-          update({
-            status: 'error',
-            loadError: { message: SAVED_LIST_LOAD_FAILURE_MESSAGE, retryable: true },
-          })
-        }, loadingTimeoutMs)
-      }
     } else if (state.loadMoreError || state.loadError) {
       update({ loadError: null, loadMoreError: null })
     }
 
-    const result = await source.list(undefined, abort.signal)
+    const collected: api.SavedMessage[] = []
+    const seen = new Set<string>()
+    let cursor: string | undefined = undefined
+    let lastCursor: string | null = null
+    let lastUnavailableCount = state.unavailableCount
+    let fetchedPages = 0
+
+    for (let page = 0; page < targetPages; page++) {
+      armListDeadline(gen, reqGen, abort)
+      const result = await source.list(cursor, abort.signal)
+      if (!isActiveScope(gen) || reqGen !== listGen || !state.open) {
+        if (listAbort === abort) {
+          listAbort = null
+          clearLoadingTimer()
+        }
+        return
+      }
+      options.onAccess?.(result)
+      if (!isActiveScope(gen) || reqGen !== listGen || !state.open) {
+        if (listAbort === abort) {
+          listAbort = null
+          clearLoadingTimer()
+        }
+        return
+      }
+
+      if (!result.ok) {
+        if (listAbort === abort) {
+          listAbort = null
+          clearLoadingTimer()
+        }
+        if (isAccessDenial(result)) return
+        const keepRows = state.items.length > 0
+        update({
+          status: keepRows ? 'ready' : 'error',
+          loadError: {
+            message: SAVED_LIST_LOAD_FAILURE_MESSAGE,
+            retryable: isRetryableFailure(result),
+          },
+        })
+        return
+      }
+
+      for (const item of result.data.items) {
+        if (!seen.has(item.message.id)) {
+          seen.add(item.message.id)
+          collected.push(item)
+        }
+      }
+      lastCursor = result.data.next_cursor
+      lastUnavailableCount = result.data.unavailable_count
+      fetchedPages = page + 1
+      if (lastCursor === null) break
+      cursor = lastCursor
+    }
+
     if (listAbort === abort) {
       listAbort = null
       clearLoadingTimer()
     }
-    if (!isActiveScope(gen) || reqGen !== listGen || !state.open) return
-    options.onAccess?.(result)
-    if (!isActiveScope(gen) || reqGen !== listGen || !state.open) return
-
-    if (!result.ok) {
-      if (isAccessDenial(result)) return
-      update({
-        status: 'error',
-        loadError: {
-          message: SAVED_LIST_LOAD_FAILURE_MESSAGE,
-          retryable: isRetryableFailure(result),
-        },
-      })
-      return
-    }
-
+    loadedPageCount = Math.max(1, fetchedPages)
     const nextSavedIds = state.idsLoaded
       ? state.savedIds
-      : new Set([...state.savedIds, ...result.data.items.map(it => it.message.id)])
+      : new Set([...state.savedIds, ...collected.map(it => it.message.id)])
     update({
       status: 'ready',
-      items: result.data.items,
-      nextCursor: result.data.next_cursor,
-      unavailableCount: result.data.unavailable_count,
+      items: collected,
+      nextCursor: lastCursor,
+      unavailableCount: lastUnavailableCount,
       savedIds: nextSavedIds,
       loadError: null,
       loadMoreError: null,
@@ -298,7 +461,9 @@ export function createSavedMessages(options: SavedMessagesOptions) {
   function refetchAll() {
     if (closed || unavailable) return
     void refreshIds()
-    if (state.open) void refreshList(state.status === 'idle' || state.status === 'error')
+    if (state.open) {
+      void refreshList(state.items.length === 0 && (state.status === 'idle' || state.status === 'error' || state.status === 'loading'))
+    }
   }
 
   async function mutate(kind: 'save' | 'unsave', channelId: string, messageId: string): Promise<boolean> {
@@ -378,27 +543,36 @@ export function createSavedMessages(options: SavedMessagesOptions) {
 
     /** Lazy post-first-paint fetch of saved Message ids; never called on the first-display path. */
     loadAfterFirstPaint() {
-      if (closed || unavailable) return
-      activated = true
-      if (!state.idsLoaded && !idsInFlight) void refreshIds()
+      if (closed || unavailable || activated || state.idsLoaded || idsInFlight) return
+      schedulePaintTask(false)
     },
 
     openView() {
       if (closed || unavailable) return
-      activated = true
       update({
         open: true,
+        status: state.items.length === 0 ? 'loading' : state.status,
+        loadError: null,
+        loadMoreError: null,
         actionError: null,
         clearUnavailableNotice: null,
         clearUnavailableError: null,
       })
+      if (!activated) {
+        schedulePaintTask(true)
+        return
+      }
       void refreshIds()
-      void refreshList(true)
+      void refreshList(state.items.length === 0)
     },
 
     closeView() {
       if (!state.open) return
+      pendingOpenFetch = false
+      if (!pendingIdsFetch) clearPendingPaint()
       clearLoadingTimer()
+      clearLoadMoreTimer()
+      loadedPageCount = 1
       ++listGen
       ++loadMoreGen
       listAbort?.abort(); listAbort = null
@@ -412,8 +586,10 @@ export function createSavedMessages(options: SavedMessagesOptions) {
 
     retryList() {
       if (closed || unavailable || !state.open) return
+      attemptedChannels.clear()
+      attemptedTopics.clear()
       void refreshIds()
-      void refreshList(true)
+      void refreshList(state.items.length === 0)
     },
 
     async loadMore(): Promise<void> {
@@ -423,12 +599,17 @@ export function createSavedMessages(options: SavedMessagesOptions) {
       const reqListGen = listGen
       const reqMoreGen = ++loadMoreGen
       loadMoreAbort?.abort()
+      clearLoadMoreTimer()
       const abort = new AbortController()
       loadMoreAbort = abort
       update({ status: 'loading-more', loadMoreError: null })
+      armLoadMoreDeadline(gen, reqListGen, reqMoreGen, abort)
 
       const result = await source.list(state.nextCursor, abort.signal)
-      if (loadMoreAbort === abort) loadMoreAbort = null
+      if (loadMoreAbort === abort) {
+        loadMoreAbort = null
+        clearLoadMoreTimer()
+      }
       if (!isActiveScope(gen) || reqListGen !== listGen || reqMoreGen !== loadMoreGen || !state.open) return
       options.onAccess?.(result)
       if (!isActiveScope(gen) || reqListGen !== listGen || reqMoreGen !== loadMoreGen || !state.open) return
@@ -447,6 +628,7 @@ export function createSavedMessages(options: SavedMessagesOptions) {
         return
       }
 
+      loadedPageCount++
       const seen = new Set(state.items.map(it => it.message.id))
       const appended = result.data.items.filter(it => !seen.has(it.message.id))
       update({
@@ -456,6 +638,55 @@ export function createSavedMessages(options: SavedMessagesOptions) {
         unavailableCount: result.data.unavailable_count,
         loadMoreError: null,
       })
+    },
+
+    resolveMissingContext(
+      channelIds: readonly string[],
+      topics: readonly { channelId: string; topicId: string }[],
+    ) {
+      if (closed || unavailable || !state.open) return
+      const gen = scopeGen
+
+      if (source.getChannel) {
+        const getChannel = source.getChannel
+        for (const channelId of channelIds) {
+          if (state.resolvedChannelNames.has(channelId) || attemptedChannels.has(channelId)) continue
+          attemptedChannels.add(channelId)
+          const abort = new AbortController()
+          contextAborts.add(abort)
+          void getChannel(channelId, abort.signal).then(result => {
+            contextAborts.delete(abort)
+            if (!isActiveScope(gen)) return
+            options.onAccess?.(result)
+            if (!isActiveScope(gen) || !result.ok) return
+            if (state.resolvedChannelNames.get(channelId) === result.data.name) return
+            const next = new Map(state.resolvedChannelNames)
+            next.set(channelId, result.data.name)
+            update({ resolvedChannelNames: next })
+          })
+        }
+      }
+
+      if (source.getTopicSummary) {
+        const getTopicSummary = source.getTopicSummary
+        for (const { channelId, topicId } of topics) {
+          const key = `${channelId}:${topicId}`
+          if (state.resolvedTopicNames.has(key) || attemptedTopics.has(key)) continue
+          attemptedTopics.add(key)
+          const abort = new AbortController()
+          contextAborts.add(abort)
+          void getTopicSummary(channelId, topicId, abort.signal).then(result => {
+            contextAborts.delete(abort)
+            if (!isActiveScope(gen)) return
+            options.onAccess?.(result)
+            if (!isActiveScope(gen) || !result.ok) return
+            if (state.resolvedTopicNames.get(key) === result.data.topic.name) return
+            const next = new Map(state.resolvedTopicNames)
+            next.set(key, result.data.topic.name)
+            update({ resolvedTopicNames: next })
+          })
+        }
+      }
     },
 
     save(channelId: string, messageId: string) {
@@ -525,17 +756,36 @@ export function createSavedMessages(options: SavedMessagesOptions) {
 
     /** Refetch trigger: history reset / reconnect generation change. */
     resetHistory() {
+      attemptedChannels.clear()
+      attemptedTopics.clear()
       refetchAll()
     },
 
     /** Refetch trigger: Channel list or DM list changed. */
     onChannelListChanged() {
+      attemptedChannels.clear()
+      attemptedTopics.clear()
       refetchAll()
     },
 
     /** Refetch trigger: Channel access revoked. Immediately removes that Channel's items. */
     onChannelRevoked(channelId: string) {
       if (closed || unavailable) return
+      attemptedChannels.delete(channelId)
+      const nextResolvedChannels = new Map(state.resolvedChannelNames)
+      const removedChannelName = nextResolvedChannels.delete(channelId)
+      const nextResolvedTopics = new Map(state.resolvedTopicNames)
+      let removedTopicName = false
+      const prefix = `${channelId}:`
+      for (const key of [...attemptedTopics]) {
+        if (key.startsWith(prefix)) attemptedTopics.delete(key)
+      }
+      for (const key of [...nextResolvedTopics.keys()]) {
+        if (key.startsWith(prefix)) {
+          nextResolvedTopics.delete(key)
+          removedTopicName = true
+        }
+      }
       const removedIds = new Set<string>()
       const remainingItems = state.items.filter(it => {
         if (it.message.channel_id === channelId) {
@@ -544,26 +794,57 @@ export function createSavedMessages(options: SavedMessagesOptions) {
         }
         return true
       })
-      if (removedIds.size > 0) {
+      if (removedIds.size > 0 || removedChannelName || removedTopicName) {
         const nextSavedIds = new Set(state.savedIds)
         for (const id of removedIds) nextSavedIds.delete(id)
-        update({ items: remainingItems, savedIds: nextSavedIds })
+        update({
+          items: remainingItems,
+          savedIds: nextSavedIds,
+          ...(removedChannelName ? { resolvedChannelNames: nextResolvedChannels } : {}),
+          ...(removedTopicName ? { resolvedTopicNames: nextResolvedTopics } : {}),
+        })
       }
       refetchAll()
     },
 
-    /** Observed Delete (C-rules): immediately removes the deleted Message from open list and savedIds. */
+    /** Observed Delete (C-rules): immediately removes the deleted Message and invalidates pending reads. */
     onMessageDeleted(messageId: string) {
       if (closed || unavailable) return
       const hadId = state.savedIds.has(messageId)
       const hadItem = state.items.some(it => it.message.id === messageId)
-      if (!hadId && !hadItem) return
-      const nextSavedIds = new Set(state.savedIds)
-      nextSavedIds.delete(messageId)
-      update({
-        savedIds: nextSavedIds,
-        items: hadItem ? state.items.filter(it => it.message.id !== messageId) : state.items,
-      })
+      const hadIdsInFlight = idsInFlight
+      const hadListInFlight = listAbort !== null
+      const hadLoadMoreInFlight = loadMoreAbort !== null
+      const hadInFlight = hadIdsInFlight || hadListInFlight || hadLoadMoreInFlight
+      if (!hadId && !hadItem && !hadInFlight) return
+
+      if (hadInFlight) {
+        ++idsGen
+        ++listGen
+        ++loadMoreGen
+        clearLoadingTimer()
+        clearLoadMoreTimer()
+        idsAbort?.abort(); idsAbort = null; idsInFlight = false
+        listAbort?.abort(); listAbort = null
+        loadMoreAbort?.abort(); loadMoreAbort = null
+      }
+
+      if (hadId || hadItem || state.status === 'loading-more') {
+        const nextSavedIds = new Set(state.savedIds)
+        nextSavedIds.delete(messageId)
+        update({
+          savedIds: nextSavedIds,
+          items: hadItem ? state.items.filter(it => it.message.id !== messageId) : state.items,
+          ...(state.status === 'loading-more' ? { status: 'ready' as const } : {}),
+        })
+      }
+
+      if (hadInFlight) {
+        if (hadIdsInFlight || activated) void refreshIds()
+        if (state.open && (hadListInFlight || hadLoadMoreInFlight)) {
+          void refreshList(state.status === 'loading' || state.items.length === 0)
+        }
+      }
     },
 
     /** Resets and fences all in-flight requests when switching Organizations. */
@@ -577,6 +858,7 @@ export function createSavedMessages(options: SavedMessagesOptions) {
       clearGen++
       unavailable = false
       activated = false
+      loadedPageCount = 1
       currentOrgId = nextOrganizationId
       source = nextApi ?? savedMessagesApi(nextOrganizationId)
       state = emptyState(nextOrganizationId)

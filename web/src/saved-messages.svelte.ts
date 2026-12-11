@@ -26,6 +26,10 @@ export function savedMessagesAdapter(controller: SavedMessagesController) {
     toggleSave: (channelId: string, messageId: string) => controller.toggleSave(channelId, messageId),
     dismissActionError: () => controller.dismissActionError(),
     clearUnavailable: () => controller.clearUnavailable(),
+    resolveMissingContext: (
+      channelIds: readonly string[],
+      topics: readonly { channelId: string; topicId: string }[],
+    ) => controller.resolveMissingContext(channelIds, topics),
   }
 }
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Message, Result, SavedMessage, SavedMessageIds, SavedMessagePage, SavedMessagesRemoved } from './api'
+import type { Channel, Message, Result, SavedMessage, SavedMessageIds, SavedMessagePage, SavedMessagesRemoved, TopicSummaryResponse } from './api'
 import { buildPaletteItems } from './command-palette'
 import { IME_COMPOSING_KEY_CODE, shouldToggleSaveFromRowKey } from './composer-keys'
 import { getShortcutGroups } from './keymap-format'
@@ -12,11 +12,14 @@ import {
   SAVED_DELETED_MESSAGE,
   SAVED_LIMIT_MESSAGE,
   SAVED_LIST_LOAD_FAILURE_MESSAGE,
+  SAVED_LOAD_MORE_FAILURE_MESSAGE,
   SAVED_LOCK_CONTENTION_MESSAGE,
   SAVED_NOT_FOUND_MESSAGE,
   SAVED_SAVE_FAILURE_MESSAGE,
+  type AfterPaintScheduler,
   type SavedMessagesApi,
 } from './saved-messages'
+import { createSession } from './session'
 
 function ok<T>(data: T): Result<T> {
   return { ok: true, data }
@@ -57,12 +60,19 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
+const immediatePaint: AfterPaintScheduler = (cb) => {
+  cb()
+  return () => {}
+}
+
 type FakeSavedMessagesApi = {
   save: ReturnType<typeof vi.fn<SavedMessagesApi['save']>>
   unsave: ReturnType<typeof vi.fn<SavedMessagesApi['unsave']>>
   list: ReturnType<typeof vi.fn<SavedMessagesApi['list']>>
   listIds: ReturnType<typeof vi.fn<SavedMessagesApi['listIds']>>
   clearUnavailable: ReturnType<typeof vi.fn<SavedMessagesApi['clearUnavailable']>>
+  getChannel?: ReturnType<typeof vi.fn<NonNullable<SavedMessagesApi['getChannel']>>>
+  getTopicSummary?: ReturnType<typeof vi.fn<NonNullable<SavedMessagesApi['getTopicSummary']>>>
 }
 
 function makeFakeApi(overrides: Partial<FakeSavedMessagesApi> = {}): FakeSavedMessagesApi {
@@ -87,22 +97,60 @@ afterEach(() => {
 })
 
 describe('createSavedMessages controller', () => {
-  it('fetches ids lazily only after first paint, never on construction', async () => {
+  it('fetches ids lazily only after a paint boundary (rAF + macrotask), and cold openView paints shell before list request', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] })
     const api = makeFakeApi({
       listIds: vi.fn(async () => ok({ message_ids: ['m-1'], unavailable_count: 2 })),
+      list: vi.fn(async () => ok({ items: [makeSavedItem('m-1')], next_cursor: null, unavailable_count: 2 })),
     })
     const ctrl = createSavedMessages({ organizationId: 'org-1', api })
 
     expect(api.listIds).not.toHaveBeenCalled()
     expect(ctrl.isActivated()).toBe(false)
 
+    // loadAfterFirstPaint must NOT start /ids synchronously or in the same microtask flush
     ctrl.loadAfterFirstPaint()
     await flushMicrotasks()
+    expect(api.listIds).not.toHaveBeenCalled()
+    expect(ctrl.isActivated()).toBe(false)
 
+    // Still deferred until after both rAF and the following macrotask
+    await vi.advanceTimersByTimeAsync(16)
+    await flushMicrotasks()
     expect(api.listIds).toHaveBeenCalledTimes(1)
     expect(ctrl.isActivated()).toBe(true)
     expect(ctrl.isSaved('m-1')).toBe(true)
     expect(ctrl.get().unavailableCount).toBe(2)
+
+    // Cold /o/{org}/saved visit paints the loading shell before starting the list or ids request
+    const coldApi = makeFakeApi({
+      listIds: vi.fn(async () => ok({ message_ids: ['m-2'], unavailable_count: 0 })),
+      list: vi.fn(async () => ok({ items: [makeSavedItem('m-2')], next_cursor: null, unavailable_count: 0 })),
+    })
+    const coldCtrl = createSavedMessages({ organizationId: 'org-1', api: coldApi })
+    coldCtrl.openView()
+    await flushMicrotasks()
+    expect(coldCtrl.get().open).toBe(true)
+    expect(coldCtrl.get().status).toBe('loading')
+    expect(coldApi.list).not.toHaveBeenCalled()
+    expect(coldApi.listIds).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(16)
+    await flushMicrotasks()
+    expect(coldApi.list).toHaveBeenCalledTimes(1)
+    expect(coldApi.listIds).toHaveBeenCalledTimes(1)
+    expect(coldCtrl.get().status).toBe('ready')
+    expect(coldCtrl.get().items.map(i => i.message.id)).toEqual(['m-2'])
+
+    // Switching org before the paint boundary cancels the deferred requests
+    const cancelApi = makeFakeApi()
+    const cancelCtrl = createSavedMessages({ organizationId: 'org-1', api: cancelApi })
+    cancelCtrl.openView()
+    cancelCtrl.switchOrganization('org-2', makeFakeApi())
+    await vi.advanceTimersByTimeAsync(32)
+    await flushMicrotasks()
+    expect(cancelApi.list).not.toHaveBeenCalled()
+    expect(cancelApi.listIds).not.toHaveBeenCalled()
   })
 
   it('refetches ids and open list on openView, ready, resetHistory, channel list change, and own PUT/DELETE (including unknown outcome)', async () => {
@@ -110,7 +158,7 @@ describe('createSavedMessages controller', () => {
       listIds: vi.fn(async () => ok({ message_ids: ['m-1'], unavailable_count: 0 })),
       list: vi.fn(async () => ok({ items: [makeSavedItem('m-1')], next_cursor: null, unavailable_count: 0 })),
     })
-    const ctrl = createSavedMessages({ organizationId: 'org-1', api })
+    const ctrl = createSavedMessages({ organizationId: 'org-1', api, scheduleAfterPaint: immediatePaint })
 
     ctrl.openView()
     await flushMicrotasks()
@@ -169,7 +217,7 @@ describe('createSavedMessages controller', () => {
         unavailable_count: 0,
       })),
     })
-    const ctrl = createSavedMessages({ organizationId: 'org-1', api })
+    const ctrl = createSavedMessages({ organizationId: 'org-1', api, scheduleAfterPaint: immediatePaint })
     ctrl.openView()
     await flushMicrotasks()
 
@@ -187,9 +235,45 @@ describe('createSavedMessages controller', () => {
     expect(ctrl.isSaved('m-3')).toBe(false)
     expect(ctrl.isSaved('m-2')).toBe(true)
 
-    // Observed Delete removes m-2 immediately.
+    // Observed Delete removes m-2 immediately and invalidates the pending pre-Delete reads.
+    api.listIds.mockResolvedValueOnce(ok({ message_ids: [], unavailable_count: 1 }))
+    api.list.mockResolvedValueOnce(ok({ items: [], next_cursor: null, unavailable_count: 1 }))
     ctrl.onMessageDeleted('m-2')
     expect(ctrl.get().items).toEqual([])
+    expect(ctrl.isSaved('m-2')).toBe(false)
+
+    // Resolving the older pre-Delete snapshot must NOT resurrect m-2.
+    pendingIds.resolve(ok({ message_ids: ['m-2'], unavailable_count: 0 }))
+    pendingList.resolve(ok({ items: [makeSavedItem('m-2', 'ch-2')], next_cursor: null, unavailable_count: 0 }))
+    await flushMicrotasks()
+    expect(ctrl.get().items).toEqual([])
+    expect(ctrl.isSaved('m-2')).toBe(false)
+  })
+
+  it('invalidates pending loadMore reads on observed Delete so a stale page cannot resurrect the deleted item', async () => {
+    const page2Pending = deferred<Result<SavedMessagePage>>()
+    const api = makeFakeApi({
+      listIds: vi.fn()
+        .mockResolvedValueOnce(ok({ message_ids: ['m-1', 'm-2'], unavailable_count: 0 }))
+        .mockResolvedValueOnce(ok({ message_ids: ['m-1'], unavailable_count: 1 })),
+      list: vi.fn()
+        .mockResolvedValueOnce(ok({ items: [makeSavedItem('m-1')], next_cursor: 'c2', unavailable_count: 0 }))
+        .mockReturnValueOnce(page2Pending.promise)
+        .mockResolvedValueOnce(ok({ items: [makeSavedItem('m-1')], next_cursor: null, unavailable_count: 1 })),
+    })
+    const ctrl = createSavedMessages({ organizationId: 'org-1', api, scheduleAfterPaint: immediatePaint })
+    ctrl.openView()
+    await flushMicrotasks()
+
+    void ctrl.loadMore()
+    expect(ctrl.get().status).toBe('loading-more')
+
+    ctrl.onMessageDeleted('m-2')
+    page2Pending.resolve(ok({ items: [makeSavedItem('m-2')], next_cursor: null, unavailable_count: 0 }))
+    await flushMicrotasks()
+
+    expect(ctrl.get().status).toBe('ready')
+    expect(ctrl.get().items.map(i => i.message.id)).toEqual(['m-1'])
     expect(ctrl.isSaved('m-2')).toBe(false)
   })
 
@@ -205,7 +289,7 @@ describe('createSavedMessages controller', () => {
       list: vi.fn(async () => ok({ items: [makeSavedItem('org2-m1', 'ch-org2')], next_cursor: null, unavailable_count: 0 })),
     })
 
-    const ctrl = createSavedMessages({ organizationId: 'org-1', api: api1 })
+    const ctrl = createSavedMessages({ organizationId: 'org-1', api: api1, scheduleAfterPaint: immediatePaint })
     ctrl.openView()
 
     // Switch Organization while org-1 requests are still in flight.
@@ -244,7 +328,7 @@ describe('createSavedMessages controller', () => {
 
   it('maps Japanese errors for saved_message_limit, message_deleted, lock_contention, 404, and 10s loading timeout', async () => {
     const api = makeFakeApi()
-    const ctrl = createSavedMessages({ organizationId: 'org-1', api, loadingTimeoutMs: 10_000 })
+    const ctrl = createSavedMessages({ organizationId: 'org-1', api, loadingTimeoutMs: 10_000, scheduleAfterPaint: immediatePaint })
 
     api.save.mockResolvedValueOnce({ ok: false, kind: 'http', status: 409, error: 'saved_message_limit' })
     await ctrl.save('ch-1', 'm-1')
@@ -285,7 +369,7 @@ describe('createSavedMessages controller', () => {
       ),
       clearUnavailable: vi.fn(async () => ok({ removed: 3 })),
     })
-    const ctrl = createSavedMessages({ organizationId: 'org-1', api })
+    const ctrl = createSavedMessages({ organizationId: 'org-1', api, scheduleAfterPaint: immediatePaint })
     ctrl.openView()
     await flushMicrotasks()
 
@@ -306,6 +390,256 @@ describe('createSavedMessages controller', () => {
     expect(api.clearUnavailable).toHaveBeenCalledTimes(1)
     expect(ctrl.get().clearUnavailableNotice).toBe(formatClearedUnavailableNotice(3))
     expect(ctrl.get().unavailableCount).toBe(0)
+  })
+
+  it('arms a fresh deadline on replacement first-page reads and loadMore, and retires timed-out generations', async () => {
+    vi.useFakeTimers()
+    const firstHung = deferred<Result<SavedMessagePage>>()
+    const replacementHung = deferred<Result<SavedMessagePage>>()
+    const api = makeFakeApi({
+      list: vi.fn()
+        .mockReturnValueOnce(firstHung.promise)
+        .mockReturnValueOnce(replacementHung.promise),
+    })
+    const ctrl = createSavedMessages({
+      organizationId: 'org-1',
+      api,
+      loadingTimeoutMs: 10_000,
+      scheduleAfterPaint: immediatePaint,
+    })
+
+    ctrl.openView()
+    expect(ctrl.get().status).toBe('loading')
+
+    // At 5s, ready() replaces the pending first-page request; the replacement must get its own 10s deadline.
+    vi.advanceTimersByTime(5_000)
+    ctrl.ready()
+    expect(ctrl.get().status).toBe('loading')
+
+    vi.advanceTimersByTime(9_999)
+    expect(ctrl.get().status).toBe('loading')
+    vi.advanceTimersByTime(1)
+    expect(ctrl.get().status).toBe('error')
+    expect(ctrl.get().loadError?.retryable).toBe(true)
+
+    // Timed-out generation is retired: a late response must be ignored.
+    replacementHung.resolve(ok({ items: [makeSavedItem('late-page-1')], next_cursor: null, unavailable_count: 0 }))
+    await flushMicrotasks()
+    expect(ctrl.get().status).toBe('error')
+    expect(ctrl.get().items).toEqual([])
+
+    // Page 2 (loadMore) also gets a deadline and retires its generation on timeout.
+    const page2Hung = deferred<Result<SavedMessagePage>>()
+    api.list
+      .mockResolvedValueOnce(ok({ items: [makeSavedItem('m-1')], next_cursor: 'c2', unavailable_count: 0 }))
+      .mockReturnValueOnce(page2Hung.promise)
+
+    ctrl.retryList()
+    await flushMicrotasks()
+    expect(ctrl.get().status).toBe('ready')
+    expect(ctrl.get().items.map(i => i.message.id)).toEqual(['m-1'])
+
+    void ctrl.loadMore()
+    expect(ctrl.get().status).toBe('loading-more')
+    vi.advanceTimersByTime(10_000)
+    expect(ctrl.get().status).toBe('ready')
+    expect(ctrl.get().loadMoreError?.message).toBe(SAVED_LOAD_MORE_FAILURE_MESSAGE)
+    expect(ctrl.get().loadMoreError?.retryable).toBe(true)
+
+    page2Hung.resolve(ok({ items: [makeSavedItem('late-page-2')], next_cursor: null, unavailable_count: 0 }))
+    await flushMicrotasks()
+    expect(ctrl.get().items.map(i => i.message.id)).toEqual(['m-1'])
+    expect(ctrl.get().loadMoreError?.retryable).toBe(true)
+  })
+
+  it('revalidates all loaded pages without dropping page 2, and keeps shown rows on revalidation failure', async () => {
+    const page1 = Array.from({ length: 50 }, (_, i) => makeSavedItem(`m-${i + 1}`))
+    const page2Before = ['m-51', 'm-52', 'm-53', 'm-54', 'm-55'].map(id => makeSavedItem(id))
+    const page2After = ['m-51', 'm-52', 'm-54', 'm-55'].map(id => makeSavedItem(id))
+
+    const api = makeFakeApi({
+      list: vi.fn(async (cursor?: string) =>
+        cursor === 'c2'
+          ? ok({ items: page2Before, next_cursor: null, unavailable_count: 0 })
+          : ok({ items: page1, next_cursor: 'c2', unavailable_count: 0 }),
+      ),
+    })
+    const ctrl = createSavedMessages({ organizationId: 'org-1', api, scheduleAfterPaint: immediatePaint })
+    ctrl.openView()
+    await flushMicrotasks()
+    await ctrl.loadMore()
+    expect(ctrl.get().items).toHaveLength(55)
+
+    // Unsave item 53 -> revalidation fetches page 1 and page 2, keeping item 54 and all loaded pages.
+    api.list
+      .mockResolvedValueOnce(ok({ items: page1, next_cursor: 'c2', unavailable_count: 0 }))
+      .mockResolvedValueOnce(ok({ items: page2After, next_cursor: null, unavailable_count: 0 }))
+    await ctrl.unsave('ch-1', 'm-53')
+    await flushMicrotasks()
+    expect(ctrl.get().items).toHaveLength(54)
+    expect(ctrl.get().items.some(it => it.message.id === 'm-54')).toBe(true)
+    expect(ctrl.get().items.some(it => it.message.id === 'm-53')).toBe(false)
+
+    // Failed revalidation keeps the 54 loaded rows visible and surfaces a retryable loadError.
+    api.list.mockResolvedValueOnce({ ok: false, kind: 'network' })
+    ctrl.ready()
+    await flushMicrotasks()
+    expect(ctrl.get().status).toBe('ready')
+    expect(ctrl.get().items).toHaveLength(54)
+    expect(ctrl.get().loadError?.message).toBe(SAVED_LIST_LOAD_FAILURE_MESSAGE)
+    expect(ctrl.get().loadError?.retryable).toBe(true)
+  })
+
+  it('resolves missing archived Channel and unvisited Topic context on cold visits with deduplication and org fencing', async () => {
+    const channelReq = deferred<Result<Channel>>()
+    const topicReq = deferred<Result<TopicSummaryResponse>>()
+    const getChannel = vi.fn(() => channelReq.promise)
+    const getTopicSummary = vi.fn(() => topicReq.promise)
+    const api = makeFakeApi({ getChannel, getTopicSummary })
+    const ctrl = createSavedMessages({ organizationId: 'org-1', api, scheduleAfterPaint: immediatePaint })
+    ctrl.openView()
+    await flushMicrotasks()
+
+    ctrl.resolveMissingContext(['ch-archived', 'ch-archived'], [
+      { channelId: 'ch-archived', topicId: 't-unvisited' },
+      { channelId: 'ch-archived', topicId: 't-unvisited' },
+    ])
+    expect(getChannel).toHaveBeenCalledTimes(1)
+    expect(getTopicSummary).toHaveBeenCalledTimes(1)
+
+    const emptyCapabilities: Channel['capabilities'] = {
+      can_add_members: { allowed: false },
+      can_archive: { allowed: false },
+      can_leave: { allowed: false },
+      can_manage_managers: { allowed: false },
+      can_remove_members: { allowed: false },
+      can_rename: { allowed: false },
+    }
+    channelReq.resolve(ok({
+      id: 'ch-archived',
+      name: '古いプロジェクト',
+      kind: 'channel',
+      visibility: 'public',
+      archived: true,
+      capabilities: emptyCapabilities,
+    }))
+    topicReq.resolve(ok({
+      history_generation: '00000000-0000-4000-8000-000000000515',
+      as_of_seq: 1,
+      observed_seq: 1,
+      topic: {
+        id: 't-unvisited',
+        name: '議事録',
+        first_seq: 1,
+        last_seq: 1,
+        message_count: 1,
+        read_seq: 0,
+        unread_count: 0,
+        mention_unread_count: 0,
+        latest_message: makeMessage('m-topic-1', 'ch-archived', { topic_id: 't-unvisited' }),
+      },
+    }))
+    await flushMicrotasks()
+
+    expect(ctrl.get().resolvedChannelNames.get('ch-archived')).toBe('古いプロジェクト')
+    expect(ctrl.get().resolvedTopicNames.get('ch-archived:t-unvisited')).toBe('議事録')
+
+    // Stale context response after switchOrganization is ignored.
+    const lateChannel = deferred<Result<Channel>>()
+    api.getChannel = vi.fn(() => lateChannel.promise)
+    ctrl.resolveMissingContext(['ch-stale'], [])
+    ctrl.switchOrganization('org-2', makeFakeApi())
+    lateChannel.resolve(ok({
+      id: 'ch-stale',
+      name: '漏れてはいけない',
+      kind: 'channel',
+      visibility: 'public',
+      archived: true,
+      capabilities: emptyCapabilities,
+    }))
+    await flushMicrotasks()
+    expect(ctrl.get().resolvedChannelNames.has('ch-stale')).toBe(false)
+  })
+
+  it('refetches saved messages in session on Channel rename (same IDs) and on activity_reset', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] })
+    let socket!: import('./realtime').RealtimeHandlers
+    let channelName = 'general'
+    const historyGen = '00000000-0000-4000-8000-000000000515'
+    const makeChannel = (name: string): Channel => ({
+      id: 'ch-1',
+      name,
+      kind: 'channel',
+      visibility: 'public',
+      archived: false,
+      capabilities: {
+        can_add_members: { allowed: false },
+        can_archive: { allowed: true },
+        can_leave: { allowed: false },
+        can_manage_managers: { allowed: false },
+        can_remove_members: { allowed: false },
+        can_rename: { allowed: true },
+      },
+    })
+    const listChannels = vi.fn(async () => ok({ history_generation: historyGen, channels: [makeChannel(channelName)] }))
+    const savedApi = makeFakeApi()
+
+    const session = createSession({
+      organizationId: 'org-1',
+      selfId: 'me',
+      onEnded() {},
+      savedMessagesApi: savedApi,
+      channelsApi: { listChannels, createChannel: async () => ({ ok: false, kind: 'network' }) },
+      unreadApi: {
+        listChannels: async () => ok({ history_generation: historyGen, channels: [] }),
+        getTopicSummary: async () => ({ ok: false, kind: 'network' }),
+        markRead: async () => ({ ok: false, kind: 'network' }),
+      },
+      topicsApi: {
+        getTopicSummary: async () => ({ ok: false, kind: 'network' }),
+        listTimeline: async () => ok({ authors: { identities: [] }, history_generation: historyGen, as_of_seq: 0, observed_seq: 0, has_more: false, items: [] }),
+        listTopics: async () => ok({ history_generation: historyGen, as_of_seq: 0, observed_seq: 0, has_more: false, topics: [] }),
+        listTopicMessages: async () => ok({ history_generation: historyGen, as_of_seq: 0, observed_seq: 0, messages: [], has_more: false }),
+      },
+      sync: {
+        connect(h) { socket = h; return { send() {}, close() {} } },
+        random: () => 0.5,
+        api: {
+          listChannelEvents: async () => ({ ok: false, kind: 'network' }),
+          listMessages: async () => ok({ history_generation: historyGen, as_of_seq: 0, observed_seq: 0, messages: [], has_more: false }),
+          sendMessage: async () => ({ ok: false, kind: 'network' }),
+        },
+      },
+    })
+
+    try {
+      socket.onReady()
+      await vi.advanceTimersByTimeAsync(200)
+      await flushMicrotasks()
+
+      // Activate savedMessages after first paint
+      session.savedMessages.loadAfterFirstPaint()
+      await vi.advanceTimersByTimeAsync(20)
+      await flushMicrotasks()
+      const baselineCalls = savedApi.listIds.mock.calls.length
+      expect(baselineCalls).toBeGreaterThanOrEqual(1)
+
+      // Rename Channel keeping the exact same Channel ID -> must trigger refetch
+      channelName = 'renamed-general'
+      socket.onEvent({ type: 'channel_list_changed' })
+      await vi.advanceTimersByTimeAsync(250)
+      await flushMicrotasks()
+      expect(savedApi.listIds.mock.calls.length).toBeGreaterThan(baselineCalls)
+
+      // activity_reset with unchanged Channel IDs -> must also trigger refetch
+      const afterRenameCalls = savedApi.listIds.mock.calls.length
+      socket.onEvent({ type: 'activity_reset' })
+      await vi.advanceTimersByTimeAsync(250)
+      await flushMicrotasks()
+      expect(savedApi.listIds.mock.calls.length).toBeGreaterThan(afterRenameCalls)
+    } finally {
+      session.close()
+    }
   })
 })
 

@@ -640,6 +640,59 @@
     }
   })
 
+  $effect(() => {
+    const saved = session.savedMessages
+    if (!savedOpen || !saved) return
+    const items = saved.state.items
+    if (items.length === 0) return
+    const missingChannels: string[] = []
+    const missingTopics: Array<{ channelId: string; topicId: string }> = []
+    const listSettled = channelListStatus === 'ready' || channelListStatus === 'error'
+    for (const item of items) {
+      if (item.channel_kind === 'dm') continue
+      const channelId = item.message.channel_id
+      if (listSettled) {
+        const knownChannel =
+          s.channels.some((c) => c.id === channelId) ||
+          s.archivedList?.channels.some((c) => c.id === channelId) ||
+          s.openChannel?.id === channelId
+        if (!knownChannel) missingChannels.push(channelId)
+      }
+      const topicId = item.message.topic_id
+      if (topicId) {
+        const knownTopic = session.topics(channelId).state.topics.some(
+          (t) => t.topicId === topicId && Boolean(t.baseline?.summary.name),
+        )
+        if (!knownTopic) missingTopics.push({ channelId, topicId })
+      }
+    }
+    if (missingChannels.length > 0 || missingTopics.length > 0) {
+      saved.resolveMissingContext(missingChannels, missingTopics)
+    }
+  })
+
+  function resolveSavedContext(item: SavedMessage): string {
+    const channelId = item.message.channel_id
+    if (item.channel_kind === 'dm') {
+      const peer = dmState?.rows.find((row) => row.identity.id === channelId)?.identity.peer
+      if (!peer) return 'ダイレクトメッセージ'
+      return `ダイレクトメッセージ: ${peer.name}${peer.active ? '' : '（無効）'}`
+    }
+    const channelName =
+      s.channels.find((c) => c.id === channelId)?.name ??
+      s.archivedList?.channels.find((c) => c.id === channelId)?.name ??
+      (s.openChannel?.id === channelId ? s.openChannel.name : undefined) ??
+      session.savedMessages?.state.resolvedChannelNames.get(channelId)
+    const base = channelName ? `# ${channelName}` : 'チャンネル'
+    const topicId = item.message.topic_id
+    if (!topicId) return base
+    const topicName =
+      session.topics(channelId).state.topics
+        .find((t) => t.topicId === topicId)?.baseline?.summary.name ??
+      session.savedMessages?.state.resolvedTopicNames.get(`${channelId}:${topicId}`)
+    return topicName ? `${base} › ${topicName}` : base
+  }
+
   function resolveSender(senderId: string): string {
     if (resolveSenderName) return resolveSenderName(senderId)
     const listed = memberNames.get(senderId)
@@ -1665,7 +1718,7 @@
       members={members?.state.members ?? []}
       resolveSenderName={resolveSender}
       resolveSearchContext={workspaceSearch.resolveContext}
-      resolveSavedContext={workspaceSearch.resolveContext}
+      resolveSavedContext={resolveSavedContext}
       {resolveMentionName}
       bind:searchInputRef={searchInputRef}
       bind:searchResultsHeadingRef={searchResultsHeadingRef}
