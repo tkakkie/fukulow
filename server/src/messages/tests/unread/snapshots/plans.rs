@@ -10,30 +10,31 @@ fn nodes(root: &Value) -> Vec<&Value> {
 }
 
 fn probes(plan: &[&Value], table: &str, enabled: bool, expected_max: i64) {
+    assert!(plan.iter().any(|n| n["Relation Name"] == table), "{table}");
     let scans: Vec<_> = plan
         .iter()
-        .filter(|n| n["Relation Name"] == table)
+        .filter(|n| n["Relation Name"] == table && n["Actual Loops"].as_i64().unwrap() > 0)
         .collect();
+    if !enabled {
+        assert!(scans.is_empty(), "{table}: {scans:?}");
+        return;
+    }
     assert_eq!(scans.len(), 1, "{table}: {plan:?}");
     let scan = scans[0];
     let loops = scan["Actual Loops"].as_i64().unwrap();
-    if enabled {
-        assert!((1..=expected_max).contains(&loops), "{scan}");
-        let qual = scan["Index Cond"].as_str().unwrap_or_default();
-        for key in [
-            "organization_id",
-            "channel_id",
-            "frontier",
-            "snapshot_id",
-            "topic_id",
-        ] {
-            assert!(qual.contains(key), "{key}: {scan}");
-        }
-        if table == "unread_snapshot_own" {
-            assert!(qual.contains("member_id"), "{scan}");
-        }
-    } else {
-        assert_eq!(loops, 0, "{scan}");
+    assert!((1..=expected_max).contains(&loops), "{scan}");
+    let qual = scan["Index Cond"].as_str().unwrap_or_default();
+    for key in [
+        "organization_id",
+        "channel_id",
+        "frontier",
+        "snapshot_id",
+        "topic_id",
+    ] {
+        assert!(qual.contains(key), "{key}: {scan}");
+    }
+    if table == "unread_snapshot_own" {
+        assert!(qual.contains("member_id"), "{scan}");
     }
 }
 
@@ -133,7 +134,10 @@ async fn snapshot_counts_and_projection_plans_bound_probes_in_both_modes(pool: P
                         && n["Actual Rows"].as_f64() == Some(limit as f64)));
                     let explicit = bounded
                         .iter()
-                        .find(|n| n["Relation Name"] == "topic_read_positions")
+                        .find(|n| {
+                            n["Relation Name"] == "topic_read_positions"
+                                && n["Actual Loops"].as_i64().unwrap() > 0
+                        })
                         .unwrap();
                     assert_eq!(explicit["Actual Loops"], limit);
                     probes(&bounded, "unread_snapshot_totals", enabled, limit);
