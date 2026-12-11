@@ -40,7 +40,42 @@ async fn attachment_migration_defaults_existing_messages_without_rewriting_them(
     tx.commit().await.unwrap();
     const TUPLE: &str = "SELECT pg_relation_filenode('public.messages')::text, ctid::text, xmin::text FROM messages";
     let before: (String, String, String) = sqlx::query_as(TUPLE).fetch_one(&pool).await.unwrap();
+    let mut storage = sqlx::migrate!();
+    storage
+        .migrations
+        .to_mut()
+        .retain(|migration| migration.version <= STORAGE_MIGRATION);
+    storage.run(&pool).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO public.attachments (organization_id, id, channel_id, uploader, client_upload_id, content_length, file_name)
+         SELECT organization_id, gen_random_uuid(), channel_id, sender, gen_random_uuid(), 17, 'old file'
+           FROM public.messages;
+         INSERT INTO public.attachment_quotas (organization_id, reserved_bytes)
+         SELECT organization_id, 17 FROM public.organizations;",
+    ).execute(&pool).await.unwrap();
+    let attachment_tuple = "SELECT pg_relation_filenode('public.attachments')::text, ctid::text, xmin::text FROM public.attachments";
+    let before_attachment: (String, String, String) = sqlx::query_as(attachment_tuple)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
     sqlx::migrate!().run(&pool).await.unwrap();
+    let after_attachment: (String, String, String) = sqlx::query_as(attachment_tuple)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(after_attachment, before_attachment);
+    let existing_attachment: (String, String, bool, i64, i64) = sqlx::query_as(
+        "SELECT a.file_name, a.state, a.expires_at_ms IS NULL, q.reserved_bytes, q.used_bytes
+         FROM public.attachments a JOIN public.attachment_quotas q USING (organization_id)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        existing_attachment,
+        ("old file".into(), "pending".into(), true, 17, 0)
+    );
     let after: (String, String, String) = sqlx::query_as(TUPLE).fetch_one(&pool).await.unwrap();
     assert_eq!(before, after);
     let row: (String, bool) = sqlx::query_as("SELECT body, has_attachments FROM messages")

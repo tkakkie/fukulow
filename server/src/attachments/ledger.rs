@@ -28,7 +28,7 @@ pub async fn reserve(
     }))
 }
 
-async fn reserve_in_transaction(
+pub(super) async fn reserve_in_transaction(
     conn: &mut PgConnection,
     counter: Counter,
     units: i64,
@@ -66,6 +66,21 @@ async fn reserve_in_transaction(
     .execute(conn)
     .await?;
     Ok(Some(lifetime))
+}
+
+/// The fs backend proves deletion or absence under its publication fence.
+pub(super) async fn release_local_storage(
+    conn: &mut PgConnection,
+    bytes: i64,
+) -> Result<(), sqlx::Error> {
+    if bytes == 0 {
+        return Ok(());
+    }
+    sqlx::query("UPDATE public.attachment_usage SET spent = spent - $1 WHERE counter = 'storage'")
+        .bind(bytes)
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 const DB_CLOCK_SQL: &str =

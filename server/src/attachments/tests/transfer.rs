@@ -1,0 +1,361 @@
+use super::*;
+use crate::blobs::BlobStore;
+use axum::body::Bytes;
+use futures_util::stream;
+use std::io;
+
+#[fukulow_test::test]
+async fn upload_reserves_before_streaming_and_replays_without_double_charge(pool: PgPool) {
+    let size = 40 * 1024;
+    let limits = UploadLimits {
+        organization_bytes: size as i64,
+        ..Default::default()
+    };
+    let f = Fixture::new(pool, limits).await;
+    let client = Uuid::new_v4();
+    let (resume, wait) = tokio::sync::oneshot::channel::<()>();
+    let stream = stream::once(async move {
+        wait.await.unwrap();
+        Ok::<_, io::Error>(Bytes::from(vec![42; size]))
+    });
+    let first = tokio::spawn(f.app.clone().oneshot(f.request(
+        client,
+        size,
+        Body::from_stream(stream),
+    )));
+    let id = f.wait_uploading(client).await;
+    assert_eq!(f.balance().await, (size as i64, 0, size as i64));
+    assert!(!f.object(id).exists());
+
+    denial(
+        f.call(f.request(Uuid::new_v4(), 1, Body::from("x"))).await,
+        StatusCode::CONFLICT,
+        "attachment_quota",
+    )
+    .await;
+    let retry = f.call(f.request(client, size, Body::empty())).await;
+    assert_eq!(retry.headers()[header::RETRY_AFTER], "1");
+    denial(retry, StatusCode::CONFLICT, "upload_in_progress").await;
+    let changed = f.call(f.request(client, size + 1, Body::empty())).await;
+    denial(changed, StatusCode::CONFLICT, "upload_intent_conflict").await;
+
+    resume.send(()).unwrap();
+    let first = first.await.unwrap().unwrap();
+    assert_eq!(first.status(), StatusCode::CREATED);
+    let canonical = body(first).await;
+    assert_eq!(canonical["id"], id.to_string());
+    assert_eq!(canonical["file_name"], "添付.txt");
+    assert_eq!(canonical["content_type"], "application/octet-stream");
+    let retry = f.call(f.request(client, size, Body::empty())).await;
+    assert_eq!(retry.status(), StatusCode::CREATED);
+    assert_eq!(body(retry).await, canonical);
+
+    let different_channel = channel(&f.pools.admin, f.org, "public", "different").await;
+    let different_intents = [
+        request(
+            f.org,
+            different_channel,
+            client,
+            Some(&f.token),
+            Some(size),
+            Body::empty(),
+        ),
+        {
+            let mut renamed = f.request(client, size, Body::empty());
+            renamed
+                .headers_mut()
+                .insert("x-attachment-filename", "other.txt".parse().unwrap());
+            renamed
+        },
+    ];
+    for changed in different_intents {
+        denial(
+            f.call(changed).await,
+            StatusCode::CONFLICT,
+            "upload_intent_conflict",
+        )
+        .await;
+    }
+    assert_eq!(f.balance().await, (0, size as i64, size as i64));
+    assert_eq!(f.attachment_count().await, 1);
+    assert_eq!(tokio::fs::read(f.object(id)).await.unwrap(), vec![42; size]);
+    let hash: Vec<u8> =
+        sqlx::query_scalar("SELECT sha256 FROM attachments WHERE organization_id=$1 AND id=$2")
+            .bind(f.org)
+            .bind(id)
+            .fetch_one(&f.pools.admin)
+            .await
+            .unwrap();
+    use sha2::Digest;
+    assert_eq!(hash, sha2::Sha256::digest(vec![42; size]).as_slice());
+}
+
+#[fukulow_test::test]
+async fn upload_abort_and_incomplete_bodies_clean_up_quota_and_key(pool: PgPool) {
+    let f = Fixture::new(pool, UploadLimits::default()).await;
+    let client = Uuid::new_v4();
+    let (first_frame, received) = tokio::sync::oneshot::channel();
+    let stream = stream::once(async move {
+        first_frame.send(()).unwrap();
+        Ok::<_, io::Error>(Bytes::from_static(b"partial"))
+    })
+    .chain(stream::pending());
+    let waiting = tokio::spawn(f.app.clone().oneshot(f.request(
+        client,
+        20,
+        Body::from_stream(stream),
+    )));
+    let id = f.wait_uploading(client).await;
+    received.await.unwrap();
+    waiting.abort();
+    assert!(waiting.await.unwrap_err().is_cancelled());
+    tokio::time::timeout(Duration::from_secs(5), f.uploads.work.drained())
+        .await
+        .unwrap();
+    assert_eq!(f.balance().await, (0, 0, 0));
+    assert_eq!(f.attachment_count().await, 0);
+    assert!(!f.object(id).exists());
+    let response = f
+        .call(f.request(client, 20, Body::from("another attempt")))
+        .await;
+    denial(response, StatusCode::BAD_REQUEST, "invalid_upload_body").await;
+    let response = f.call(f.request(client, 21, Body::empty())).await;
+    denial(response, StatusCode::CONFLICT, "upload_intent_conflict").await;
+
+    for (length, body) in [
+        (2, Body::from("x")),
+        (1, Body::from("xx")),
+        (
+            2,
+            Body::from_stream(stream::iter([
+                Ok(Bytes::from_static(b"x")),
+                Err(io::Error::other("closed")),
+            ])),
+        ),
+    ] {
+        let response = f.call(f.request(Uuid::new_v4(), length, body)).await;
+        denial(response, StatusCode::BAD_REQUEST, "invalid_upload_body").await;
+    }
+    assert_eq!(f.balance().await, (0, 0, 0));
+    assert_eq!(f.attachment_count().await, 0);
+    assert!(
+        std::fs::read_dir(f.directory.0.join(".staging"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+}
+
+#[fukulow_test::test]
+async fn upload_enforces_body_limit_and_both_storage_quotas(pool: PgPool) {
+    let limits = UploadLimits {
+        file_bytes: 3,
+        organization_bytes: 4,
+        storage_bytes: 4,
+        ..Default::default()
+    };
+    let f = Fixture::new(pool, limits).await;
+    let missing = request(
+        f.org,
+        f.channel,
+        Uuid::new_v4(),
+        Some(&f.token),
+        None,
+        Body::from("x"),
+    );
+    denial(
+        f.call(missing).await,
+        StatusCode::LENGTH_REQUIRED,
+        "content_length_required",
+    )
+    .await;
+    let unread = || {
+        Body::from_stream(stream::poll_fn(
+            |_| -> std::task::Poll<Option<Result<Bytes, io::Error>>> {
+                panic!("a refused body was polled");
+            },
+        ))
+    };
+    denial(
+        f.call(f.request(Uuid::new_v4(), 4, unread())).await,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "attachment_too_large",
+    )
+    .await;
+    let accepted = f
+        .call(f.request(Uuid::new_v4(), 3, Body::from("abc")))
+        .await;
+    assert_eq!(accepted.status(), StatusCode::CREATED);
+    denial(
+        f.call(f.request(Uuid::new_v4(), 2, unread())).await,
+        StatusCode::CONFLICT,
+        "attachment_quota",
+    )
+    .await;
+
+    let org = organization(&f.pools.admin).await;
+    let token = member(&f.pools.admin, org, f.owner, "owner").await;
+    let other_channel = channel(&f.pools.admin, org, "public", "other").await;
+    let refused = request(
+        org,
+        other_channel,
+        Uuid::new_v4(),
+        Some(&token),
+        Some(2),
+        unread(),
+    );
+    denial(
+        f.call(refused).await,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "attachment_storage_unavailable",
+    )
+    .await;
+    assert_eq!(f.balance().await, (0, 3, 3));
+    let other_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM attachments WHERE organization_id=$1")
+            .bind(org)
+            .fetch_one(&f.pools.admin)
+            .await
+            .unwrap();
+    assert_eq!(other_count, 0);
+}
+
+#[fukulow_test::test]
+async fn upload_enforces_member_and_process_concurrency_and_rates(pool: PgPool) {
+    let limits = UploadLimits {
+        member_concurrent: 1,
+        process_concurrent: 2,
+        member_per_minute: 2,
+        process_per_minute: 4,
+        ..Default::default()
+    };
+    let f = Fixture::new(pool, limits).await;
+    let client = Uuid::new_v4();
+    let other = member(&f.pools.admin, f.org, Uuid::new_v4(), "member").await;
+    let third = member(&f.pools.admin, f.org, Uuid::new_v4(), "member").await;
+    let pending = || Body::from_stream(stream::pending::<Result<Bytes, io::Error>>());
+    let active = tokio::spawn(f.app.clone().oneshot(f.request(client, 1, pending())));
+    let first_id = f.wait_uploading(client).await;
+
+    let denied = f.call(f.request(Uuid::new_v4(), 1, Body::from("x"))).await;
+    assert_eq!(denied.headers()[header::RETRY_AFTER], "1");
+    denial(denied, StatusCode::TOO_MANY_REQUESTS, "upload_limit").await;
+    let other_id = Uuid::new_v4();
+    let other_active = tokio::spawn(f.app.clone().oneshot(request(
+        f.org,
+        f.channel,
+        other_id,
+        Some(&other),
+        Some(1),
+        pending(),
+    )));
+    f.wait_uploading(other_id).await;
+    let as_member = |token| {
+        request(
+            f.org,
+            f.channel,
+            Uuid::new_v4(),
+            Some(token),
+            Some(1),
+            Body::from("x"),
+        )
+    };
+    denial(
+        f.call(as_member(&third)).await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "upload_limit",
+    )
+    .await;
+    for task in [active, other_active] {
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+    }
+    f.uploads.work.drained().await;
+    assert!(f.uploads.store.open(f.key(first_id)).await.is_err());
+    assert_eq!(
+        f.call(as_member(&f.token)).await.status(),
+        StatusCode::CREATED
+    );
+    denial(
+        f.call(as_member(&f.token)).await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "upload_limit",
+    )
+    .await;
+    assert_eq!(
+        f.call(as_member(&other)).await.status(),
+        StatusCode::CREATED
+    );
+    denial(
+        f.call(as_member(&third)).await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "upload_limit",
+    )
+    .await;
+}
+
+#[fukulow_test::test]
+async fn upload_disconnects_over_http_after_receiving_partial_body(pool: PgPool) {
+    use tokio::{
+        io::AsyncWriteExt,
+        net::{TcpListener, TcpStream},
+    };
+    let f = Fixture::new(pool, UploadLimits::default()).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut connection = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let server = tokio::spawn(axum::serve(listener, f.app.clone()).into_future());
+    let client = Uuid::new_v4();
+    let request = format!(
+        "PUT /api/v1/orgs/{}/channels/{}/attachments/{client} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nX-Attachment-Filename: file.txt\r\nContent-Length: 20\r\n\r\npartial",
+        f.org, f.channel, f.token
+    );
+    connection.write_all(request.as_bytes()).await.unwrap();
+    let id = f.wait_uploading(client).await;
+    assert_eq!(f.balance().await, (20, 0, 20));
+    drop(connection);
+    tokio::time::timeout(Duration::from_secs(5), f.uploads.work.drained())
+        .await
+        .unwrap();
+    assert_eq!(f.balance().await, (0, 0, 0));
+    assert_eq!(f.attachment_count().await, 0);
+    assert!(!f.object(id).exists());
+    server.abort();
+}
+
+#[fukulow_test::test]
+async fn upload_detects_split_headers_and_enforces_unbound_count(pool: PgPool) {
+    let limits = UploadLimits {
+        member_unbound: 2,
+        ..Default::default()
+    };
+    let f = Fixture::new(pool, limits).await;
+    let gif: &'static [u8] = b"GIF89a\x01\0\x02\0\0\0\0\x2c\0\0\0\0\x01\0\x02\0\0\x02";
+    for (data, expected_type) in [(gif, "image/gif"), (&gif[..13], "application/octet-stream")] {
+        let chunks = stream::iter(
+            data.chunks(3)
+                .map(|chunk| Ok::<_, io::Error>(Bytes::from_static(chunk))),
+        );
+        let response = f
+            .call(f.request(Uuid::new_v4(), data.len(), Body::from_stream(chunks)))
+            .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let result = body(response).await;
+        assert_eq!(result["content_type"], expected_type);
+        if expected_type == "image/gif" {
+            assert_eq!(result["width"], 1);
+            assert_eq!(result["height"], 2);
+        } else {
+            assert!(result["width"].is_null());
+        }
+    }
+    denial(
+        f.call(f.request(Uuid::new_v4(), 0, Body::empty())).await,
+        StatusCode::CONFLICT,
+        "attachment_unbound_limit",
+    )
+    .await;
+}
+
+use futures_util::StreamExt;
