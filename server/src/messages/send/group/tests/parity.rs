@@ -1,8 +1,46 @@
 use super::*;
 use crate::{
     database::PoolConfig,
-    messages::tests::{input, sent},
+    messages::tests::{input, request, sent},
 };
+
+#[fukulow_test::test]
+async fn fifo_group_locked_dm_uses_singleton_send(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let app = crate::app(f.state.clone(), Default::default());
+    let opened = request(
+        &app,
+        "POST",
+        "/api/v1/dms",
+        &f.token,
+        json!({"member_id": f.peer}),
+    )
+    .await;
+    assert_eq!(opened.status(), 201);
+    let dm: Uuid = serde_json::from_value(body(opened).await["id"].clone()).unwrap();
+    let first = sent(&app, &f.token, dm, input(Uuid::new_v4(), "via preflight")).await;
+    assert_eq!(first["created_seq"], 1);
+
+    // Force the set route to exercise its locked-kind check after the routing hint.
+    let text = format!("@{{member:{}}}", f.peer);
+    let send = f.send(&text);
+    let key = send.input.client_message_id;
+    let probe = AFTER_PROBE.register(key);
+    probe.release();
+    let [second]: [_; 1] = run(&f.state, (f.scope.0, dm), vec![send])
+        .await
+        .try_into()
+        .unwrap();
+    AFTER_PROBE.take(&key);
+    assert_eq!(probe.pending_entries(), 0, "DM reached the set write");
+    let second = second.unwrap();
+    assert_eq!(second.channel_id, dm);
+    assert_eq!(second.created_seq, 2);
+    assert_eq!(second.mentions.unwrap()[0].member_id, f.peer);
+    let receipt = sent(&app, &f.token, dm, input(key, &text)).await;
+    assert_eq!(receipt["id"], json!(second.id));
+    assert_eq!(receipt["created_seq"], 2);
+}
 
 #[fukulow_test::test]
 async fn group_of_one_matches_the_singleton_under_fukulow_app(pool: PgPool) {

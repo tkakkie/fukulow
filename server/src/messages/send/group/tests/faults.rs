@@ -1,5 +1,44 @@
 use super::*;
 
+#[fukulow_test::test]
+async fn group_replays_definite_failure(pool: PgPool) {
+    use super::super::{Attempt, Ticket, settle};
+    use crate::messages::{MessageError, fifo::Dispatcher};
+
+    let f = Fixture::new(pool).await;
+    let error =
+        sqlx::raw_sql("DO $$ BEGIN RAISE EXCEPTION 'test rollback' USING ERRCODE='40001'; END $$")
+            .execute(&f.admin)
+            .await
+            .unwrap_err();
+    let mut turn = std::sync::Arc::new(Dispatcher::default()).enqueue(f.scope);
+    turn.enter().await.unwrap();
+    let [rejected, first, next]: [_; 3] = settle(
+        &f.state,
+        f.scope,
+        vec![f.send("rejected"), f.send("first"), f.send("next")],
+        vec![
+            Ticket::Rejected(MessageError::NotFound),
+            Ticket::Pending,
+            Ticket::Pending,
+        ],
+        tokio::time::Instant::now() + WAIT,
+        Attempt::Failed(error.into()),
+        turn,
+    )
+    .await
+    .try_into()
+    .unwrap();
+    denial(rejected, 404, "channel not found").await;
+    let original = first.as_ref().unwrap_err();
+    assert!(matches!(original, MessageError::Internal(_)));
+    assert!(!original.send_outcome_unknown());
+    assert!(matches!(next, Err(MessageError::ReplayedFailure)));
+    for result in [first, next] {
+        denial(result, 500, "internal error").await;
+    }
+}
+
 async fn failure(pool: PgPool, table: &str, event: &str, deferred: bool) {
     let f = Fixture::new(pool).await;
     let text = format!("Search terms @{{member:{}}}", f.peer);

@@ -24,6 +24,8 @@ mod receipt;
 #[cfg(test)]
 pub(super) use admitted::existing;
 pub(super) use admitted::persist;
+#[cfg(test)]
+pub(super) use group::{AFTER_PROBE, BEFORE_FALLBACK};
 pub(super) use receipt::committed;
 
 /// Send a Message, optionally joining/creating a Topic by name in the same transaction.

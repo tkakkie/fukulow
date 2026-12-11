@@ -2,6 +2,36 @@ use super::*;
 use crate::test_support::{Blocked, Count, wait_blocked};
 
 #[fukulow_test::test]
+async fn group_omits_denied_mentions(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let denied = Uuid::new_v4();
+    member(&f.admin, f.scope.0, denied).await;
+    f.role(denied, "guest").await;
+    let text = format!("@{{member:{}}} @{{member:{denied}}}", f.peer);
+    let [mixed, plain]: [_; 2] = f
+        .run(vec![f.send(&text), f.send("no Mentions")])
+        .await
+        .try_into()
+        .unwrap();
+    let (mixed, plain) = (mixed.unwrap(), plain.unwrap());
+    assert_eq!((mixed.created_seq, plain.created_seq), (1, 2));
+    assert_eq!(mixed.body, Some(text));
+    let [mention]: [_; 1] = mixed.mentions.unwrap().try_into().unwrap();
+    assert_eq!(mention.member_id, f.peer);
+    assert_eq!(mention.name, "Member");
+    assert!(plain.mentions.unwrap().is_empty());
+    let persisted: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT message_id, member_id FROM message_mentions WHERE organization_id=$1 AND channel_id=$2",
+    )
+    .bind(f.scope.0)
+    .bind(f.scope.1)
+    .fetch_all(&f.admin)
+    .await
+    .unwrap();
+    assert_eq!(persisted, vec![(mixed.id, f.peer)]);
+}
+
+#[fukulow_test::test]
 async fn group_denies_foreign_missing_channel_and_unavailable_organization(pool: PgPool) {
     let f = Fixture::new(pool).await;
     let other = organization(&f.admin).await;

@@ -20,8 +20,8 @@ mod faults;
 mod parity;
 mod rls;
 
-pub(super) static AFTER_PROBE: Gates<Uuid> = Gates::new();
-pub(super) static BEFORE_FALLBACK: Gates<Uuid> = Gates::new();
+pub(in crate::messages) static AFTER_PROBE: Gates<Uuid> = Gates::new();
+pub(in crate::messages) static BEFORE_FALLBACK: Gates<Uuid> = Gates::new();
 const WAIT: Duration = Duration::from_secs(5);
 
 struct Fixture {

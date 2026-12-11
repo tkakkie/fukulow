@@ -51,6 +51,7 @@ impl ChannelLock {
                     Action::ReadChannel,
                     Resource::Channel {
                         organization,
+                        // NULL visibility fails closed and confers no public access.
                         public: public == Some(true),
                     },
                 )

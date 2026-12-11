@@ -3,6 +3,8 @@
 mod storage;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(in crate::messages) use tests::{AFTER_PROBE, BEFORE_FALLBACK};
 
 use std::collections::HashSet;
 
@@ -326,6 +328,10 @@ async fn settle(
         Attempt::Failed(error) => (Vec::new().into_iter(), Some(error), false),
     };
     let failed = failure.is_some();
+    let definite_failure = failure
+        .as_ref()
+        .filter(|error| !error.send_outcome_unknown())
+        .map(MessageError::replay);
     let mut unknown_keys = HashSet::new();
     for (send, ticket) in sends.into_iter().zip(tickets) {
         let result = match (ticket, retry, failed) {
@@ -351,7 +357,10 @@ async fn settle(
                     result
                 }
             }
-            (_, _, true) => Err(failure.take().unwrap_or(MessageError::SendOutcomeUnknown)),
+            (_, _, true) => Err(failure
+                .take()
+                .or_else(|| definite_failure.as_ref().map(MessageError::replay))
+                .unwrap_or(MessageError::SendOutcomeUnknown)),
             _ => messages
                 .next()
                 .ok_or_else(|| InternalError::Invariant.into()),
