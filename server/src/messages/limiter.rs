@@ -255,7 +255,7 @@ impl SendLimiter {
     }
 
     #[cfg(test)]
-    pub(super) fn remaining(&self, sender: Sender) -> u64 {
+    pub(crate) fn remaining(&self, sender: Sender) -> u64 {
         self.lock().buckets.remaining(
             sender,
             self.now(),

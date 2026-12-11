@@ -56,8 +56,19 @@ impl Notification {
         self.completed = true;
     }
 
-    pub(in crate::messages) fn spawn(mut self, pool: sqlx::PgPool, event: impl Into<ChannelEvent>) {
-        let event = event.into();
+    pub(in crate::messages) fn spawn(self, pool: sqlx::PgPool, event: impl Into<ChannelEvent>) {
+        self.spawn_events(pool, [event.into()]);
+    }
+
+    pub(in crate::messages) fn spawn_range(self, pool: sqlx::PgPool, events: Vec<ChannelEvent>) {
+        self.spawn_events(pool, events);
+    }
+
+    fn spawn_events(
+        mut self,
+        pool: sqlx::PgPool,
+        events: impl AsRef<[ChannelEvent]> + Send + 'static,
+    ) {
         let Ok(channel_slot) = self
             .channel
             .fanout
@@ -99,7 +110,7 @@ impl Notification {
         #[cfg(test)]
         let delivery = self.delivery.clone();
         #[cfg(test)]
-        let publication_key = match &event.payload {
+        let publication_key = match &events.as_ref()[0].payload {
             log::Payload::State(state) => state.message.client_message_id,
             log::Payload::Move(event) => event.operation_id,
             log::Payload::Reaction(event) => event.operation_id,
@@ -113,7 +124,7 @@ impl Notification {
             let publication = tokio::time::timeout_at(
                 deadline,
                 self.delivery
-                    .publish(&pool, self.key.0, event, &self.channel.fanout),
+                    .publish(&pool, self.key.0, events.as_ref(), &self.channel.fanout),
             );
             #[cfg(test)]
             let publication = async {
@@ -161,7 +172,11 @@ impl Delivery {
         channel: Uuid,
         seq: i64,
     ) -> Result<Notification, MessageError> {
-        // Arm before COMMIT so an uncertain outcome or cancellation signals replay.
+        // Seed the cursor from the first position before COMMIT releases #135.
+        // This guard signals replay on an unknown outcome or cancellation. The
+        // backend's transaction keeps the entire range behind #135 until it
+        // resolves: readers wait on the shared lock and a later publisher can
+        // fill this range only after its own writer has crossed the lock.
         let mut notification = self.notification(organization, channel, seq);
         if let Err(error) = commit::finish(tx, key).await {
             if commit::definitely_rolled_back(&error) {

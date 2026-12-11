@@ -13,22 +13,24 @@ async fn group_replays_definite_failure(pool: PgPool) {
             .unwrap_err();
     let mut turn = std::sync::Arc::new(Dispatcher::default()).enqueue(f.scope);
     turn.enter().await.unwrap();
-    let [rejected, first, next]: [_; 3] = settle(
+    let mut outcomes = Vec::new();
+    settle(
         &f.state,
         f.scope,
-        vec![f.send("rejected"), f.send("first"), f.send("next")],
-        vec![
-            Ticket::Rejected(MessageError::NotFound),
-            Ticket::Pending,
-            Ticket::Pending,
-        ],
+        [f.send("rejected"), f.send("first"), f.send("next")]
+            .into_iter()
+            .zip([
+                Ticket::Rejected(MessageError::NotFound),
+                Ticket::Pending,
+                Ticket::Pending,
+            ]),
         tokio::time::Instant::now() + WAIT,
         Attempt::Failed(error.into()),
         turn,
+        |_, outcome| outcomes.push(outcome),
     )
-    .await
-    .try_into()
-    .unwrap();
+    .await;
+    let [rejected, first, next]: [_; 3] = outcomes.try_into().unwrap();
     denial(rejected, 404, "channel not found").await;
     let original = first.as_ref().unwrap_err();
     assert!(matches!(original, MessageError::Internal(_)));

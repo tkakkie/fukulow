@@ -56,6 +56,7 @@ pub async fn move_chain(
         .admission()
         .reserve_send(request.organization, channel)?;
     let work = state.message_delivery.handoff_writer(&mut waiter);
+    waiter.mark_move();
     let outcome = tokio::spawn(async move {
         let _work = work;
         let permit = waiter.acquire().await?;

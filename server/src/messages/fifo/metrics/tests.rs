@@ -48,10 +48,10 @@ async fn fifo_latency_counts_expired_waiters_and_failed_turns() {
     sleep(Duration::from_millis(1_001)).await;
     reporter.abort();
     let events = output.events();
-    assert_eq!(events.len(), 3);
+    assert_eq!(events.len(), 7);
     let deadline_us = u64::try_from(SEND_ADMISSION_WAIT.as_micros()).unwrap();
     assert_eq!(
-        events[1]["fields"],
+        events[2]["fields"],
         json!({
             "event": "send_fifo_latency", "version": 1, "sample_sequence": 1, "kind": "wait",
             "sum_us": deadline_us + 5_000, "count": 3,
@@ -60,14 +60,17 @@ async fn fifo_latency_counts_expired_waiters_and_failed_turns() {
         })
     );
     assert_eq!(
-        events[2]["fields"],
+        events[3]["fields"],
         json!({
             "event": "send_fifo_latency", "version": 1, "sample_sequence": 1, "kind": "hold",
-            "sum_us": deadline_us + 15_000, "count": 2,
+            "sum_us": 20_000, "count": 1,
             "le_100_us": 0, "le_1000_us": 0, "le_5000_us": 0, "le_10000_us": 0,
             "le_50000_us": 1, "le_100000_us": 1, "le_1000000_us": 1, "le_10000000_us": 1,
         })
     );
+    assert_eq!(events[6]["fields"]["kind"], "idle");
+    assert_eq!(events[6]["fields"]["count"], 2);
+    assert_eq!(events[6]["fields"]["sum_us"], deadline_us - 5_000);
 }
 
 #[tokio::test(start_paused = true)]
@@ -114,7 +117,7 @@ async fn fifo_sampler_has_fixed_entity_free_fields_and_live_seeded_peaks() {
     reporter.abort();
 
     let events = output.events();
-    assert_eq!(events.len(), 9);
+    assert_eq!(events.len(), 21);
     for event in &events {
         assert_eq!(event["span"], json!({"name": "aggregates"}));
     }
@@ -134,8 +137,37 @@ async fn fifo_sampler_has_fixed_entity_free_fields_and_live_seeded_peaks() {
         "channels_1_turn": 0, "channels_2_to_4_turns": 0, "channels_5_to_16_turns": 0,
         "channels_17_to_64_turns": 0, "channels_over_64_turns": 0,
     });
-    assert_eq!(events[3]["fields"], empty);
+    assert_eq!(events[7]["fields"], empty);
     empty["sample_sequence"] = json!(3);
     empty["depth_peak"] = json!(0);
-    assert_eq!(events[6]["fields"], empty);
+    assert_eq!(events[14]["fields"], empty);
+}
+
+#[test]
+fn fifo_group_metrics_report_zero_yield_failed_hold_and_move_hold() {
+    let mut sample = Sample::default();
+    sample.record_group(0);
+    sample.record_group(2);
+    sample.record_fallback_commit();
+    sample.record_hold(Duration::from_micros(3_000), Kind::Group);
+    sample.record_hold(Duration::from_micros(1_000), Kind::Group);
+    sample.record_hold(Duration::from_micros(2_000), Kind::Move);
+    sample.record_idle(Duration::from_micros(8_000));
+
+    let output = Capture::default();
+    let _subscriber = tracing::subscriber::set_default(output.subscriber());
+    sample.emit(1, 0, Duration::from_secs(1));
+    let events = output.events();
+    assert_eq!(events[1]["fields"]["fresh_0"], 1);
+    assert_eq!(events[1]["fields"]["fresh_2"], 1);
+    assert_eq!(events[1]["fields"]["fallback_fresh"], 1);
+    for (index, kind, count, micros) in [
+        (4, "group_hold", 2, 4_000),
+        (5, "move_hold", 1, 2_000),
+        (6, "idle", 1, 8_000),
+    ] {
+        assert_eq!(events[index]["fields"]["kind"], kind);
+        assert_eq!(events[index]["fields"]["count"], count);
+        assert_eq!(events[index]["fields"]["sum_us"], micros);
+    }
 }

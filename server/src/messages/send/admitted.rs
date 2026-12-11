@@ -64,8 +64,29 @@ pub(in crate::messages) async fn persist(
     })?
 }
 
-pub(super) async fn persist_admitted(
+async fn persist_admitted(
     state: &AppState,
+    organization_id: Uuid,
+    sender: (Uuid, i64),
+    channel_id: Uuid,
+    prepared: PreparedSend,
+    permit: admission::SendPermit,
+) -> Result<Message, MessageError> {
+    persist_admitted_with(
+        state,
+        None,
+        organization_id,
+        sender,
+        channel_id,
+        prepared,
+        permit,
+    )
+    .await
+}
+
+pub(super) async fn persist_admitted_with(
+    state: &AppState,
+    fallback: Option<&crate::messages::fifo::Ticket>,
     organization_id: Uuid,
     sender: (Uuid, i64),
     channel_id: Uuid,
@@ -272,6 +293,9 @@ pub(super) async fn persist_admitted(
             message.created_seq,
         );
         notification.spawn(state.pool.clone(), message.clone());
+        if let Some(turn) = fallback {
+            turn.record_fallback_commit();
+        }
         return Ok(message);
     }
     drop(terms);
