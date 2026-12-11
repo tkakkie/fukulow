@@ -104,31 +104,85 @@ page AS (
     SELECT * FROM candidates ORDER BY last_seq {order} LIMIT $7
 ),
 page_positions AS MATERIALIZED (
-    SELECT p.*,
-        CASE WHEN p.topic_id IS NULL THEN 0 ELSE COALESCE(tr.read_seq, cr.initial_seq, $5) END AS read_seq,
-        COALESCE(tr.read_ordinal - tr.read_own_ordinal,
-            CASE WHEN cr.snapshot_id IS NOT NULL AND p.last_seq > cr.initial_seq THEN (
-                SELECT st.total_ordinal - COALESCE(so.own_ordinal, 0)
-                FROM unread_snapshot_totals st
-                LEFT JOIN LATERAL (
-                    SELECT own_ordinal FROM unread_snapshot_own so
-                    WHERE cr.snapshot_has_own
-                        AND (so.organization_id, so.channel_id, so.frontier, so.snapshot_id, so.topic_id, so.member_id)
-                            = ($1, $4, cr.initial_seq, cr.snapshot_id, p.topic_id, $2)
-                    OFFSET 0
-                ) so ON true
-                WHERE (st.organization_id, st.channel_id, st.frontier, st.snapshot_id, st.topic_id)
-                    = ($1, $4, cr.initial_seq, cr.snapshot_id, p.topic_id)
-            ) END, 0) AS read_other_ordinal
-    FROM page p
-    LEFT JOIN channel_read_positions cr ON cr.organization_id = $1 AND cr.channel_id = $4
-        AND cr.member_id = $2 AND cr.membership_revision = $3 AND p.topic_id IS NOT NULL
+    SELECT decorated.*
+    FROM (
+        SELECT array_agg(p) AS rows, array_agg(p.topic_id) AS topic_ids,
+            count(p.topic_id) > 0 AS has_topics, count(*) < $7 AS short_page
+        FROM page p
+    ) batch
+    -- Seek once per page. Check equality after the ordered seek so the next
+    -- Member's position cannot match when the requested position is absent.
     LEFT JOIN LATERAL (
-        SELECT tr.read_seq, tr.read_ordinal, tr.read_own_ordinal
-        FROM topic_read_positions tr WHERE tr.organization_id = $1 AND tr.channel_id = $4
-            AND tr.member_id = $2 AND tr.topic_id = p.topic_id AND cr.channel_id IS NOT NULL
+        SELECT cr.channel_id, cr.member_id, cr.membership_revision, cr.initial_seq,
+            cr.snapshot_id, cr.snapshot_has_own
+        FROM channel_read_positions cr
+        WHERE cr.organization_id = $1 AND (cr.channel_id, cr.member_id) >= ($4, $2)
+            AND batch.has_topics
+        ORDER BY cr.channel_id, cr.member_id
+        LIMIT 1
+    ) cr ON cr.channel_id = $4 AND cr.member_id = $2 AND cr.membership_revision = $3
+    CROSS JOIN LATERAL (
+        SELECT p.*,
+            CASE WHEN p.topic_id IS NULL THEN 0 ELSE COALESCE(tr.read_seq, cr.initial_seq, $5) END AS read_seq,
+            COALESCE(tr.read_ordinal - tr.read_own_ordinal,
+                CASE WHEN p.topic_id IS NOT NULL AND cr.snapshot_id IS NOT NULL AND p.last_seq > cr.initial_seq THEN (
+                    SELECT st.total_ordinal - COALESCE(so.own_ordinal, 0)
+                    FROM unread_snapshot_totals st
+                    LEFT JOIN LATERAL (
+                        SELECT own_ordinal FROM unread_snapshot_own so
+                        WHERE cr.snapshot_has_own
+                            AND (so.organization_id, so.channel_id, so.frontier, so.snapshot_id, so.topic_id, so.member_id)
+                                = ($1, $4, cr.initial_seq, cr.snapshot_id, p.topic_id, $2)
+                            AND EXISTS (
+                                SELECT FROM channel_message_sequences cs
+                                WHERE cs.organization_id = $1 AND cs.channel_id = so.channel_id
+                                    AND cs.seq > so.frontier
+                                OFFSET 0
+                            )
+                        OFFSET 0
+                    ) so ON true
+                    WHERE (st.organization_id, st.channel_id, st.frontier, st.snapshot_id, st.topic_id)
+                        = ($1, $4, cr.initial_seq, cr.snapshot_id, p.topic_id)
+                        -- Correlate the counter checks to each snapshot row so
+                        -- both tables use full-key lookups even at small sizes.
+                        -- The Topic's last_seq already puts the counter past the frontier.
+                        AND EXISTS (
+                            SELECT FROM channel_message_sequences cs
+                            WHERE cs.organization_id = $1 AND cs.channel_id = st.channel_id
+                                AND cs.seq > st.frontier
+                            OFFSET 0
+                        )
+                ) END, 0) AS read_other_ordinal
+        FROM unnest(batch.rows) p(topic_id uuid, first_seq bigint, last_seq bigint, current_last_seq bigint,
+            message_count bigint, name text)
+        -- Fetch the short page's keys together so a small relation is visited
+        -- once. A full page uses a separate unique lookup for each Topic.
+        -- Start the short lookup at the first key in primary-key order.
+        LEFT JOIN (
+            SELECT tr.topic_id, tr.read_seq, tr.read_ordinal, tr.read_own_ordinal
+            FROM topic_read_positions tr
+            WHERE batch.short_page AND cr.channel_id IS NOT NULL
+                AND tr.organization_id = $1 AND tr.channel_id = $4 AND tr.member_id = $2
+                AND (tr.channel_id, tr.member_id, tr.topic_id) >= ($4, $2, (
+                    SELECT k.topic_id FROM unnest(batch.topic_ids) k(topic_id)
+                    WHERE k.topic_id IS NOT NULL
+                    ORDER BY k.topic_id LIMIT 1
+                ))
+                AND tr.topic_id = ANY(batch.topic_ids)
+            ORDER BY tr.topic_id
+            LIMIT cardinality(batch.topic_ids)
+        ) explicit ON explicit.topic_id = p.topic_id
+        LEFT JOIN LATERAL (
+            SELECT explicit.read_seq, explicit.read_ordinal, explicit.read_own_ordinal WHERE batch.short_page
+            UNION ALL
+            SELECT tr.read_seq, tr.read_ordinal, tr.read_own_ordinal
+            FROM topic_read_positions tr
+            WHERE NOT batch.short_page AND cr.channel_id IS NOT NULL
+                AND (tr.organization_id, tr.channel_id, tr.member_id, tr.topic_id) = ($1, $4, $2, p.topic_id)
+            LIMIT 1
+        ) tr ON true
         OFFSET 0
-    ) tr ON true
+    ) decorated
 )
 SELECT access.visible, $5 AS as_of_seq, p.first_seq, p.last_seq,
     p.message_count - tail.message_count AS message_count, p.read_seq,

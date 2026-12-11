@@ -29,10 +29,25 @@ WITH unread_topics AS MATERIALIZED (
                     WHERE p.snapshot_has_own
                         AND (so.organization_id, so.channel_id, so.frontier, so.snapshot_id, so.topic_id, so.member_id)
                             = ($1, p.channel_id, p.initial_seq, p.snapshot_id, t.id, $2)
+                        AND EXISTS (
+                            SELECT FROM channel_message_sequences cs
+                            WHERE cs.organization_id = $1 AND cs.channel_id = so.channel_id
+                                AND cs.seq > so.frontier
+                            OFFSET 0
+                        )
                     OFFSET 0
                 ) so ON true
                 WHERE (st.organization_id, st.channel_id, st.frontier, st.snapshot_id, st.topic_id)
                     = ($1, p.channel_id, p.initial_seq, p.snapshot_id, t.id)
+                    -- Keep both counter checks correlated to favor full-key probes
+                    -- even when the snapshot relations fit on one page.
+                    -- The outer s.seq predicate already puts the counter past the frontier.
+                    AND EXISTS (
+                        SELECT FROM channel_message_sequences cs
+                        WHERE cs.organization_id = $1 AND cs.channel_id = st.channel_id
+                            AND cs.seq > st.frontier
+                        OFFSET 0
+                    )
             ) END, 0) AS read_other_ordinal
     FROM topics t
     JOIN channel_read_positions p ON p.organization_id = $1 AND p.member_id = $2

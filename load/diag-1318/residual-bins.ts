@@ -55,10 +55,11 @@ export function buildBins(sends: Send[], ticks: Tick[], start: number, checkpoin
     const hasCheckpoint = checkpoints.some(c => c.start < hi && c.end > lo) ||
       measurements.some(t => t.checkpoint !== false);
     const mean = (key: 'awaitMs' | 'ioPsi' | 'queue') => measurements.reduce((sum, t) => sum + t[key], 0) / measurements.length;
+    const vacuum = classify('vacuum');
     result.push({age, issued: issued.length, timeouts: timeouts.length, awaitMs: mean('awaitMs'), ioPsi: mean('ioPsi'), queue: mean('queue'),
-      exposed: {io: classify('io'), vacuum: classify('vacuum'), cpu: classify('cpu'), queueing: classify('queueing'),
+      exposed: {io: classify('io'), vacuum, cpu: classify('cpu'), queueing: classify('queueing'),
         checkpoint: phase ?? (hasCheckpoint ? null : false)},
-      signature: {io: leadsOnset(ioLeads), cpu: leadsOnset(cpuLeads), vacuum: true,
+      signature: {io: leadsOnset(ioLeads), cpu: leadsOnset(cpuLeads), vacuum: vacuum === true,
         checkpoint: phase !== undefined && starts.some(at => checkpoints.some(c =>
           at > c.start && at >= c[`${phase}Start`] && at + recording.periodMs <= Math.min(c[`${phase}End`], c.end))),
         queueing: timeouts.length > 0 && overlaps / timeouts.length >= limits.blockerOverlapShare}});

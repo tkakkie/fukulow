@@ -57,7 +57,7 @@ test('lazy reads inherit grant-time Topic ordinals only when no Topic row exists
   const lazy=readQueries(true);
   for(const [sql,position,topic] of [[lazy.counts,'p','t.id'],[lazy.projection,'cr','p.topic_id']] as const){
     assert.ok(sql.includes(`message_count_ordinals($1, ${position}.channel_id, ${topic}, $2, ${position}.initial_seq)`));
-    assert.ok(sql.includes(`WHERE tr.read_seq IS NULL AND ${position}.initial_seq IS NOT NULL\n            AND ${position}.snapshot_id IS NULL`));
+    assert.ok(sql.includes(`WHERE ${topic} IS NOT NULL AND tr.read_seq IS NULL AND ${position}.initial_seq IS NOT NULL\n            AND ${position}.snapshot_id IS NULL`));
     assert.match(sql,/COALESCE\(tr\.read_ordinal - tr\.read_own_ordinal,\s*CASE WHEN/);
     assert.ok(sql.includes(') END, g.ordinal - g.own_ordinal, 0) AS read_other_ordinal'));
     assert.doesNotMatch(sql,/COALESCE\(tr\.read_ordinal, 0\)/);
