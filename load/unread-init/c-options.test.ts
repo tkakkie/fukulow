@@ -31,6 +31,19 @@ test('plan-only and its estimate use the complete full matrix in registered orde
   ]);
 });
 
+test('registered rehearsal is a complete mode and excludes the standalone tiny diagnostic', () => {
+  const invocation = ['--rehearsal', ...run.slice(1)];
+  assert.equal(cOptions(invocation).rehearsal, true);
+  assert.equal(cOptions(invocation).points.length, 16);
+  assert.equal(cOptions(['--tiny', ...run.slice(1)]).rehearsal, false);
+  assert.equal(cOptions(['--tiny', ...run.slice(1)]).points.length, 5);
+  for (const extra of [['--tiny'], ['--plan-only'], ['--estimate'], ['--full'], ['--points='], ['--points', 'a'],
+    ['--extend', 'parent', '--points', 'a'], ['--cost', 'public-10000x1000-at-cutoff']]) {
+    assert.throws(() => cOptions([...invocation, ...extra]), /choose --estimate/);
+  }
+  assert.throws(() => cOptions([...invocation, '--rehearsal-evidence', 'parent']), /requires --full/);
+});
+
 const cost = ['--cost', 'public-10000x1000-at-cutoff', ...run.slice(1)];
 
 test('cost selects exactly one full-matrix point and retains its schedule index', () => {

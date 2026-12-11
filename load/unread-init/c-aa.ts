@@ -139,7 +139,7 @@ async function captureReads(db: Database, name: string, point: CPoint, sql: CRea
 export async function collectAA<T>(control: CControl, io: {
   build(point: CPoint): Promise<void>;
   read(point: CPoint, repeat: number, side: 'a' | 'b'): Promise<T>;
-  finish(point: CPoint, index: number, pairs: { repeat: number; order: ReturnType<typeof aaOrder>; a: T; b: T }[]): void;
+  finish(point: CPoint, index: number, pairs: { repeat: number; order: ReturnType<typeof aaOrder>; a: T; b: T }[]): boolean | void;
   drop(): void;
 }) {
   const matrix = cMatrix(false);
@@ -160,8 +160,10 @@ export async function collectAA<T>(control: CControl, io: {
         }
         pairs.push({ repeat, order, a: captures.get('a')!, b: captures.get('b')! });
       }
-      io.finish(point, index, pairs);
+      control.stage('aa-aggregate', { point: id, arm: undefined, repeat: undefined });
+      if (io.finish(point, index, pairs) === false) return;
     } finally {
+      control.stage('aa-template-cleanup', { point: id, arm: 'eager', repeat: undefined });
       io.drop();
     }
   }
@@ -218,9 +220,11 @@ export async function runAA(db: Database, sql: CReadSql, control: CControl,
       });
       const captures = Object.fromEntries(pairs.flatMap(pair => pair.order.map(side =>
         [captureFile(point, pair.repeat, side), pair[side].hash])));
-      results.push({ score: aaScore(point, index, registered), pairs: registered, captures });
+      const score = aaScore(point, index, registered);
+      results.push({ score, pairs: registered, captures });
       save('aa.json', { complete: results.length === aaPoints.length, points: results,
         pass: results.length === aaPoints.length && results.every(result => result.score.pass) });
+      return score.pass;
     },
     drop() {
       if (templateCreated) db.drop(template);

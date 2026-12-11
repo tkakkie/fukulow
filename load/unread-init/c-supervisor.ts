@@ -16,6 +16,7 @@ export interface Capture {
   out: string;
   temp: string;
   container: string;
+  label?: string;
 }
 type Stop = { outcome: 'completed' | 'cap-hit' | 'error' | 'not-evaluated'; error?: string; sqlstate?: string; limit?: string };
 
@@ -52,8 +53,8 @@ export async function superviseC(capture: Capture, argv: string[], sessionMs: nu
   let validFailure: { error: string; location: Location } | undefined;
   const windows: { name: string; at: number; arm?: Location['arm'] }[] = [];
   const manifest = () => ({ ...cLimitPins, complete: false, disposition: 'withheld', sessionMs, cleanupMs,
-    revision: capture.revision, claim: guard?.claim, container: capture.container, startedAt });
-  const startedAt = new Date().toISOString();
+    label: capture.label, revision: capture.revision, claim: guard?.claim, container: capture.container, startedAt });
+  const startedAt = new Date(Date.now() - (performance.now() - started)).toISOString();
   const save = async (file: string, value: unknown) => {
     const path = join(capture.out, file);
     await writeFile(path + '.partial', JSON.stringify(value, null, 2) + '\n');
@@ -160,7 +161,7 @@ export async function superviseC(capture: Capture, argv: string[], sessionMs: nu
 
     const now = performance.now();
     const failure = final.outcome === 'completed' ? undefined : {
-      ...final, location, phaseElapsedMs: now - phaseStart, elapsedMs: now - started,
+      label: capture.label, ...final, location, phaseElapsedMs: now - phaseStart, elapsedMs: now - started,
       sqlstate: final.sqlstate ?? null, lastLockEvidence: evidence, lastPlanEvidence: planEvidence, validFailure,
       evaluation: evaluation(final.outcome === 'error' && validFailure ? 'fail' : final.outcome, final.error),
     };
@@ -202,9 +203,10 @@ export async function superviseC(capture: Capture, argv: string[], sessionMs: nu
     await early;
     const lateError = interrupted ? `cancelled by ${interrupted}` : 'session reached its cleanup deadline';
     let result = interrupted || performance.now() >= sessionDeadline
-      ? { ...failure, outcome: 'cap-hit' as const, error: lateError,
+      ? { label: capture.label, ...failure, outcome: 'cap-hit' as const, error: lateError,
         limit: failure?.limit ?? (interrupted ? 'cancel' : 'session cleanup'),
         location: failure?.location ?? { phase: 'cleanup' }, elapsedMs: failure?.elapsedMs ?? performance.now() - started,
+        phaseElapsedMs: failure?.phaseElapsedMs ?? performance.now() - now, sqlstate: failure?.sqlstate ?? null,
         evaluation: evaluation('cap-hit', lateError) }
       : failure;
     if (!result && cleanup.verified) {
@@ -212,7 +214,7 @@ export async function superviseC(capture: Capture, argv: string[], sessionMs: nu
         await rename(join(capture.out, 'results.pending.json'), join(capture.out, 'results.json'));
       } catch (error) {
         const reason = `cannot finalize results: ${String(error)}`;
-        result = { outcome: 'error', error: reason, location: { phase: 'finalize-output' },
+        result = { label: capture.label, outcome: 'error', error: reason, location: { phase: 'finalize-output' },
           phaseElapsedMs: performance.now() - now, elapsedMs: performance.now() - started, sqlstate: null,
           lastLockEvidence: evidence, lastPlanEvidence: planEvidence, validFailure, evaluation: evaluation('error', reason) };
       }
