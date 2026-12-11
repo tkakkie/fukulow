@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, time::Duration};
 
-use super::Key;
+use super::{GROUP_CAP, Key, Kind};
 use crate::messages::admission::GLOBAL_QUEUE_CAP;
 
 const BUCKETS_US: [u64; 8] = [
@@ -44,6 +44,11 @@ pub(super) struct Sample {
     depth_peak: usize,
     wait: Histogram,
     hold: Histogram,
+    group_hold: Histogram,
+    move_hold: Histogram,
+    idle: Histogram,
+    yield_counts: [u64; GROUP_CAP + 1],
+    fallback_fresh: u64,
     turns: HashMap<Key, u64>,
     other_turns: u64,
 }
@@ -57,9 +62,26 @@ impl Sample {
         self.wait.record(elapsed);
     }
 
-    // The turn includes preparation and admission through permit release.
-    pub(super) fn record_hold(&mut self, elapsed: Duration) {
-        self.hold.record(elapsed);
+    pub(super) fn record_hold(&mut self, elapsed: Duration, kind: Kind) {
+        match kind {
+            Kind::Group => self.group_hold.record(elapsed),
+            Kind::Move => self.move_hold.record(elapsed),
+            Kind::Singleton => self.hold.record(elapsed),
+        }
+    }
+
+    pub(super) fn record_idle(&mut self, elapsed: Duration) {
+        self.idle.record(elapsed);
+    }
+
+    pub(super) fn record_group(&mut self, fresh: usize) {
+        if let Some(count) = self.yield_counts.get_mut(fresh) {
+            *count = count.saturating_add(1);
+        }
+    }
+
+    pub(super) fn record_fallback_commit(&mut self) {
+        self.fallback_fresh = self.fallback_fresh.saturating_add(1);
     }
 
     pub(super) fn record_turn(&mut self, key: Key) {
@@ -96,8 +118,17 @@ impl Sample {
             channels_1_turn = channels[0], channels_2_to_4_turns = channels[1], channels_5_to_16_turns = channels[2],
             channels_17_to_64_turns = channels[3], channels_over_64_turns = channels[4],
         );
+        let y = self.yield_counts;
+        tracing::info!(target: "fukulow", parent: None, event = "send_fifo_yield", version = 1,
+            sample_sequence = sequence, fresh_0 = y[0], fresh_1 = y[1], fresh_2 = y[2],
+            fresh_3 = y[3], fresh_4 = y[4], fresh_5 = y[5], fresh_6 = y[6],
+            fresh_7 = y[7], fresh_8 = y[8], fallback_fresh = self.fallback_fresh,
+        );
         self.wait.emit(sequence, "wait");
         self.hold.emit(sequence, "hold");
+        self.group_hold.emit(sequence, "group_hold");
+        self.move_hold.emit(sequence, "move_hold");
+        self.idle.emit(sequence, "idle");
     }
 }
 

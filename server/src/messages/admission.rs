@@ -63,38 +63,59 @@ impl SendWaiter {
         self.fifo = Some(dispatcher.enqueue(self.key));
     }
 
+    pub(super) fn mark_move(&mut self) {
+        if let Some(turn) = &mut self.fifo {
+            turn.mark_move();
+        }
+    }
+
     pub(super) async fn acquire(self) -> Result<SendPermit, MessageError> {
         self.enter_channel().await?.admit().await
     }
 
     pub(super) async fn enter_channel(mut self) -> Result<SendLane, MessageError> {
-        if let Some(ticket) = &mut self.fifo {
+        let (permit, deadline, idle) = if let Some(ticket) = &mut self.fifo {
             ticket.enter().await?;
-            return Ok(SendLane {
-                permit: None,
-                deadline: ticket.deadline(),
-                queued: self,
-            });
-        }
-        // Wait outside the pool for as long as the former pool acquire budget.
-        let deadline = Instant::now() + SEND_ADMISSION_WAIT;
-        let mut permit = self.admission.channel_permit(self.key);
-        permit
-            .acquire_channel(None, deadline)
-            .await
-            .map_err(|_| MessageError::AdmissionRejected)?;
+            (None, ticket.deadline(), Some(ticket.idle()))
+        } else {
+            // Wait outside the pool for as long as the former pool acquire budget.
+            let deadline = Instant::now() + SEND_ADMISSION_WAIT;
+            let mut permit = self.admission.channel_permit(self.key);
+            permit
+                .acquire_channel(None, deadline)
+                .await
+                .map_err(|_| MessageError::AdmissionRejected)?;
+            (Some(permit), deadline, None)
+        };
         Ok(SendLane {
-            permit: Some(permit),
+            admission: self.admission.clone(),
+            key: self.key,
+            permit,
             deadline,
-            queued: self,
+            idle,
+            queued: Some(self),
         })
+    }
+
+    pub(super) fn group_lane(&self, deadline: Instant, turn: &fifo::Ticket) -> SendLane {
+        SendLane {
+            admission: self.admission.clone(),
+            key: self.key,
+            permit: None,
+            deadline,
+            idle: Some(turn.idle()),
+            queued: None,
+        }
     }
 }
 
 pub(super) struct SendLane {
+    admission: Arc<Admission>,
+    key: ChannelKey,
     permit: Option<Permit>,
     deadline: Instant,
-    queued: SendWaiter,
+    idle: Option<fifo::Idle>,
+    queued: Option<SendWaiter>,
 }
 
 impl SendLane {
@@ -103,19 +124,30 @@ impl SendLane {
     }
 
     pub(super) fn is_ordered(&self) -> bool {
-        self.queued.fifo.is_some()
+        self.permit.is_none()
     }
 
-    pub(super) async fn admit(mut self) -> Result<SendPermit, MessageError> {
+    pub(super) async fn admit(self) -> Result<SendPermit, MessageError> {
+        self.admit_with(None).await
+    }
+
+    pub(super) async fn admit_with(
+        mut self,
+        group: Option<&fifo::Ticket>,
+    ) -> Result<SendPermit, MessageError> {
         // FIFO owns the Channel during preparation without taking its semaphore.
         let mut permit = match self.permit.take() {
             Some(permit) => permit,
             None => {
-                let mut permit = self.queued.admission.channel_permit(self.queued.key);
+                let mut permit = self.admission.channel_permit(self.key);
                 permit
                     .acquire_channel(None, self.deadline)
                     .await
                     .map_err(|_| MessageError::AdmissionRejected)?;
+                permit.hold = group
+                    .or_else(|| self.queued.as_ref().and_then(|waiter| waiter.fifo.as_ref()))
+                    .map(fifo::Ticket::hold);
+                drop(self.idle.take());
                 permit
             }
         };
@@ -127,10 +159,11 @@ impl SendLane {
             admission(Rejection::SendGlobal);
             return Err(MessageError::AdmissionRejected);
         }
-        // The queue reservation ends here, while both execution slots stay held.
+        // Reservations end at admission. Group reservations are owned by the
+        // dispatcher and are settled individually before the checkout.
         Ok(SendPermit {
             permit,
-            _turn: self.queued.fifo.take(),
+            _turn: self.queued.as_mut().and_then(|waiter| waiter.fifo.take()),
         })
     }
 }
@@ -157,6 +190,7 @@ struct Slots {
 struct Permit {
     admission: Arc<Admission>,
     key: ChannelKey,
+    hold: Option<fifo::Hold>,
     slots: Option<Arc<Slots>>,
     channel: Option<OwnedSemaphorePermit>,
     global: Option<OwnedSemaphorePermit>,
@@ -173,6 +207,7 @@ pub(super) struct CheckedOutSendPermit {
 }
 
 impl SendPermit {
+    #[cfg(test)]
     pub(super) fn take_turn(&mut self) -> Option<fifo::Ticket> {
         self._turn.take()
     }
@@ -198,10 +233,15 @@ impl Admission {
         self: &Arc<Self>,
         key: ChannelKey,
         deadline: Instant,
+        turn: &fifo::Ticket,
     ) -> Result<SendPermit, InternalError> {
         let mut permit = self.channel_permit(key);
         permit.acquire_channel(None, deadline).await?;
+        permit.hold = Some(turn.hold());
         permit.acquire_global(None, deadline).await?;
+        if Instant::now() >= deadline {
+            return Err(InternalError::Deadline);
+        }
         Ok(SendPermit {
             permit,
             _turn: None,
@@ -239,6 +279,13 @@ impl Admission {
     #[cfg(test)]
     pub(super) fn available_permits(&self) -> usize {
         self.send.available_permits() + self.watermark.available_permits()
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_channel_send_held(&self, organization: Uuid, channel: Uuid) -> bool {
+        lock_ignoring_poison(&self.channels)
+            .get(&(organization, channel))
+            .is_some_and(|slots| slots.send.available_permits() == 0)
     }
 
     #[cfg(test)]
@@ -375,6 +422,7 @@ impl Admission {
         Permit {
             admission: self.clone(),
             key,
+            hold: None,
             slots: Some(slots),
             channel: None,
             global: None,
@@ -483,6 +531,8 @@ impl Drop for Permit {
         {
             channels.remove(&self.key);
         }
+        drop(channels);
+        drop(self.hold.take());
     }
 }
 

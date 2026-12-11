@@ -1,3 +1,5 @@
+mod groups;
+
 use super::{send_pools::start_send, *};
 use crate::test_support::eventually;
 use std::time::Duration;

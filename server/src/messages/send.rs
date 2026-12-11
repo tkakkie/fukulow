@@ -17,6 +17,7 @@ use crate::{
 
 mod admitted;
 mod auth;
+pub(super) mod batch;
 mod group;
 mod preflight;
 pub(super) mod preparation;
@@ -129,7 +130,7 @@ pub async fn send_message(
     };
     // A committed retry answers before the charge and admission (S5).
     let (canonical, grouped) =
-        if state.message_delivery.send_fifo_enabled() && group::main_timeline(&input) {
+        if state.message_delivery.send_dispatcher().is_some() && group::main_timeline(&input) {
             preflight::check_main_timeline(checkout, organization_id, sender, channel_id, &input)
                 .await?
         } else {
@@ -153,22 +154,23 @@ pub async fn send_message(
             return Err(refusal);
         }
     };
+    if grouped && let Some(dispatcher) = state.message_delivery.send_dispatcher().cloned() {
+        let message = batch::submit(
+            state,
+            &dispatcher,
+            waiter,
+            group::Send { sender, input },
+            lead,
+        )
+        .await?;
+        return Ok(created(message));
+    }
     // Finish persistence even if the HTTP caller disconnects; notification is detached.
     let work = state.message_delivery.handoff_writer(&mut waiter);
     let execution = async move {
         let _work = work;
         lead.executing();
-        let result = if grouped {
-            group::persist(&state, vec![group::Send { sender, input }], waiter)
-                .await
-                .and_then(|mut result| {
-                    result
-                        .pop()
-                        .ok_or(crate::database::InternalError::Invariant)?
-                })
-        } else {
-            persist(&state, organization_id, sender, channel_id, input, waiter).await
-        };
+        let result = persist(&state, organization_id, sender, channel_id, input, waiter).await;
         let failure = result.as_ref().err();
         let unknown = failure.is_some_and(MessageError::send_outcome_unknown);
         lead.settle(unknown, failure.map(MessageError::replay));
