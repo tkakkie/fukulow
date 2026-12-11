@@ -103,11 +103,13 @@ impl PendingFile {
             AtFlags::empty(),
         )?;
         self.armed = false;
-        if remove(&self).is_err() {
+        let removed = remove(&self).is_ok();
+        self.root_directory.sync_all()?;
+        // The blob is durable here; a lost staging unlink only leaves an orphan for the sweep.
+        if !removed || self.staging_directory.sync_all().is_err() {
             log_cleanup_failure();
         }
-        self.root_directory.sync_all()?;
-        self.staging_directory.sync_all()
+        Ok(())
     }
 
     pub(super) fn unlink(&self) -> io::Result<()> {
