@@ -91,6 +91,40 @@ async fn attachment_migration_defaults_existing_messages_without_rewriting_them(
     .await
     .unwrap();
     assert!(missing);
+
+    for set in [
+        "state = 'abandoned'",
+        "state = 'abandoned', cleanup_result = 'expired', expires_at_ms = 1",
+    ] {
+        let error = sqlx::query(&format!("UPDATE public.attachments SET {set}"))
+            .execute(&pool)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.as_database_error().unwrap().constraint(),
+            Some("attachment_upload_state")
+        );
+    }
+    sqlx::query("UPDATE public.attachments SET state = 'abandoned', cleanup_result = 'expired'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let abandoned: (String, Option<i64>, String, i64, String) = sqlx::query_as(
+        "SELECT state, expires_at_ms, cleanup_result, content_length, file_name FROM public.attachments",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        abandoned,
+        (
+            "abandoned".into(),
+            None,
+            "expired".into(),
+            17,
+            "old file".into()
+        )
+    );
 }
 
 async fn ensure_app_role(conn: &mut PgConnection) {

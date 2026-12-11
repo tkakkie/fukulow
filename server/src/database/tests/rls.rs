@@ -40,7 +40,6 @@ const TABLES: &[&str] = &[
     "member_section_generations",
     "attachments",
     "attachment_quotas",
-    "attachment_upload_receipts",
 ];
 
 struct Tenant {
@@ -97,7 +96,6 @@ async fn tenant_base(admin: &PgPool) -> Tenant {
         "INSERT INTO invite_tombstones (organization_id,id,created_at,role,owner_cursor,admin_cursor) VALUES ($1,gen_random_uuid(),now(),'member',gen_random_uuid(),gen_random_uuid())",
         "INSERT INTO attachments (organization_id,id,channel_id,uploader,client_upload_id,content_length,file_name) VALUES ($1,gen_random_uuid(),$4,$3,gen_random_uuid(),1,'file')",
         "INSERT INTO attachment_quotas (organization_id, reserved_bytes) VALUES ($1, 1)",
-        "INSERT INTO attachment_upload_receipts (organization_id,uploader,client_upload_id,result) VALUES ($1,$3,gen_random_uuid(),'expired')",
     ] {
         sqlx::query(sql)
             .bind(organization)

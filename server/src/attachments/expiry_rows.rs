@@ -1,4 +1,4 @@
-use super::{Removal, durable, quota, uploads::intent_digest};
+use super::{Removal, durable, quota};
 use crate::{blobs::BlobKey, database};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -66,47 +66,19 @@ pub(super) async fn record_removal(pool: &PgPool, key: BlobKey) -> Result<(), sq
     let org = key.organization_id;
     let id = key.attachment_id;
     durable(pool, org, async |conn| {
-        let removed: Option<Deleted> = sqlx::query_as(
-            "DELETE FROM public.attachments WHERE organization_id = $1 AND id = $2 AND state = 'deleting'
-             RETURNING uploader, client_upload_id, channel_id, content_length, file_name,
-                       sha256 IS NOT NULL AS charged, cleanup_result",
+        let abandoned: Option<(i64, bool)> = sqlx::query_as(
+            "UPDATE public.attachments SET state = 'abandoned', expires_at_ms = NULL
+              WHERE organization_id = $1 AND id = $2 AND state = 'deleting'
+              RETURNING content_length, sha256 IS NOT NULL AS charged",
         )
         .bind(org)
         .bind(id)
         .fetch_optional(&mut *conn)
         .await?;
-        if let Some(row) = removed {
-            let digest = if row.cleanup_result == "expired" {
-                None
-            } else {
-                row.file_name.as_deref().map(|name| intent_digest(row.channel_id, row.content_length, name))
-            };
-            sqlx::query(
-                "INSERT INTO public.attachment_upload_receipts
-                    (organization_id, uploader, client_upload_id, result, intent_digest)
-                 VALUES ($1, $2, $3, $4, $5)",
-            )
-            .bind(org)
-            .bind(row.uploader)
-            .bind(row.client_upload_id)
-            .bind(row.cleanup_result)
-            .bind(digest.as_ref().map(<[u8; 32]>::as_slice))
-            .execute(&mut *conn)
-            .await?;
-            quota::release(conn, org, row.content_length, row.charged).await?;
+        if let Some((length, charged)) = abandoned {
+            quota::release(conn, org, length, charged).await?;
         }
         Ok::<_, sqlx::Error>(())
     })
     .await
-}
-
-#[derive(sqlx::FromRow)]
-struct Deleted {
-    uploader: Uuid,
-    client_upload_id: Uuid,
-    channel_id: Uuid,
-    content_length: i64,
-    file_name: Option<String>,
-    charged: bool,
-    cleanup_result: String,
 }

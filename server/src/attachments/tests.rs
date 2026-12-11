@@ -101,6 +101,24 @@ impl Fixture {
             .unwrap()
     }
 
+    async fn assert_abandoned(&self, client: Uuid, reason: &str) -> Uuid {
+        let (id, state, expires_at_ms, result): (Uuid, String, Option<i64>, Option<String>) =
+            sqlx::query_as(
+                "SELECT id, state, expires_at_ms, cleanup_result FROM attachments
+                  WHERE organization_id = $1 AND client_upload_id = $2",
+            )
+            .bind(self.org)
+            .bind(client)
+            .fetch_one(&self.pools.admin)
+            .await
+            .unwrap();
+        assert_eq!(state, "abandoned");
+        assert_eq!(expires_at_ms, None);
+        assert_eq!(result.as_deref(), Some(reason));
+        assert!(!self.object(id).exists());
+        id
+    }
+
     fn key(&self, id: Uuid) -> BlobKey {
         BlobKey {
             organization_id: self.org,

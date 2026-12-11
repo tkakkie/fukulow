@@ -1,4 +1,5 @@
 use super::*;
+use crate::attachments::sweep;
 use axum::body::Bytes;
 use futures_util::stream;
 use sqlx::postgres::{PgPoolOptions, PgSslMode};
@@ -113,4 +114,20 @@ async fn lost_upload_finish_commit_reply_preserves_ready_row_and_blob(pool: PgPo
     assert_eq!(tokio::fs::read(f.object(id)).await.unwrap(), b"abc");
     assert_eq!(f.attachment_count().await, 1);
     assert_eq!(f.balance().await, (0, 3, 3));
+
+    f.expire(id, 1).await;
+    sweep::sweep(&f.uploads, &f.pools.app, &mut sweep::Cursor::default())
+        .await
+        .unwrap();
+    assert_eq!(f.assert_abandoned(client, "expired").await, id);
+    let hash: Vec<u8> =
+        sqlx::query_scalar("SELECT sha256 FROM attachments WHERE organization_id=$1 AND id=$2")
+            .bind(f.org)
+            .bind(id)
+            .fetch_one(&f.pools.admin)
+            .await
+            .unwrap();
+    use sha2::Digest;
+    assert_eq!(hash, sha2::Sha256::digest(b"abc").as_slice());
+    assert_eq!(f.balance().await, (0, 0, 0));
 }

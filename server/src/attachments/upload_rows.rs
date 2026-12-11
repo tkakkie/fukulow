@@ -42,21 +42,6 @@ pub(super) async fn find(
     .await
 }
 
-pub(super) async fn receipt(
-    conn: &mut PgConnection,
-    intent: &Intent,
-) -> Result<Option<(String, Option<Vec<u8>>)>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT result, intent_digest FROM public.attachment_upload_receipts
-          WHERE organization_id = $1 AND uploader = $2 AND client_upload_id = $3",
-    )
-    .bind(intent.org)
-    .bind(intent.uploader)
-    .bind(intent.client_id)
-    .fetch_optional(conn)
-    .await
-}
-
 pub(super) async fn insert_pending(
     conn: &mut PgConnection,
     intent: &Intent,

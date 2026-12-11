@@ -91,6 +91,14 @@ async fn upload_requires_private_grant_and_refuses_archived_channels(pool: PgPoo
         f.call(f.request(key, 1, Body::from("x"))).await.status(),
         StatusCode::CREATED
     );
+    let abandoned = Uuid::new_v4();
+    denial(
+        f.call(f.request(abandoned, 1, Body::empty())).await,
+        StatusCode::BAD_REQUEST,
+        "invalid_upload_body",
+    )
+    .await;
+    f.assert_abandoned(abandoned, "invalid_body").await;
     sqlx::query(
         "UPDATE channels SET archived_at=clock_timestamp() WHERE organization_id=$1 AND id=$2",
     )
@@ -99,11 +107,11 @@ async fn upload_requires_private_grant_and_refuses_archived_channels(pool: PgPoo
     .execute(&f.pools.admin)
     .await
     .unwrap();
-    for upload in [key, Uuid::new_v4()] {
+    for upload in [key, abandoned, Uuid::new_v4()] {
         let response = f.call(f.request(upload, 1, Body::from("x"))).await;
         denial(response, StatusCode::CONFLICT, "channel_archived").await;
     }
-    assert_eq!(f.attachment_count().await, 1);
+    assert_eq!(f.attachment_count().await, 2);
     assert_eq!(f.balance().await, (0, 1, 1));
 }
 

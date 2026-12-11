@@ -15,6 +15,8 @@ ALTER TABLE public.attachments
         OR (state = 'uploading' AND expires_at_ms IS NOT NULL AND sha256 IS NULL AND cleanup_result IS NULL)
         OR (state = 'ready' AND expires_at_ms IS NOT NULL AND sha256 IS NOT NULL AND cleanup_result IS NULL)
         OR (state = 'deleting' AND expires_at_ms IS NOT NULL AND cleanup_result IS NOT NULL)
+        -- Keep sha256 on abandoned rows to record whether the upload reached ready.
+        OR (state = 'abandoned' AND expires_at_ms IS NULL AND cleanup_result IS NOT NULL)
     );
 
 ALTER TABLE public.attachment_quotas
@@ -26,18 +28,3 @@ CREATE INDEX attachments_expiry
 CREATE INDEX attachments_unbound_member
     ON public.attachments (organization_id, uploader)
     WHERE state IN ('uploading', 'ready', 'deleting');
-
--- Retain terminal upload keys after removing the Attachment and its object.
-CREATE TABLE public.attachment_upload_receipts (
-    organization_id uuid NOT NULL,
-    uploader uuid NOT NULL,
-    client_upload_id uuid NOT NULL,
-    intent_digest bytea,
-    result text NOT NULL CHECK (result IN ('expired', 'invalid_body', 'timeout', 'storage_error')),
-    PRIMARY KEY (organization_id, uploader, client_upload_id),
-    FOREIGN KEY (organization_id, uploader) REFERENCES public.users (organization_id, id)
-);
-ALTER TABLE public.attachment_upload_receipts ENABLE ROW LEVEL SECURITY;
-CREATE POLICY org_isolation ON public.attachment_upload_receipts FOR ALL
-    USING (organization_id = fukulow_current_org())
-    WITH CHECK (organization_id = fukulow_current_org());

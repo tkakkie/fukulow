@@ -8,7 +8,6 @@ use crate::{
 };
 use axum::http::StatusCode;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
 use std::time::Duration;
 use utoipa::ToSchema;
@@ -30,6 +29,13 @@ impl upload_rows::Attempt {
             || self.expired == Some(true) && self.state != "deleting"
         {
             return Err(Removal::Expired.error_for());
+        }
+        // An older row without a file name has no complete intent to compare.
+        if self.state == "abandoned"
+            && self.file_name.is_none()
+            && let Some(result) = self.cleanup_result.as_deref()
+        {
+            return Err(Removal::error(result));
         }
         if self.channel_id != intent.channel
             || self.content_length != intent.length
@@ -53,7 +59,7 @@ impl upload_rows::Attempt {
                 "upload_in_progress",
                 Some(ApiErrorDetail::RetryAfter(Duration::from_secs(1))),
             )),
-            "deleting" => Err(Removal::error(
+            "deleting" | "abandoned" => Err(Removal::error(
                 self.cleanup_result.as_deref().unwrap_or("expired"),
             )),
             _ => Err(Removal::Expired.error_for()),
@@ -98,9 +104,6 @@ pub(super) async fn begin(
         }
         let (id, lock) = locked_candidate(&uploads.store).await?;
         let inserted = upload_rows::insert_pending(conn, intent, id).await?;
-        // If cleanup removed a competing row while INSERT waited, its receipt
-        // is visible now. An error also rolls back any new pending row.
-        check_receipt(conn, intent).await?;
         if !inserted {
             return retry(conn, intent).await?.ok_or_else(unavailable);
         }
@@ -131,33 +134,10 @@ async fn locked_candidate(store: &FsBlobStore) -> Result<(Uuid, std::fs::File), 
 }
 
 async fn retry(conn: &mut PgConnection, intent: &Intent) -> Result<Option<Start>, ApiError> {
-    let attempt = upload_rows::find(conn, intent).await?;
-    if let Some(attempt) = attempt {
-        return attempt.retry(intent).map(Some);
-    }
-    check_receipt(conn, intent).await?;
-    Ok(None)
-}
-
-async fn check_receipt(conn: &mut PgConnection, intent: &Intent) -> Result<(), ApiError> {
-    let receipt = upload_rows::receipt(conn, intent).await?;
-    if let Some((result, digest)) = receipt {
-        if digest.is_some_and(|stored| {
-            stored != intent_digest(intent.channel, intent.length, &intent.name)
-        }) {
-            return Err(intent_conflict());
-        }
-        return Err(Removal::error(&result));
-    }
-    Ok(())
-}
-
-pub(super) fn intent_digest(channel: Uuid, length: i64, name: &str) -> [u8; 32] {
-    let mut digest = Sha256::new();
-    digest.update(channel.as_bytes());
-    digest.update(length.to_be_bytes());
-    digest.update(name.as_bytes());
-    digest.finalize().into()
+    upload_rows::find(conn, intent)
+        .await?
+        .map(|attempt| attempt.retry(intent))
+        .transpose()
 }
 
 fn intent_conflict() -> ApiError {
