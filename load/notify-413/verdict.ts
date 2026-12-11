@@ -79,7 +79,7 @@ export function verdict(mode: Mode, blocks: BlockEvidence[], runProblems: string
     const on = summarizeArm(cellBlocks, 'ON');
     const eligible = cellBlocks.some(row => row.block.arm === 'ON' &&
       row.creates.some(create => create.eligible.some(id => id !== create.sender && row.pages.some(page => page.id === id))));
-    const omissions = selected.reduce((sum, row) => sum + row.delivery.allowed, 0);
+    const omissions = selected.reduce((sum, row) => sum + row.delivery.allowed + row.delivery.loss, 0);
     const bounded = (width: { inFlight: number; queued: number }) => width.inFlight <= 1 && width.queued <= 1;
     const checks = {
       1: pages.every(page => Object.values(page.bounds.channels).every(bounded)),
@@ -102,8 +102,8 @@ export function verdict(mode: Mode, blocks: BlockEvidence[], runProblems: string
         [off.me, on.me].every(read => limit(read.p95Ms, 100) && read.http5xx === 0 && read.http429 === 0),
       7: selected.every(row => row.delivery.loss === 0 && row.delivery.invalidSkip === 0),
     };
-    return { cell, checks, off, on, omissions, expectedZeroOmissions: cell !== 'burst' };
+    return { cell, checks, off, on, omissions, expectedZeroOmissions: true, zeroOmissions: omissions === 0 };
   });
-  return { status: checks.every(row => Object.values(row.checks).every(Boolean)) ? 'PASS' : 'FAIL',
+  return { status: checks.every(row => row.zeroOmissions && Object.values(row.checks).every(Boolean)) ? 'PASS' : 'FAIL',
     criterion5: true, errors, cells: checks, blocks: rows };
 }

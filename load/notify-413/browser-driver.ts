@@ -60,6 +60,24 @@ type StartupChromium = (output: string, ownership: { owner: string; directory: s
   close(browser: Pick<Browser, 'close'>): Promise<void>;
 };
 
+export function monitorBrowser(browser: Browser, launcher: Pick<ReturnType<StartupChromium>, 'verifyAffinity' | 'close'>) {
+  let affinityFailure: { error: unknown } | undefined;
+  return {
+    browser,
+    async affinity(...args: Parameters<NonNullable<ReturnType<StartupChromium>['verifyAffinity']>>) {
+      try { await launcher.verifyAffinity?.(...args); }
+      catch (error) { affinityFailure = { error }; throw error; }
+    },
+    async close() {
+      try { await launcher.close(browser); }
+      catch (error) {
+        // The launcher rethrows a latched affinity error after successful browser cleanup.
+        if (!affinityFailure || error !== affinityFailure.error) throw error;
+      }
+    },
+  };
+}
+
 export async function browserHost(output: string, owner: string, invalid: (error: unknown) => Promise<void>) {
   // Like the #1367 diagnostic, load the web-owned Chromium code only on the run host.
   const workerModule = '../../web/scripts/first-paint-startup-chromium.ts';
@@ -74,7 +92,5 @@ export async function browserHost(output: string, owner: string, invalid: (error
   // Headless Shell reports Notification.permission as denied despite a Playwright grant.
   const launcher = startupChromium(output, { owner, directory: output }, invalid, { executable: () => chromium.executablePath() });
   const browser = await chromium.launch({ ...launcher.options, channel: 'chromium', args: [launcher.marker] });
-  try { await launcher.verifyAffinity?.('after-launch'); }
-  catch (error) { await browser.close(); throw error; }
-  return { browser, affinity: launcher.verifyAffinity, close: () => launcher.close(browser) };
+  return monitorBrowser(browser, launcher);
 }

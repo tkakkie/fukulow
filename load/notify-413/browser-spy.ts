@@ -6,6 +6,7 @@ export function browserSpy(pageIndex: number) {
   const notices: Notice[] = [];
   const batches = new Map<string, Batch>();
   const widths = new Map<string, Width>();
+  const notificationDemand = new Set<string>();
   const controllerWidths = new Map<string, [Width?, Width?]>();
   const baselines = new Map<string, { floor: number; read: number }>();
   const latest = new Map<string, string>();
@@ -77,13 +78,19 @@ export function browserSpy(pageIndex: number) {
     return read;
   };
   const observer = {
+    notificationDemand(key: string, pending: boolean) {
+      if (pending) notificationDemand.add(key);
+      else notificationDemand.delete(key);
+      const lane = controllerWidths.get(key)?.[0];
+      observer.width(key, lane?.inFlight ?? 0, lane?.queued ?? 0);
+    },
     width(key: string, inFlight: number, queued: number, sync = false) {
       const lanes = controllerWidths.get(key) ?? [];
       lanes[sync ? 1 : 0] = { inFlight, queued };
       controllerWidths.set(key, lanes);
       const width = widths.get(key) ?? { ...(key !== 'me' && { channel: key }), inFlight: 0, queued: 0 };
       width.inFlight = Math.max(width.inFlight, (lanes[0]?.inFlight ?? 0) + (lanes[1]?.inFlight ?? 0));
-      width.queued = Math.max(width.queued, (lanes[0]?.queued ?? 0) + (lanes[1]?.queued ?? 0));
+      width.queued = Math.max(width.queued, Math.max(lanes[0]?.queued ?? 0, Number(notificationDemand.has(key))) + (lanes[1]?.queued ?? 0));
       widths.set(key, width);
     },
     baseline(channel: string, floor: number, read: number) { baselines.set(channel, { floor, read }); },

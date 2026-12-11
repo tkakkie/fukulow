@@ -132,15 +132,21 @@ test('criterion 6 rejects each client aggregation and server load violation', ()
   }
 });
 
-test('criterion 7 counts a same-page has_more tail as allowed, even in steady', () => {
-  const rows = data();
-  rows[1].creates.push(create);
-  rows[1].server.access.push(...observedReads);
-  rows[1].pages[0].reads.push({ ...makeRead('C'), hasMore: true, floor: 52, skipped: { last: 50, floor: 52 } });
-  const outcome = judge(rows);
-  assert.equal(outcome.status, 'PASS');
-  assert.equal(outcome.cells[0].omissions, 1);
-  assert.equal(outcome.cells[0].expectedZeroOmissions, true);
+test('omissions fail the verdict even when criteria 4 and 7 permit a capped tail', () => {
+  for (const index of [1, 3, 5]) {
+    const rows = data();
+    rows[index].creates.push(create);
+    rows[index].server.access.push(...observedReads);
+    rows[index].pages[0].reads.push({ ...makeRead('C'), hasMore: true, floor: 52, skipped: { last: 50, floor: 52 } });
+    const outcome = judge(rows);
+    assert.equal(outcome.status, 'FAIL');
+    const cell = outcome.cells[(index - 1) / 2];
+    assert.equal(cell.checks[4], true);
+    assert.equal(cell.checks[7], true);
+    assert.equal(cell.omissions, 1);
+    assert.equal(cell.expectedZeroOmissions, true);
+    assert.equal(cell.zeroOmissions, false);
+  }
 });
 
 test('criterion 7 fails criterion 4 for uncovered loss, an unauthorized skip, or another page/Channel’s skip', () => {
@@ -155,5 +161,7 @@ test('criterion 7 fails criterion 4 for uncovered loss, an unauthorized skip, or
     const result = judge(rows).cells[1];
     assert.equal(result.checks[4], false, variant);
     assert.equal(result.checks[7], false, variant);
+    assert.equal(result.omissions, 1, variant);
+    assert.equal(result.zeroOmissions, false, variant);
   }
 });
