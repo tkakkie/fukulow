@@ -72,7 +72,7 @@ export function channelError(r: Extract<Result<unknown>, { ok: false }>): string
 function updateError(r: Extract<Result<unknown>, { ok: false }>, body: UpdateChannelRequest): string {
   if (r.kind === 'network') return channelError(r)
   if ('description' in body) {
-    if (r.status === 400 && r.error === 'invalid input') return '説明は250文字以内で入力してください。'
+    if (r.status === 400 && r.error === 'invalid input') return '説明は250文字以内にし、改行以外の制御文字（タブなど）を含めないでください。'
     if (r.status === 403 && r.error === 'forbidden') return '説明を編集する権限がありません。'
     if (r.status === 409 && r.error === 'channel_archived') return 'アーカイブ済みのチャンネルの説明は編集できません。'
   }

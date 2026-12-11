@@ -9,7 +9,7 @@ const ok = <T>(data: T) => ({ ok: true as const, data })
 
 describe('channels', () => {
   it.each([
-    [400, 'invalid input', '説明は250文字以内で入力してください。'],
+    [400, 'invalid input', '説明は250文字以内にし、改行以外の制御文字（タブなど）を含めないでください。'],
     [403, 'forbidden', '説明を編集する権限がありません。'],
     [409, 'channel_archived', 'アーカイブ済みのチャンネルの説明は編集できません。'],
   ])('returns Japanese description refusal %s without invalidation', async (status, error, copy) => {

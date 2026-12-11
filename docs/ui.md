@@ -167,5 +167,5 @@ Keyboard first: every action has a keyboard path; frequent ones have shortcuts a
 - Use action labels on buttons (§5).
 - Unread badges use `未読 n件` as their accessible label (`Badge`); timeline read marker uses `未読` (`ReadMarker`); Reaction chips announce `<label> n件` (plus `（リアクション済み）` when own), picker trigger `リアクションを追加`.
 - Use the terms in `docs/spec.md`.
-- Channel `説明` uses `説明を追加` / `説明を編集`, an `n/250` scalar counter, and `保存` / `キャンセル`. Refusals use `説明を編集する権限がありません。` / `アーカイブ済みのチャンネルの説明は編集できません。` / `説明は250文字以内で入力してください。`
+- Channel `説明` uses `説明を追加` / `説明を編集`, an `n/250` scalar counter, and `保存` / `キャンセル`. Refusals use `説明を編集する権限がありません。` / `アーカイブ済みのチャンネルの説明は編集できません。` ; over 250 locally `説明は250文字以内で入力してください。`, server `invalid input` `説明は250文字以内にし、改行以外の制御文字（タブなど）を含めないでください。`
 - Channel creation: `公開範囲` groups native radios `公開` (default) / `非公開`. `can_create_channels` gates the form (hidden for Guests). Success resets to `公開`; refusal keeps selection. Capability revalidation keeps an allowed form and input focus mounted while submission waits; a confirmed denial removes it.
