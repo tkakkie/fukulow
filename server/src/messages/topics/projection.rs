@@ -158,6 +158,7 @@ page_positions AS MATERIALIZED (
                 AND tr.organization_id = $1 AND tr.channel_id = $4 AND tr.member_id = $2
                 AND (tr.channel_id, tr.member_id, tr.topic_id) >= ($4, $2, (
                     SELECT k.topic_id FROM unnest(batch.topic_ids) k(topic_id)
+                    WHERE k.topic_id IS NOT NULL
                     ORDER BY k.topic_id LIMIT 1
                 ))
                 AND tr.topic_id = ANY(batch.topic_ids)

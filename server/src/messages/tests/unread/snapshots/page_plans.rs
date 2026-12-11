@@ -1,6 +1,8 @@
 use super::*;
 use crate::messages::topics::projection::page_sql;
-use sqlx::Row;
+use sqlx::{Row, postgres::PgRow};
+
+const PLAN_MODES: [&str; 2] = ["force_custom_plan", "force_generic_plan"];
 
 async fn seed_topics(pool: &PgPool, fixture: &Shared, count: i64) {
     sqlx::raw_sql(&format!(
@@ -73,6 +75,39 @@ fn check_scans(node: &Value, bitmap_child: bool, case: &str, limit: i64, expect_
     }
 }
 
+async fn prepare_page(fixture: &Shared, mode: &str) -> Transaction<'static, Postgres> {
+    let mut tx = scoped(&fixture.runtime, fixture.org).await;
+    sqlx::raw_sql(&format!(
+        "SET LOCAL plan_cache_mode = {mode}; PREPARE page AS {}",
+        page_sql(),
+    ))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx
+}
+
+async fn page_with_visit_bound(
+    tx: &mut PgConnection,
+    args: &str,
+    case: &str,
+    fetch_limit: i64,
+    inherited: bool,
+) -> Vec<PgRow> {
+    let explain: Value = sqlx::query_scalar(&format!(
+        "EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE page({args})"
+    ))
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    check_scans(&explain[0]["Plan"], false, case, fetch_limit, inherited);
+
+    sqlx::query(&format!("EXECUTE page({args})"))
+        .fetch_all(tx)
+        .await
+        .unwrap()
+}
+
 async fn assert_page(
     tx: &mut PgConnection,
     args: &str,
@@ -82,18 +117,7 @@ async fn assert_page(
     frontier: i64,
     inherited: bool,
 ) {
-    let explain: Value = sqlx::query_scalar(&format!(
-        "EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE page({args})"
-    ))
-    .fetch_one(&mut *tx)
-    .await
-    .unwrap();
-    check_scans(&explain[0]["Plan"], false, case, limit, inherited);
-
-    let result = sqlx::query(&format!("EXECUTE page({args})"))
-        .fetch_all(tx)
-        .await
-        .unwrap();
+    let result = page_with_visit_bound(tx, args, case, limit, inherited).await;
     assert_eq!(result.len(), rows, "{case}");
     for row in result {
         assert!(row.get::<bool, _>("visible"), "{case}");
@@ -120,15 +144,8 @@ async fn fixture_with_positions(pool: &PgPool, count: i64, enabled: bool) -> Sha
 }
 
 async fn check_pages(fixture: &Shared, count: i64, limit: i64, inherited: bool, position: &str) {
-    for mode in ["force_custom_plan", "force_generic_plan"] {
-        let mut tx = scoped(&fixture.runtime, fixture.org).await;
-        sqlx::raw_sql(&format!(
-            "SET LOCAL plan_cache_mode = {mode}; PREPARE page AS {}",
-            page_sql(),
-        ))
-        .execute(&mut *tx)
-        .await
-        .unwrap();
+    for mode in PLAN_MODES {
+        let mut tx = prepare_page(fixture, mode).await;
         let args = |before: &str| {
             format!(
                 "'{}','{}',0,'{}',{},{before},{limit},true,NULL",
@@ -139,20 +156,18 @@ async fn check_pages(fixture: &Shared, count: i64, limit: i64, inherited: bool, 
             )
         };
         let case = format!("{mode}, {count} Topics, {position}");
-        if inherited {
-            assert_page(
-                &mut tx,
-                &args("NULL"),
-                &case,
-                limit,
-                count.min(limit) as usize,
-                count,
-                true,
-            )
-            .await;
-        }
+        let read_seq = if inherited { count } else { count * 2 };
+        assert_page(
+            &mut tx,
+            &args("NULL"),
+            &case,
+            limit,
+            count.min(limit) as usize,
+            read_seq,
+            inherited,
+        )
+        .await;
         if count > limit {
-            let read_seq = if inherited { count } else { count * 2 };
             assert_page(
                 &mut tx,
                 &args(&(count + 4).to_string()),
@@ -182,6 +197,67 @@ async fn eager_short_page_position_visits_are_bounded(pool: PgPool) {
 async fn snapshot_short_page_position_visits_are_bounded(pool: PgPool) {
     let fixture = fixture_with_positions(&pool, 10, true).await;
     check_pages(&fixture, 10, 51, true, "snapshot position").await;
+}
+
+#[fukulow_test::test]
+async fn mixed_short_page_uses_persisted_topic_positions_with_bounded_visits(pool: PgPool) {
+    // A full position scan would exceed the visit cap.
+    let fixture = Shared::private(&pool, 400).await;
+    fixture.post(Some("First")).await;
+    fixture.post(Some("Second")).await;
+    fixture.set_visibility(true).await;
+    let first = fixture.post(Some("First")).await;
+    fixture.post(None).await;
+    let second = fixture.post(Some("Second")).await;
+    fixture.post(Some("First")).await;
+    fixture.post(None).await;
+    fixture.post(Some("Second")).await;
+    let last = fixture.post(Some("Second")).await;
+
+    let read_position = async |message: &Value| {
+        let seq = message["created_seq"].as_i64().unwrap();
+        let topic = Uuid::parse_str(message["topic_id"].as_str().unwrap()).unwrap();
+        assert_eq!(fixture.mark(Some(message), seq).await["read_seq"], seq);
+        (Some(topic), seq)
+    };
+    let (first_id, first_read) = read_position(&first).await;
+    let (second_id, second_read) = read_position(&second).await;
+    sqlx::query("ANALYZE channel_read_positions, topic_read_positions")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let expected = [
+        (second_id, second_read, 2),
+        (None, 0, 0),
+        (first_id, first_read, 1),
+        (None, 0, 0),
+    ];
+    let limit = 50;
+    let fetch_limit = limit + 1;
+    let args = format!(
+        "'{}','{}',0,'{}',{},NULL,{fetch_limit},false,NULL",
+        fixture.org, fixture.viewer, fixture.channel, last["created_seq"],
+    );
+    for mode in PLAN_MODES {
+        let mut tx = prepare_page(&fixture, mode).await;
+        let rows = page_with_visit_bound(&mut tx, &args, mode, fetch_limit, true).await;
+        assert_eq!(rows.len(), expected.len(), "{mode}");
+        for (row, expected) in rows.iter().zip(expected) {
+            assert!(row.get::<bool, _>("visible"), "{mode}");
+            let actual = (
+                row.get::<Option<Uuid>, _>("topic_id"),
+                row.get::<i64, _>("read_seq"),
+                row.get::<i64, _>("unread_count"),
+            );
+            assert_eq!(actual, expected, "{mode}");
+        }
+        sqlx::raw_sql("DEALLOCATE page")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+    }
 }
 
 #[fukulow_test::test]
