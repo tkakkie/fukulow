@@ -108,6 +108,7 @@ test('scopes Message Search to the open Channel or DM from a Topic and a Reply',
   await replyForm.getByRole('combobox', { name: '検索範囲' }).selectOption({ label: 'このチャンネル' })
   await replyForm.getByRole('searchbox').fill(keyword)
   await replyForm.getByRole('button', { name: '検索', exact: true }).click()
+  await expect(form.getByRole('searchbox')).toBeFocused()
   await expect(results.locator('article')).toHaveCount(20)
   await expect(results.getByText(`${keyword} channel timeline 19`)).toBeVisible()
   expect(submitted[3].get('channel_id')).toBe(channel.id)

@@ -1821,6 +1821,7 @@
             <SearchBar
               value={searchState.input}
               scopeState={searchState}
+              disabled={!currentOrganizationId}
               bind:inputRef={panelSearchInputRef}
               oninput={workspaceSearch.setInput}
               onscopechange={workspaceSearch.selectScope}

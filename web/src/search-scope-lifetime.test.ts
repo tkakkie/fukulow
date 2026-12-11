@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import * as api from './api'
 import { fakeNetwork, ok, settle } from './adapter-test-helpers.svelte'
+import { signInAs, stack } from './auth-test-helpers'
 import type { SearchConversation } from './search'
 import { makeSearchHit } from './search-test-helpers'
 import { createSession } from './session'
@@ -165,4 +166,25 @@ it.each([
     expect(c.onEnded).toHaveBeenCalledTimes(replaced ? 0 : 1)
     expect(c.search.get()).toMatchObject({ scope: null, status: 'idle', items: [], nextCursor: null })
   } finally { c.close() }
+})
+
+it.each([
+  ['same Account Session', false],
+  ['replaced Account Session', true],
+] as const)('handles a late Search 401 after switching Organizations for the %s', async (_case, replaced) => {
+  const late = deferred<api.Result<api.SearchPage>>()
+  vi.spyOn(api, 'searchMessages').mockReturnValueOnce(late.promise)
+  const s = stack()
+  const { auth, sessions } = s
+  await signInAs(s, 'first')
+  try {
+    const pending = sessions[0].searchSource.search({ q: 'shared term', channel_id: channel.id })
+    await auth.selectOrganization('other')
+    if (replaced) await signInAs(s, 'next')
+    expect(auth.view.screen).toBe('app')
+
+    late.resolve({ ok: false, kind: 'http', status: 401 })
+    await pending
+    expect(auth.view.screen).toBe(replaced ? 'app' : 'signin')
+  } finally { await auth.signOut() }
 })

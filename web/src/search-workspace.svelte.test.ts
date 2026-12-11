@@ -61,6 +61,7 @@ describe('Workspace search integration (#153)', () => {
   async function mountSearchWorkspace(opts: {
     width?: number
     href?: string
+    selectedOrganizationId?: string
     searchSource?: SearchSource
     onannounce?: (message: string) => void
     channelList?: 'loading' | 'error'
@@ -100,7 +101,7 @@ describe('Workspace search integration (#153)', () => {
       target: host as unknown as Element,
       props: {
         navigation,
-        selectedOrganizationId: ORG_ID,
+        selectedOrganizationId: opts.selectedOrganizationId ?? ORG_ID,
         members: opts.members && membersAdapter(opts.members),
         searchSource: opts.searchSource ?? createMockSearchSource(),
         onannounce: opts.onannounce,
@@ -624,6 +625,26 @@ describe('Workspace search integration (#153)', () => {
       expect(workspace.getAttribute('data-mobile-level')).toBe('channels')
       const restoredListInput = ctx.host.querySelector('.channel-column [role="search"] input')!
       expect(dom.doc.activeElement).toBe(restoredListInput)
+    } finally {
+      await ctx.close()
+    }
+  })
+
+  it('disables the phone panel SearchBar before an Organization is selected', async () => {
+    const searchSource = createMockSearchSource()
+    const search = vi.spyOn(searchSource, 'search')
+    const ctx = await mountSearchWorkspace({
+      width: 375,
+      href: `/o/${ORG_ID}/c/${CH_ID}?panel=topics`,
+      selectedOrganizationId: '',
+      searchSource,
+    })
+    try {
+      const form = ctx.host.querySelector('#panel-content [role="search"]')!
+      expect(form.querySelector('input')?.disabled).toBe(true)
+      expect(form.querySelector('button')?.disabled).toBe(true)
+      await submitSearch(ctx.host, 'リリース', '#panel-content')
+      expect(search).not.toHaveBeenCalled()
     } finally {
       await ctx.close()
     }
