@@ -1,13 +1,11 @@
 // Release notes header (#808): image digests, upgrade notes and rollback limits.
 // GitHub appends its generated change list below this text.
 import { execFileSync } from 'node:child_process'
+import { bundleFiles } from './release-bundle.ts'
 import { imageRepository } from './release-oci.ts'
 
 export type Notes = { tag: string, version: string, tags: string[], index: string, platforms: Record<string, string>,
   previous?: string, migrations: string[], configChanges: string[] }
-
-// Files whose changes can need operator action on upgrade.
-const configPaths = ['compose.yml', '.env.example', 'deploy']
 
 export function releaseNotes(notes: Notes): string {
   const pinned = `${notes.version}@${notes.index}`
@@ -41,7 +39,7 @@ Migrations are append-only and forward-only, and the app refuses to start on a s
 `
 }
 
-function changed(from: string | undefined, to: string, paths: string[], filter?: string): string[] {
+function changed(from: string | undefined, to: string, paths: readonly string[], filter?: string): string[] {
   const args = from ? ['diff', '--name-only', ...(filter ? [`--diff-filter=${filter}`] : []), from, to, '--', ...paths]
     : ['ls-tree', '-r', '--name-only', to, '--', ...paths]
   return execFileSync('git', args, { encoding: 'utf8' }).split('\n').filter(Boolean)
@@ -52,5 +50,5 @@ if (import.meta.main) {
   if (!/^sha256:[a-f0-9]{64}$/.test(index ?? '')) throw new Error('usage: release-notes.ts <tag> <version> <tags> <index> <amd64> <arm64> [previous]')
   process.stdout.write(releaseNotes({ tag, version, tags: tags.split(','), index, platforms: { amd64, arm64 },
     previous: previous || undefined, migrations: changed(previous || undefined, tag, ['server/migrations'], 'A'),
-    configChanges: previous ? changed(previous, tag, configPaths) : [] }))
+    configChanges: previous ? changed(previous, tag, bundleFiles) : [] }))
 }

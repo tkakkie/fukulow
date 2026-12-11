@@ -1,3 +1,4 @@
+import { fail, inconclusive, pass } from './paired-gates.ts';
 import { planFlags, type Plan, type PlanFlag } from './plans.ts';
 
 type Node = Plan['Plan'] & {
@@ -47,4 +48,9 @@ export function cPlanFlags(plan: Plan, query: 'counts' | 'projection', topics: n
     }
   }
   return flags;
+}
+
+export function planGate(flags: PlanFlag[]) {
+  return flags.some(f => f.kind !== 'temp-io') ? fail('read plan exceeded a structural limit')
+    : flags.length ? inconclusive('temporary I/O requires plan review') : pass('no plan flags');
 }

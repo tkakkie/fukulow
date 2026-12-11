@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { test, type TestContext } from 'node:test'
 import { releaseNotes } from './release-notes.ts'
 
 test('release notes list the digests, new migrations, config changes and the rollback limit', () => {
@@ -20,4 +24,38 @@ test('release notes list the digests, new migrations, config changes and the rol
   const without = releaseNotes({ ...base, migrations: [] })
   assert.match(without, /adds no migration/)
   assert.doesNotMatch(without, /restore of the pre-upgrade backup/)
+})
+
+function notesForChanges(t: TestContext, files: string[]): string {
+  const cwd = mkdtempSync(join(tmpdir(), 'release-notes-test-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+  git('init', '--quiet')
+  const tree = (contents: string) => {
+    for (const file of files) {
+      const path = join(cwd, file)
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, contents)
+    }
+    git('add', '--', ...files)
+    return git('write-tree')
+  }
+  const previous = tree('old\n')
+  const current = tree('new\n')
+  const digest = `sha256:${'1'.repeat(64)}`
+  return execFileSync(process.execPath, [join(import.meta.dirname, 'release-notes.ts'), current, '1.2.3', '1.2.3',
+    digest, digest, digest, previous], { cwd, encoding: 'utf8' })
+}
+
+test('the release notes CLI reports changes to bundled Compose overlays', (t) => {
+  const overlays = ['compose.external-db.yml', 'compose.external-proxy.yml', 'compose.trial.yml']
+  const notes = notesForChanges(t, overlays)
+  for (const overlay of overlays) assert.ok(notes.includes(`- \`${overlay}\``), `missing ${overlay}`)
+})
+
+test('the release notes CLI omits configuration outside the bundle', (t) => {
+  const files = ['compose.dev.yml', 'deploy/systemd/fukulow-backup.service']
+  const notes = notesForChanges(t, files)
+  assert.match(notes, /Deployment configuration changed .*:\n- none/)
+  for (const file of files) assert.ok(!notes.includes(file), `unexpected ${file}`)
 })

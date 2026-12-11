@@ -2,8 +2,10 @@ import { readFileSync } from 'node:fs';
 import type { Point } from './model.ts';
 export const org="md5('org')::uuid",member="md5('member-1')::uuid",channel="md5('channel-1')::uuid";
 export const scopedBegin = `BEGIN; DO $$ BEGIN PERFORM set_config('fukulow.organization_id',${org}::text,true); END $$; `;
-export const beginWithTimeout = (statementTimeout: '850s' | null = '850s') =>
-  scopedBegin + (statementTimeout ? `SET LOCAL statement_timeout='${statementTimeout}'; ` : '') + "SET LOCAL lock_timeout='840s';";
+export const defaultStatementTimeoutSeconds = 850;
+export const defaultLockTimeoutSeconds = 840;
+export const beginWithTimeout = (statementTimeout: '850s' | null = `${defaultStatementTimeoutSeconds}s`) =>
+  scopedBegin + (statementTimeout ? `SET LOCAL statement_timeout='${statementTimeout}'; ` : '') + `SET LOCAL lock_timeout='${defaultLockTimeoutSeconds}s';`;
 export const begin = beginWithTimeout();
 export const barrier=(shared:boolean,channelId=channel)=>`SELECT pg_advisory_xact_lock${shared?'_shared':''}(hashtextextended(${org}::text||'/'||${channelId}::text,135));`;
 export function fixture(point:Point,publicChannels:number) {
