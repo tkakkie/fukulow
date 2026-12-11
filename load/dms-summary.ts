@@ -29,8 +29,9 @@ for (let shard = 0; shard < shards; shard++) {
     const { metric, data } = point;
     if(typeof metric!=='string' || !data || !Number.isFinite(data.value) || !Number.isFinite(Date.parse(data.time)) || !data.tags || typeof data.tags!=='object')throw new Error(`Malformed metric point in shard ${shard}`);
     if (metric === 'dm_connections') connections.push({ at: Date.parse(data.time), shard, value: data.value });
-    const sentAt = data.tags.sentBucket || data.tags.sent;
-    const sampleAt = sentAt && ['dm_expected_peer','dm_received_peer','dm_receipt_ms'].includes(metric) ? Number(sentAt) : Date.parse(data.time);
+    // Peer samples belong to the Send window, including receipts delivered during drain.
+    const sentAt = ['dm_expected_peer','dm_received_peer','dm_receipt_ms'].includes(metric) ? data.tags.sentBucket || data.tags.sent : undefined;
+    const sampleAt = sentAt ? Number(sentAt) : Date.parse(data.time);
     if(metric==='dm_o5_round_start_ms')recordO5Point(offeredRounds,data,from,to);
     if (sampleAt < from || sampleAt >= to) continue;
     if(metric==='dm_offered') {const b=bucketAt(sampleAt);b.offered[data.tags.shape]=(b.offered[data.tags.shape]||0)+data.value;}

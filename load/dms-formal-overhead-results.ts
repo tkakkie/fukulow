@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync, mkdirSync, symlinkSync, existsSync, lstatSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { checked, type Executor } from './dms-formal-exec.ts';
-import { concurrentBrowsingReasons } from './dms-formal-concurrency.ts';
+import { concurrentBrowsingReasons, type OfferedBucket } from './dms-formal-concurrency.ts';
 import { productionPoolEvidence } from './dms-formal-pool.ts';
 import { readExpectedPoolLayout } from './dms-formal-pool-layout.ts';
 import { scaledLoad } from './dms-formal-local.ts';
@@ -58,13 +58,15 @@ export async function reportOverheadArm(directory:string,exec:Executor,label='FO
     const localEnv=context.target==='local'?['DM_FORMAL_TARGET=local',...(ubuntu?['DM_FORMAL_LABEL='+ubuntuRelative]:[])]:[];
     const generatorLimits:unknown[]=[];
     const generatorPlacement:unknown[]=[];
+    const workload: NonNullable<OverheadArm['workload']> = [];
     const summaries=[];
     for(let shard=0;shard<11;shard++) {
       for(const file of ['metrics.json','run.log','summary.json'])if(!existsSync(`${directory}/shard-${shard}/${file}`))throw new Error('Missing generator log');
       if(!retainedLog(`${directory}/shard-${shard}/run.log`,read(`shard-${shard}/run.log-retention.json`)))throw new Error('Missing/incomplete generator logs');
       const dir=directory+'/overhead-'+shard;mkdirSync(dir,{mode:0o700});symlinkSync(`${directory}/shard-${shard}`,dir+'/shard-0','dir');
       await checked(exec,{program:'env',args:[...localEnv,'DM_FORMAL_MODE=formal','DM_FORMAL_SCENARIO=main','DM_SHARDS=1',`DM_SOCKETS=${shard===10?10000:load.socketsPerOrganization}`,`DM_WINDOW_FROM=${from}`,`DM_WINDOW_TO=${to}`,process.execPath,resolve(import.meta.dirname,'dms-summary.ts'),dir],timeout:600000});
-      summaries.push(JSON.parse(readFileSync(dir+'/combined.json','utf8')));
+      const combined=JSON.parse(readFileSync(dir+'/combined.json','utf8'));
+      summaries.push(combined);
       const container=read(`shard-${shard}/container.json`);
       if(ubuntu) {
         if(!container.id || !existsSync(`${directory}/shard-${shard}/placement.json`))
@@ -76,11 +78,17 @@ export async function reportOverheadArm(directory:string,exec:Executor,label='FO
       if(container.restarts!==0 || !Number.isFinite(container.startedAt) || container.startedAt>context.epoch || container.startedAt<container.createdAt || container.startedAt-container.createdAt>5000 || container.exit!==0 || container.image!==context.generatorBefore.k6)reasons.push('Generator container restart/start-time/image mismatch');
       const summary=read(`shard-${shard}/summary.json`),metrics=summary.metrics;
       if(ubuntu && summary.label!==label)reasons.push('Mismatched Ubuntu generator summary label');
-      for(const key of ['dm_errors','dropped_iterations']) {
-        const count=metrics?.[key]?.values?.count;
-        if(key==='dropped_iterations' && count===undefined && summary.state?.testRunDurationMs>=900000 && metrics?.iterations?.values?.count>0)continue;
-        if(count!==0)reasons.push('Missing/nonzero '+key);
+      const errors=metrics?.dm_errors?.values?.count;
+      let dropped=metrics?.dropped_iterations?.values?.count;
+      if(dropped===undefined && summary.state?.testRunDurationMs>=900000 && metrics?.iterations?.values?.count>0)dropped=0;
+      if(errors!==0)reasons.push('Missing/nonzero dm_errors');
+      if(dropped!==0)reasons.push('Missing/nonzero dropped_iterations');
+      const offered: Record<string, number> = {};
+      const buckets=combined.offeredWork?.buckets;
+      if(Array.isArray(buckets))for(const bucket of buckets as OfferedBucket[]) {
+        for(const [kind,count] of Object.entries(bucket?.offered ?? {}))offered[kind]=(offered[kind] ?? 0)+count;
       }
+      workload.push({shard,peakConnections:combined.peakConnections,offered,errors,dropped});
     }
     const exits=read('exits.json');
     if(exits.length!==11 || new Set(exits.map((r:{shard:number})=>r.shard)).size!==11 || Array.from({length:11},(_,i)=>i).some(i=>!exits.some((r:{shard:number;code:number})=>r.shard===i && r.code===0)))reasons.push('Missing/failed generator');
@@ -89,7 +97,11 @@ export async function reportOverheadArm(directory:string,exec:Executor,label='FO
     if(!retainedLog(directory+'/db.log',dbLog) || !Number.isFinite(dbLog.startedAt) || !Number.isFinite(dbLog.endedAt) || dbLog.startedAt>from || dbLog.endedAt<to)reasons.push('Missing/incomplete DB logs');
     const appLog=read('app-log-retention.json');
     if(!retainedLog(directory+'/app.log',appLog) || !Number.isFinite(appLog.startedAt) || !Number.isFinite(appLog.endedAt) || appLog.startedAt>from || appLog.endedAt<to)reasons.push('Missing/incomplete app logs');
-    if(context.arm==='C' && retainedLog(directory+'/app.log',appLog))reasons.push(...productionPoolEvidence(readFileSync(directory+'/app.log','utf8').split('\n'),from,to,readExpectedPoolLayout(directory),appLog).reasons);
+    let pool: OverheadArm['pool'];
+    if(context.arm==='C' && retainedLog(directory+'/app.log',appLog)) {
+      pool=productionPoolEvidence(readFileSync(directory+'/app.log','utf8').split('\n'),from,to,readExpectedPoolLayout(directory),appLog);
+      reasons.push(...pool.reasons);
+    }
     const resource=(role:string)=>readFileSync(directory+'/resources-'+role+'.jsonl','utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line));
     const appResources=overheadResources(resource('app'),from,to),dbResources=overheadResources(resource('db'),from,to);
     reasons.push(...appResources.reasons,...dbResources.reasons);
@@ -128,7 +140,7 @@ export async function reportOverheadArm(directory:string,exec:Executor,label='FO
     for(const obs of [appObservation,dbObservation])if(obs.before.sha!==context.sha)reasons.push('Source SHA mismatch');
     if(appObservation.before.revision!==(context.expectedRevision ?? context.sha))reasons.push('Image SHA mismatch');
     if(appObservation.before.image!==context.expectedImage)reasons.push('Image digest mismatch');
-    const report:OverheadArm={label:context.label ?? 'FORMAL',acceptance:false,load,arm:context.arm,metrics,samples,conditions,imageDigest:appObservation.before.image,reasons};
+    const report:OverheadArm={label:context.label ?? 'FORMAL',acceptance:false,load,arm:context.arm,metrics,samples,conditions,imageDigest:appObservation.before.image,reasons,workload,...(pool?{pool}:{})};
     writeFileSync(directory+'/judgment.json',JSON.stringify(report,null,2),{mode:0o600});return report;
   } catch(error) {
     const report:OverheadArm={label,acceptance:false,arm:'B',metrics:{},samples:{},conditions:{},imageDigest:'',reasons:[error instanceof Error?error.message:'Missing overhead evidence'],
