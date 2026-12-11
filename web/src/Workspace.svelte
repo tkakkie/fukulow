@@ -1805,6 +1805,7 @@
         <WorkspacePanelContent
           mode={route?.panel?.startsWith('reply:') ? 'reply' : 'tabs'}
           activeTab={activePanelTab}
+          organizationId={currentOrganizationId ?? undefined}
           {selected}
           {currentChannel}
           {currentTopics}
