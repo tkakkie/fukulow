@@ -5,11 +5,14 @@ import type { cProbeTransactions } from './c-limits.ts';
 import type { Point } from './model.ts';
 import { multiSender, multiWriter, probeChannelsSql, probeLocksSql, seedControls } from './multi-channel-sql.ts';
 import { accessChannelCount, channels } from './paired-rules.ts';
-import { documents } from './plans.ts';
+import { documents, type Plan } from './plans.ts';
+import { collectLocks, lockReviewSql, type LockSample as ReviewSample } from './c-lock-review.ts';
 import { timedSender, warmSenderBaseline } from './sender-timing.ts';
 import { begin, mutation, revoke, senderStatement } from './sql.ts';
 import { captureRuntimeRole, multiSenderRoleKey, type FunctionTracking, type RuntimeRole } from './runtime-role.ts';
 import { enableFrontierTracking, frontierSnapshot } from './frontier-evidence.ts';
+import type { RecordFailure } from './c-fail-fast.ts';
+import { plannerDefaultsSql, requirePlannerDefaults } from './c-plan-review.ts';
 
 interface FixtureChannel { id: string; fixtureIndex: number }
 interface ProbeChannel extends FixtureChannel { acquisitionIndex: number | null }
@@ -35,7 +38,8 @@ export function timedProbeSender(target: ProbeChannel, statement: string, overla
 
 export async function measureMultiChannel<Evidence>(db: Database, seed: string, point: Point, tracking: FunctionTracking = 'none',
     proof?: { switchState: (clone: string) => unknown;
-      before: (writer: Session, observer: Session) => Promise<() => Promise<Evidence>> },
+      before: (writer: Session, observer: Session) => Promise<() => Promise<Evidence>>;
+      checkScope?: (clone: string) => unknown; fail?: RecordFailure },
     bounds?: { tx: ReturnType<typeof cProbeTransactions>; control: CControl; rendezvous: number }) {
   const name = tracking === 'pl' ? 'multi_frontier_trial' : 'multi_trial';
   const baselineName = 'multi_baseline';
@@ -70,6 +74,7 @@ export async function measureMultiChannel<Evidence>(db: Database, seed: string, 
     const observer = db.open(name, 'postgres');
     const senders = targets.map(target => ({ target, session: db.open(name) }));
     try {
+      if (bounds) requirePlannerDefaults(await writer.query(plannerDefaultsSql));
       await Promise.all([writer.query(`SET application_name='${multiWriter}';`),
         ...senders.map(({ session, target }) => session.query(`SET application_name='${multiSender(target.fixtureIndex)}';`))]);
       const [multiWriterRole, ...senderRoles] = await Promise.all([
@@ -81,7 +86,13 @@ export async function measureMultiChannel<Evidence>(db: Database, seed: string, 
       ]);
       Object.assign(roles, { multiWriter: multiWriterRole }, Object.fromEntries(senderRoles));
       const frontierBefore = tracking === 'pl' ? await frontierSnapshot(observer) : undefined;
-      const sampleLocks = async () => JSON.parse(await observer.query(probeLocksSql(channels))) as LockSample[];
+      const reviewSamples: ReviewSample[] = [];
+      const sampleLocks = async () => {
+        if (!bounds) return JSON.parse(await observer.query(probeLocksSql(channels))) as LockSample[];
+        const [locks, review] = documents(await observer.query(probeLocksSql(channels) + lockReviewSql));
+        reviewSamples.push(review as ReviewSample);
+        return locks as LockSample[];
+      };
       const first = targets.find(c => c.acquisitionIndex === 1);
       if (!first) throw new Error('missing first #135 Channel');
       const accessSql = point.operation === 'regrant' ? `${revoke}\n${mutation(point)}` : mutation(point);
@@ -106,7 +117,9 @@ export async function measureMultiChannel<Evidence>(db: Database, seed: string, 
       const rendezvous = (phase: string, wait: () => Promise<void>) => bounds
         ? bounds.control.within(phase, bounds.rendezvous, { phase }, wait) : wait();
       const finish = await proof?.before(writer, observer);
-      const change = () => watch(writer.query(`${bounds?.tx.access ?? begin}\n${accessSql};\n${bounds?.tx.endAccess ? bounds.tx.endAccess + '\n' : ''}${probeLocksSql(channels)}`));
+      const explained = (point.operation === 'regrant' ? [revoke, mutation(point)] : [mutation(point)])
+        .map(sql => `EXPLAIN (ANALYZE,BUFFERS,WAL,TIMING OFF,SETTINGS,FORMAT JSON) ${sql.replace(/;$/, '')};`).join('\n');
+      const change = () => watch(writer.query(`${bounds?.tx.access ?? begin}\n${bounds ? explained : accessSql + ';'}\n${bounds?.tx.endAccess ? bounds.tx.endAccess + '\n' : ''}${probeLocksSql(channels)}`));
       const firstLock = (locks: LockSample[]) => locks.find(l => l.application === multiWriter && l.fixtureIndex === first.fixtureIndex);
       let releaseLocks: LockSample[] = [];
       let changed: ReturnType<typeof change> | undefined;
@@ -147,10 +160,14 @@ export async function measureMultiChannel<Evidence>(db: Database, seed: string, 
       if (!changed || !sent) throw new Error('missing ten-Channel probe queries');
       bounds?.control.stage('ten-channel-access');
       if (!waiting.has(first.fixtureIndex)) throw new Error('first sender did not overlap the access change');
-      const acquired = (JSON.parse(await changed) as LockSample[]).filter(l => l.application === multiWriter && l.granted);
+      const output = await changed;
+      const raw = bounds ? documents(output) : [JSON.parse(output)];
+      const acquired = (raw.at(-1) as LockSample[]).filter(l => l.application === multiWriter && l.granted);
       if (targets.some(c => acquired.some(l => l.fixtureIndex === c.fixtureIndex) !== (c.acquisitionIndex !== null))) {
+        proof?.fail?.('access change acquired an unexpected set of #135 locks', { acquired, targets, reviewSamples });
         throw new Error('access change acquired an unexpected set of #135 locks');
       }
+      if (bounds) reviewSamples.push(await collectLocks(observer));
       await writer.query('COMMIT;');
       const latencies = await sent;
       let frontier;
@@ -166,7 +183,9 @@ export async function measureMultiChannel<Evidence>(db: Database, seed: string, 
           observedWait: waiting.has(target.fixtureIndex) };
       });
       const writerEvidence = await finish?.();
+      const scope = proof?.checkScope?.(name);
       return { samples, roles, frontier, releaseLocks, acquired, allSendersReachedMs,
+        ...(bounds && { scope, reviewSamples, plans: raw.slice(0, -1) as Plan[][] }),
         ...(proof && { writerSwitch, baselineSwitch, writerEvidence, accessSql, senderSql: targets.map(statement) }) };
     } catch (error) {
       bounds?.control.abort(error);

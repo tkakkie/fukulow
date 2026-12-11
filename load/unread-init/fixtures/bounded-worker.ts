@@ -34,7 +34,19 @@ process.once('message', async ({ capture }: { capture: Capture }) => {
             }
             break;
           case 'sql':
+            control.evidence({ at: 2, activity: ['blocker'] });
+            control.evidence({ plan: ['last plan'] });
             control.sqlFailure('ERROR:  55P03: canceling statement due to lock timeout');
+            break;
+          case 'valid-fail':
+            control.validFailure('GC lock bracket exceeds limit');
+            control.abort(new Error('GC lock bracket exceeds limit'));
+            break;
+          case 'invalid':
+            control.abort(new Error('partial writer samples'));
+            break;
+          case 'not-evaluated':
+            control.notEvaluated('A/A readiness failed');
             break;
           case 'postgres': {
             const idle = db!.open('postgres', 'postgres');
@@ -54,7 +66,7 @@ process.once('message', async ({ capture }: { capture: Capture }) => {
         }
       });
     });
-    writeFileSync(join(capture.out, 'results.pending.json'), '{"complete":true}');
+    if (mode !== 'missing-output') writeFileSync(join(capture.out, 'results.pending.json'), '{"complete":true}');
     process.send?.({ type: 'done', exitCode: 0 } satisfies Update, () => process.exit(0));
   } catch (error) {
     process.send?.({ type: 'failure', error: String(error) } satisfies Update, () => process.exit(1));

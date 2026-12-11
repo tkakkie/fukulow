@@ -12,8 +12,16 @@ export const positionChanges = (stats: RowStats) => positionTables.reduce((sum, 
   sum + Object.values(stats[name]).reduce((a, b) => a + b, 0), 0);
 
 type Wal = { bytes: number; fpi: number; records: number };
+export function requireWriterWal(wal: Wal | undefined, label: string, changed = true) {
+  if (!wal || ![wal.bytes, wal.fpi, wal.records].every(n => Number.isSafeInteger(n) && n >= 0) ||
+      changed && (wal.bytes <= 0 || wal.records <= 0)) throw new Error(`missing or invalid ${label} writer WAL evidence`);
+  return wal;
+}
 const walSql = (pid: number) => `SELECT json_build_object('bytes',wal_bytes,'fpi',wal_fpi,'records',wal_records)
 FROM pg_stat_get_backend_wal(${pid});`;
+export const databaseIoSql = `SELECT json_build_object('hit',blks_hit,'read',blks_read,'tempFiles',temp_files,'tempBytes',temp_bytes)
+FROM pg_stat_database WHERE datname=current_database();`;
+type DatabaseIo = Record<'hit' | 'read' | 'tempFiles' | 'tempBytes', number>;
 const subtract = (before: number, after: number) => {
   const value = after - before;
   if (!Number.isSafeInteger(value) || value < 0) throw new Error('invalid statistics delta');
@@ -31,6 +39,7 @@ export interface Phase {
   rows: RowStats;
   writerWal: Wal;
   clusterWalBytes: number;
+  databaseIo?: DatabaseIo;
 }
 
 export function lifecycleTotals(phases: Phase[]) {
@@ -47,9 +56,10 @@ export async function beginPhase(writer: Session, observer: Session) {
   const collect = async () => {
     await observer.query('SELECT pg_stat_clear_snapshot();');
     const rows = JSON.parse(await observer.query(allTableStats)) as RowStats;
-    const wal = JSON.parse(await observer.query(walSql(pid))) as Wal;
+    const wal = requireWriterWal(JSON.parse(await observer.query(walSql(pid))) as Wal, 'backend', false);
     const lsn = await observer.query('SELECT pg_current_wal_insert_lsn();');
-    return { rows, wal, lsn };
+    const io = JSON.parse(await observer.query(databaseIoSql)) as DatabaseIo;
+    return { rows, wal, lsn, io };
   };
   const before = await collect();
   const started = performance.now();
@@ -58,9 +68,12 @@ export async function beginPhase(writer: Session, observer: Session) {
     await writer.query('SELECT pg_stat_force_next_flush();');
     const after = await collect();
     const clusterWalBytes = Number(await observer.query(`SELECT pg_wal_lsn_diff('${after.lsn}','${before.lsn}');`));
+    if (!Number.isSafeInteger(clusterWalBytes) || clusterWalBytes < 0) throw new Error('invalid cluster WAL window');
+    const databaseIo = Object.fromEntries((['hit', 'read', 'tempFiles', 'tempBytes'] as const)
+      .map(key => [key, subtract(before.io[key], after.io[key])])) as DatabaseIo;
     return { elapsedMs, rows: rowDelta(before.rows, after.rows),
-      writerWal: { bytes: subtract(before.wal.bytes, after.wal.bytes), fpi: subtract(before.wal.fpi, after.wal.fpi),
-        records: subtract(before.wal.records, after.wal.records) }, clusterWalBytes };
+      writerWal: requireWriterWal({ bytes: subtract(before.wal.bytes, after.wal.bytes), fpi: subtract(before.wal.fpi, after.wal.fpi),
+        records: subtract(before.wal.records, after.wal.records) }, 'phase', false), clusterWalBytes, databaseIo };
   };
 }
 

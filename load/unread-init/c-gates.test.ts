@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cMatrix, historicalPairs, pointId, useSnapshot, type CPoint } from './c-fixture.ts';
-import { compareOracles, cOrder, floors, holdGate, planGate, proportional, scorePoint, type CPair, type TrialMetrics } from './c-gates.ts';
+import { compareOracles, cOrder, floors, holdGate, planGate, proportional, requireOracles, scorePoint, type CPair, type TrialMetrics } from './c-gates.ts';
 import { gcVisits } from './c-gc.ts';
 import { cReadCells } from './c-reads.ts';
 import { lifecycleRoleKeys } from './c-lifecycle.ts';
 import { lookSchedule } from './paired-rules.ts';
 import { timedRoleKeys } from './runtime-role.ts';
 import { nextLook, type CResults } from './c-extension.ts';
+import { emptyReview } from './c-match-review.ts';
 
 const look = lookSchedule[0];
 const largest = cMatrix(false).find(p => p.lifecycle && p.stratum === 'original')!;
@@ -78,7 +79,7 @@ function pointPairs(point: CPoint, repetitions = 21): CPair[] {
         totals: { rows: enabled ? 1 : 100, writerWal, clusterWalBytes: 100 } } : undefined };
   };
   return Array.from({ length: repetitions === 21 ? 5 : 2 }, (_, repeat) =>
-    ({ repeat, order: cOrder(0, repeat), eager: trial(false), c: trial(true), differences: [] }));
+    ({ repeat, order: cOrder(0, repeat), eager: trial(false), c: trial(true), differences: [], review: emptyReview() }));
 }
 
 test('full scoring gates access, marks, GC, hold, WAL and both sender groups independently', () => {
@@ -159,6 +160,11 @@ test('oracle comparison requires every section even when both arms omit it', () 
       cases.push('returning/old-W/older', 'returning/old-W/newer');
     }
     if (point.stratum === 'mixed') cases.push('returning/counts', 'returning/projection', 'legacy/counts', 'legacy/projection');
+    if (point.stratum !== 'original') {
+      cases.push('returning/fixed-W/page');
+      if (point.stratum === 'mixed') cases.push('legacy/fixed-W/page');
+      cases.push(...cases.filter(c => c.endsWith('projection') || c.includes('old-W') || c.endsWith('/page')).map(c => `${c}/bounded`));
+    }
     const sections = stages.flatMap(stage => cases.map(section => `${stage}/${section}`));
     if (point.lifecycle) sections.push('lifecycle');
     const oracle = Object.fromEntries(sections.map(section => [section, [1, 2, 3]]));
@@ -183,6 +189,32 @@ test('scoring refuses missing or malformed serialized oracle differences', () =>
   for (const evidence of [incomplete, ...[null, {}, '', [0], [' '], Array(1)].map(differences => ({ ...pair, differences }))]) {
     assert.throws(() => scorePoint(largest, 0, [evidence as CPair, ...rest], look, 21), /oracle differences evidence/);
   }
+});
+
+test('missing evidence refuses scoring and unresolved review withholds extension even when statistics pass', () => {
+  const pairs = pointPairs(largest);
+  assert.throws(() => requireOracles(largest, {}), /missing oracle evidence/);
+  for (const category of ['temp', 'warnings', 'missingProof'] as const) {
+    const sample = structuredClone(pairs);
+    sample[0].review[category].push('synthetic outstanding review');
+    const score = scorePoint(largest, 0, sample, look, 21);
+    assert.match(score.evidence.reason, /synthetic outstanding review/);
+    assert.equal(score.verdict, 'inconclusive');
+    assert.equal(score.extendable, false);
+  }
+  const structural = structuredClone(pairs);
+  for (const arm of ['eager', 'c'] as const) structural[0][arm].reads[0].flags.push({
+    node: 'scan', kind: 'broad-rescan', detail: 'not bounded to page',
+  });
+  assert.equal(scorePoint(largest, 0, structural, look, 21).verdict, 'fail');
+  const missing = structuredClone(pairs);
+  missing[0].review.temp = undefined as unknown as string[];
+  assert.throws(() => scorePoint(largest, 0, missing, look, 21), /missing matched plan or lock review/);
+  const zero = structuredClone(pairs);
+  zero[0].eager.accessRows = 0;
+  const score = scorePoint(largest, 0, zero, look, 21);
+  assert.match(score.notEvaluated!, /nonpositive Eager denominator/);
+  assert.equal(score.extendable, false);
 });
 
 test('lifecycle scoring requires the exact scheduled probe count in each arm', () => {
@@ -216,7 +248,7 @@ test('refuse missing runtime role, switch, route and cell evidence, and keep reh
   wrongRoute[0].c.route.pointers = 0;
   assert.throws(() => scorePoint(largest, 0, wrongRoute, null, 3), /unexpected route/);
   pairs[0].eager.reads.pop();
-  assert.throws(() => scorePoint(largest, 0, pairs, null, 3), /bounded reads/);
+  assert.throws(() => scorePoint(largest, 0, pairs, null, 3), /missing or extra read cells/);
 });
 
 test('only eligible inconclusive points advance to the next frozen look', () => {

@@ -35,6 +35,8 @@ for (const phase of ['clone', 'seed', 'output']) {
     assert.equal(await superviseC(capture, ['blocked', phase, '1000'], 20_000, 7000, null, fakeCleanup(events)), 1);
     const manifest = JSON.parse(read('manifest.json'));
     assert.equal(manifest.outcome, 'cap-hit');
+    assert.equal(manifest.evaluation.status, 'INVALID');
+    assert.match(manifest.evaluation.reason, /wall-clock cap/);
     assert.equal(manifest.disposition, 'withheld');
     assert.equal(manifest.limit, 'timed arm');
     assert.equal(manifest.complete, false);
@@ -102,6 +104,43 @@ test('SQL timeout is classified by SQLSTATE and preserves the context', async t 
   assert.equal(failure.limit, 'SQL');
   assert.equal(failure.sqlstate, '55P03');
   assert.equal(failure.location.phase, 'initializer-access');
+  assert.deepEqual(failure.lastLockEvidence.activity, ['blocker']);
+  assert.deepEqual(failure.lastPlanEvidence.plan, ['last plan']);
+});
+
+for (const [mode, status, reason] of [
+  ['valid-fail', 'FAIL', 'GC lock bracket exceeds limit'],
+  ['invalid', 'INVALID', 'partial writer samples'],
+  ['not-evaluated', 'NOT EVALUATED', 'A/A readiness failed'],
+] as const) {
+  test(`supervisor persists ${status} with its reason and an incomplete manifest`, async t => {
+    const { capture, read } = sandbox(t);
+    assert.equal(await superviseC(capture, [mode, 'writer', '3000'], 20_000, 7000, null, fakeCleanup([])), 1);
+    const report = JSON.parse(read('manifest.json'));
+    assert.equal(report.complete, false);
+    assert.equal(report.evaluation.status, status);
+    assert.ok(report.evaluation.reason.includes(reason));
+  });
+}
+
+test('cleanup that cannot be verified leaves an INVALID manifest after completed collection', async t => {
+  const { capture, read } = sandbox(t);
+  const cleanup = { ...fakeCleanup([]), async removeContainer() { throw new Error('container still present'); } };
+  assert.equal(await superviseC(capture, ['rendezvous', 'sender', '3000'], 20_000, 7000, null, cleanup), 1);
+  const report = JSON.parse(read('manifest.json'));
+  assert.equal(report.complete, false);
+  assert.match(report.evaluation.reason, /container still present/);
+  assert.equal(report.evaluation.status, 'INVALID');
+});
+
+test('a worker completion IPC cannot promote missing output to complete', async t => {
+  const { capture, read } = sandbox(t);
+  assert.equal(await superviseC(capture, ['missing-output', 'writer', '3000'], 20_000, 7000, null, fakeCleanup([])), 1);
+  const report = JSON.parse(read('manifest.json'));
+  assert.equal(report.complete, false);
+  assert.equal(report.location.phase, 'finalize-output');
+  assert.equal(report.evaluation.status, 'INVALID');
+  assert.match(report.evaluation.reason, /cannot finalize results/);
 });
 
 test('a completed rendezvous leaves the measured wait within the arm cap', async t => {

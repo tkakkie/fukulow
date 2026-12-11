@@ -7,6 +7,9 @@ import { documents, type Plan } from './plans.ts';
 import { clockStart, clockEnd, timedSender } from './sender-timing.ts';
 import { captureRuntimeRole, type FunctionTracking } from './runtime-role.ts';
 import { enableFrontierTracking, frontierSnapshot } from './frontier-evidence.ts';
+import { collectLocks, type LockSample } from './c-lock-review.ts';
+import { databaseIoSql } from './c-accounting.ts';
+import type { RecordFailure } from './c-fail-fast.ts';
 
 type Stats=Record<string,Record<string,number>>;
 type BackendWal = { wal_bytes: number; wal_fpi: number; wal_records: number };
@@ -14,7 +17,7 @@ const stamp = (name: string) => `SELECT extract(epoch FROM clock_timestamp())*10
 
 export async function measureAccess(db: Database, name: string, writer: Session, p: Point, paired: boolean,
     tracking: FunctionTracking | null, tableStats = stats,
-    bounds?: { tx: ReturnType<typeof cProbeTransactions>; control: CControl; accessPhase?: string }) {
+    bounds?: { tx: ReturnType<typeof cProbeTransactions>; control: CControl; accessPhase?: string; fail?: RecordFailure }) {
   const send = db.open(name);
   const observer = db.open(name, 'postgres');
   try {
@@ -23,7 +26,11 @@ export async function measureAccess(db: Database, name: string, writer: Session,
       captureRuntimeRole(writer, 'writerReader', tracking), captureRuntimeRole(send, 'sender', tracking),
     ]);
     // Fail-closed RLS control before any context is supplied.
-    if(await writer.query('SELECT count(*) FROM channels;')!=='0')throw new Error('RLS missing-context failure');
+    const unscoped = await writer.query('SELECT count(*) FROM channels;');
+    if (unscoped !== '0') {
+      if (bounds?.fail && /^\d+$/.test(unscoped)) bounds.fail('RLS exposed Channels without scope', { unscoped });
+      throw new Error('RLS missing-context failure');
+    }
     const before=JSON.parse(await observer.query(tableStats)) as Stats;
     const frontierBefore = tracking === 'pl' ? await frontierSnapshot(observer) : undefined;
     const writerPid = paired ? Number(await writer.query('SELECT pg_backend_pid();')) : 0;
@@ -33,7 +40,8 @@ export async function measureAccess(db: Database, name: string, writer: Session,
       return wal;
     };
     const walBefore = paired ? await backendWal() : undefined;
-    const bufferBefore=JSON.parse(await observer.query(`SELECT json_build_object('hit',blks_hit,'read',blks_read) FROM pg_stat_database WHERE datname=current_database();`)) as {hit:number;read:number};
+    const bufferSql = bounds ? databaseIoSql : `SELECT json_build_object('hit',blks_hit,'read',blks_read) FROM pg_stat_database WHERE datname=current_database();`;
+    const bufferBefore=JSON.parse(await observer.query(bufferSql)) as {hit:number;read:number;tempFiles:number;tempBytes:number};
     const lsn=await observer.query('SELECT pg_current_wal_lsn();');
     const lockTimes = paired
       ? JSON.parse(await writer.query(`${begin}\n${stamp('before_lock')}${barrier(true)}\nSELECT json_build_array(:before_lock,extract(epoch FROM clock_timestamp())*1000);`)) as number[]
@@ -49,6 +57,8 @@ export async function measureAccess(db: Database, name: string, writer: Session,
       await new Promise(r=>setTimeout(r,2));
     }
     if(!observedWait)throw new Error('sender failed to reach grant barrier');
+    const reviewSamples: LockSample[] = [];
+    if (bounds) reviewSamples.push(await collectLocks(observer));
     bounds?.control.stage(bounds.accessPhase ?? 'single-channel-access');
     let finished=false;
     const statements=p.operation==='regrant'?[revoke,mutation(p)]:[mutation(p)];
@@ -61,9 +71,10 @@ export async function measureAccess(db: Database, name: string, writer: Session,
     const lockSamples:unknown[]=[];
     let lastEvidence = -Infinity;
     do {
-      lockSamples.push(JSON.parse(await observer.query(`SELECT json_build_object('at',clock_timestamp(),'activity',(SELECT json_agg(a) FROM (SELECT pid,application_name,state,wait_event_type,wait_event,pg_blocking_pids(pid) blockers FROM pg_stat_activity WHERE datname=current_database() AND application_name IN ('unread-grant','unread-sender')) a),'locks',(SELECT json_agg(l) FROM (SELECT pid,locktype,mode,granted,relation::regclass::text relation,classid,objid FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database())) l));`)));
+      if (bounds) reviewSamples.push(await collectLocks(observer));
+      else lockSamples.push(JSON.parse(await observer.query(`SELECT json_build_object('at',clock_timestamp(),'activity',(SELECT json_agg(a) FROM (SELECT pid,application_name,state,wait_event_type,wait_event,pg_blocking_pids(pid) blockers FROM pg_stat_activity WHERE datname=current_database() AND application_name IN ('unread-grant','unread-sender')) a),'locks',(SELECT json_agg(l) FROM (SELECT pid,locktype,mode,granted,relation::regclass::text relation,classid,objid FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database())) l));`)));
       if (bounds && performance.now() - lastEvidence >= 1000) {
-        bounds.control.evidence(lockSamples.at(-1));
+        bounds.control.evidence(reviewSamples.at(-1));
         lastEvidence = performance.now();
       }
       if(!finished)await new Promise(r=>setTimeout(r,10));
@@ -90,11 +101,15 @@ export async function measureAccess(db: Database, name: string, writer: Session,
       || holdMs.lower < 0 || holdMs.upper < holdMs.lower)) throw new Error('invalid #135 hold bracket');
     const deltas:Stats={};let rows=0;
     for(const table of Object.keys(before)){deltas[table]={};for(const key of ['insert','update','delete']){const n=after[table][key]-before[table][key];deltas[table][key]=n;rows+=n;}}
-    const bufferAfter=JSON.parse(await observer.query(`SELECT json_build_object('hit',blks_hit,'read',blks_read) FROM pg_stat_database WHERE datname=current_database();`)) as {hit:number;read:number};
-    const bufferWindow={hit:bufferAfter.hit-bufferBefore.hit,read:bufferAfter.read-bufferBefore.read};
+    const bufferAfter=JSON.parse(await observer.query(bufferSql)) as typeof bufferBefore;
+    const bufferWindow={hit:bufferAfter.hit-bufferBefore.hit,read:bufferAfter.read-bufferBefore.read,
+      ...(bounds && { tempFiles: bufferAfter.tempFiles - bufferBefore.tempFiles, tempBytes: bufferAfter.tempBytes - bufferBefore.tempBytes })};
     const walBytes=Number(await observer.query(`SELECT pg_wal_lsn_diff(pg_current_wal_lsn(),'${lsn}');`));
+    if (bounds && (![...Object.values(bufferWindow), walBytes].every(n => Number.isSafeInteger(n) && n >= 0))) {
+      throw new Error('invalid access buffers, temp I/O or cluster WAL window');
+    }
     return { latencyMs, senderMs, role, senderRole, frontier, deltas, rows, plans, bufferWindow, walBytes, observedWait,
-      lockSamples, writerWal, holdMs };
+      lockSamples: bounds ? reviewSamples : lockSamples, ...(bounds && { reviewSamples }), writerWal, holdMs };
   } catch (error) {
     bounds?.control.abort(error);
     // Closing the writer releases the barrier if the sender is still waiting.
