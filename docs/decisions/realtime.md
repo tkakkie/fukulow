@@ -54,22 +54,22 @@ Real-time delivery, admission, queues and timeouts. Writing rules and the other 
 
 ## Admission and timeouts
 
-- #196 B app pool caps the total at 100 to bound SQLx queue and memory within PostgreSQL capacity. Leave operator headroom. A 5 s acquire fits the 10 s work deadline. #388’s 1 s caused 500s under read overload.
-- #196 B keeps watermark permits at min(general, floor(B/2)), where B=min(16, P−ceil(P/5)) for total P. #1321 splits 20 into general 14, send preflight 2 and admitted 4. Four permits suffice at 3–5 ms per writer. Two preflight connections absorb the burst. Keep the total because lists are CPU-bound.
-- #196 B headroom is shared across general FIFO users. A starved Session check closes 1011 at 5 s. Four watermarks per Channel bound hot reconnects. #1321 isolates admitted send and Move from this contention.
-- #196 B sets session-level statement_timeout=10s and jit=off, bounding ordinary queries/locks. The 8 s transaction timeout stays below 10 s statement/lock limits. 5 s acquire plus 8 s transaction wait can exhaust 10 s app work budget with unknown outcome (#135).
-- #196 B startup parameters replace after_connect round trips without role settings, preserving db-roles.sql and frozen #153 manifest/base arm.
-- #196 B binds -> checks Session settings -> serves to preserve #426's reviewed baseline patch. Failure exits without serving. TCP listen alone cannot indicate readiness.
-- #196 B leaves RLS context local, session statement timeout across transactions, cleanup at 1 s and statement/COMMIT timeout uncertain (#135). #1321 saves acquisitions by reusing checkouts after confirmed cleanup.
-- #196 B migrations disable statement/transaction timeouts on the discarded connection for long DDL, retaining the 5 s lock timeout. Never return its settings to the pool, including failure/cancellation.
-- #88/#194 B bounds one-shot migration lock waits, including SQLx advisory, to 5 s to avoid queued DDL stalls. Fail before listening with no automatic retry.
-- #156/#158 wait for admission outside the pool after authorization (1 s watermark, 30 s send). A checkout precedes the COMMIT barrier, which bounds transaction locks and can leave up to 8 s of backend work after abandonment. Try-lock caused contention failures and reconnect churn.
-- #158/#1321 hold Channel and global permits through COMMIT/ROLLBACK. Detach on interrupted cleanup and release the connection before its permits. Work after COMMIT uses general only after admitted release.
-- #161/#178 reserve 256 send waiters per Organization/Channel and 2,048 overall before spawn. One Organization can fill the shared queue. Smaller caps raised refusals, larger ones roughly doubled accepted/delivery latency without capacity benefit. RSS did not decide.
-- #161: queue-cap rejection and 30 s expiry jitter Retry-After, as do #1321's pre-charge acquire timeouts. Receipt lookups after settlement, at the limiter cap or after rollback keep 500 on timeout because a send may have charged or committed. A charged unknown outcome keeps its one free retry.
-- A dropped connection or response timeout leaves persistence uncertain. Detached work may still run for 30 s + 10 s. Retry with the same key (#158/#161).
-- Admit Channel lists before their snapshot checkout to bound general-pool contention. Scope caps and rotation preserve queue access under a hot Organization or Member. Record handoffs under the queue mutex so cancellation can pass on a grant before the waiter wakes. [#1321](https://github.com/tkakkie/fukulow/issues/1321)
-- #198 B keeps fixed, entity-free 60 s admission counts, including #1321's `send_preflight_pool` for pre-charge refusals. Each pool reports at 1 s. #1302 watermark timing rides the general sample.
+- #196 B app pool caps at 100 for SQLx queue/memory and operator headroom. A 5 s acquire fits the 10 s deadline. #388’s 1 s caused overload 500s.
+- #196 B keeps watermark permits at min(general, floor(B/2)), B=min(16, P−ceil(P/5)), total P. #1321 splits 20 as 14/2/4 (general/preflight/admitted). Four cover 3–5 ms writes. Two absorb bursts. Lists are CPU-bound.
+- #196 B headroom is shared by general FIFO. Session checks time out at 5 s with 1011. Four Channel watermarks limit reconnects. #1321 isolates admitted Send/Move.
+- #196 B sets session-level statement_timeout=10s and jit=off. Transaction timeout 8 s stays below statement/lock limits. Acquire 5 s plus transaction 8 s can exceed the app deadline, leaving unknown outcome (#135).
+- #196 B startup parameters skip after_connect round trips and preserve role SQL and #153 pins.
+- #196 B checks Session settings after bind to preserve #426. Failure exits before serving. Listen is insufficient for readiness.
+- #196 B leaves RLS local, session statement timeouts, 1 s cleanup and uncertain statement/COMMIT timeouts (#135). #1321 reuses confirmed-clean checkouts.
+- #196 B migrations disable statement/transaction timeouts for long DDL, keeps 5 s lock waits and discards the connection on every exit.
+- #88/#194 B bounds one-shot migration lock waits, including SQLx advisory, at 5 s to avoid queued DDL stalls. Fail before listen without retry.
+- #156/#158 admit after auth outside the pool (watermark 1 s, Send 30 s). Checkout precedes the barrier, bounding abandoned backend work at 8 s. Try-lock caused contention and reconnect churn.
+- #158/#1321 hold Channel/global permits through cleanup. Detach on interruption. Release checkout before permits, and both before general-pool work.
+- #161/#178 reserve before spawn: 256/Channel per Organization, 2,048 shared. One Organization can fill the queue. Smaller caps raised refusals, larger doubled tails without more capacity. RSS did not decide.
+- #161: queue-cap rejection and 30 s expiry jitter Retry-After, as do #1321 pre-charge acquire timeouts. Receipt lookup timeout after settlement, at limiter cap or after rollback stays 500 (charge/COMMIT possible). Charged unknown keeps one free retry.
+- A dropped connection or response timeout leaves work running up to 30 s + 10 s. Retry the same key (#158/#161).
+- Lists admit before checkout. Scope caps/rotation protect cold Organizations/Members. Track grants under the queue lock to transfer on cancellation. [#1321](https://github.com/tkakkie/fukulow/issues/1321)
+- #198 B emits fixed entity-free admission counts at 60 s, including #1321 pre-charge `send_preflight_pool`. Pools report at 1 s, #1302 watermark on general.
 - [#199](https://github.com/tkakkie/fukulow/issues/199) retains four Channel watermarks. Cap two lost ~31% throughput and raised recovery admission closes ~45% without significant 10k recovery benefit. Two stuck Channels can use all eight slots and cause other-Organization subscribe 1011. #213 defers fairness until real cross-tenant impact.
 - #212 follows up handshake admission, listen backlog and accept pacing. #199 local recovery was handshake-bound and proves no production 10k capacity. #195 owns jitter.
 - #196 A caps 32 sockets/Account across Organizations/Sessions and 12,000 globally (10k +20%). Account cap and budget checked first under one lock, without occupying global slot on refusal. Before any control DB work charge text/binary frames to socket burst 300/refill 4 per second and Account burst 600/refill 8 per second, sized for one/two 256-Channel bootstraps. Reconnect preserves Account budget. Exhaustion closes 4029 and clients back off as after 1011. Socket-cap and empty Account-budget refusals at upgrade return 503 socket_limit with random 1–5 s Retry-After to avoid upgrade storms, with one auth query still required.

@@ -48,6 +48,7 @@ pub enum MessageError {
     LimiterSaturated,
     Internal(InternalError),
     DmDatabase(sqlx::Error),
+    SendOutcomeUnknown,
     ReplayedFailure,
 }
 
@@ -57,7 +58,7 @@ impl MessageError {
         // retry decision even now that the original cause is retained.
         match self {
             Self::Internal(error) => !super::commit::definitely_rolled_back(error),
-            Self::DmDatabase(_) => true,
+            Self::DmDatabase(_) | Self::SendOutcomeUnknown => true,
             _ => false,
         }
     }
@@ -101,6 +102,7 @@ impl MessageError {
             Self::SendAdmissionUnavailable
             | Self::Internal(_)
             | Self::DmDatabase(_)
+            | Self::SendOutcomeUnknown
             | Self::PreparationFailed
             | Self::ReplayedFailure => Self::ReplayedFailure,
         }
@@ -192,7 +194,7 @@ impl IntoResponse for MessageError {
                 crate::observability::internal_failure("other", "send_preparation");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal error")
             }
-            Self::ReplayedFailure => {
+            Self::ReplayedFailure | Self::SendOutcomeUnknown => {
                 crate::observability::internal_failure("other", "send_replay");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal error")
             }
