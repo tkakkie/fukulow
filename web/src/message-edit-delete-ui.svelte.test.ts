@@ -80,6 +80,8 @@ describe('Edit and Delete UI components (#287)', () => {
         props: {
           state: {
             open: true,
+            conversation: null,
+            scope: null,
             input: 'edited',
             submittedQuery: 'edited',
             status: 'results',

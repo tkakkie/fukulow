@@ -34,6 +34,7 @@
     resolveMainTimelineFocusStatus,
   } from './topic-summary-focus'
   import type { membersAdapter } from './members.svelte'
+  import SearchBar from './SearchBar.svelte'
   import type { SearchSource } from './search-source'
   import { watchWorkspaceAuthors } from './workspace-authors'
   import {
@@ -177,6 +178,14 @@
     getOrganizationId: () => currentOrganizationId,
     isOrganizationUnavailable: () => organizationUnavailable,
     getSearchSource: () => searchSource,
+    getConversation: () => {
+      if (!selected || route?.organizationId !== currentOrganizationId || route.channelId !== selected.id ||
+        organizationUnavailable || currentChannel?.revoked || currentTimeline?.status === 'unavailable') return null
+      if (selected.kind === 'dm' || isKnownChannel(selected.id) || startupHeader || currentTimeline?.status === 'ready') {
+        return { id: selected.id, kind: selected.kind }
+      }
+      return null
+    },
     getChannelsState: () => s,
     getDmRows: () => dmState?.rows,
     isDm: (id) => isDm(id),
@@ -452,6 +461,7 @@
   let replyPanelRef = $state<{ quoteMessage(message: Message): boolean; insertMention(memberId: string): boolean } | null>(null)
   let searchInputRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
   let channelListSearchInputRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
+  let panelSearchInputRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
   let searchResultsHeadingRef = $state<HTMLElement | null>(null)
   let savedHeadingRef = $state<HTMLElement | null>(null)
   let panelToggleBtn = $state<HTMLButtonElement | null>(null)
@@ -1249,9 +1259,9 @@
     return focusIfVisible(document.getElementById(currentSkipTargetId))
   }
 
-  function handleSubmitSearch(value: string, origin: 'main' | 'channel-list') {
+  function handleSubmitSearch(value: string, origin: 'main' | 'channel-list' | 'panel') {
     if (!workspaceSearch.submit(value)) return
-    if (origin === 'channel-list' && value.trim().length > 0) {
+    if (origin !== 'main' && searchOpen) {
       void tick().then(() => {
         if (!focusTarget(searchInputRef)) focusTarget(searchResultsHeadingRef)
       })
@@ -1261,6 +1271,7 @@
   function handleCloseSearch() {
     workspaceSearch.close()
     void tick().then(() => {
+      if (isPhone && effectiveMobileLevel === 'panel' && focusIfVisible(panelSearchInputRef)) return
       const target =
         isPhone && !route?.channelId
           ? channelListSearchInputRef
@@ -1537,7 +1548,7 @@
           canTogglePanel,
           getLayerState: () => ({
             drawerOpen,
-            panelOpen,
+            panelOpen: panelOpen && !(isPhone && searchOpen),
             searchOpen,
             messageRowFocused: Boolean(
               typeof document !== 'undefined' && document.activeElement?.closest('.ui-message-row'),
@@ -1632,6 +1643,7 @@
       searchInput={searchState?.input ?? ''}
       {searchOpen}
       searchDisabled={organizationUnavailable || !currentOrganizationId}
+      searchScopeState={searchState}
       channelListStatus={s.status}
       channelListTimedOut={announcementView.channelListTimedOut}
       sectionsReconnecting={Boolean(sectionsState?.reconnecting)}
@@ -1664,6 +1676,7 @@
       bind:searchInputRef={channelListSearchInputRef}
       {onselectorganization}
       onsearchinput={(value) => workspaceSearch.setInput(value)}
+      onsearchscopechange={workspaceSearch.selectScope}
       onsearchsubmit={(value) => handleSubmitSearch(value, 'channel-list')}
       onretrychannels={() => {
         announcements.resetChannelListTimeout()
@@ -1743,6 +1756,7 @@
       bind:topicInputRef={mainTopicInputRef}
       bind:timelineRef={mainTimelineRef}
       onsearchinput={(value) => workspaceSearch.setInput(value)}
+      onsearchscopechange={workspaceSearch.selectScope}
       onsearchsubmit={(value) => handleSubmitSearch(value, 'main')}
       onclosesearch={handleCloseSearch}
       onopensearchresult={(target) => workspaceSearch.openSearchResult(target)}
@@ -1802,6 +1816,18 @@
         }}
         onclose={closePanel}
       >
+        {#if isPhone && searchState && !organizationUnavailable}
+          <div class="panel-search">
+            <SearchBar
+              value={searchState.input}
+              scopeState={searchState}
+              bind:inputRef={panelSearchInputRef}
+              oninput={workspaceSearch.setInput}
+              onscopechange={workspaceSearch.selectScope}
+              onsubmit={(value) => handleSubmitSearch(value, 'panel')}
+            />
+          </div>
+        {/if}
         <WorkspacePanelContent
           mode={route?.panel?.startsWith('reply:') ? 'reply' : 'tabs'}
           activeTab={activePanelTab}
@@ -2103,6 +2129,10 @@
 
   /* < 600px (phone): one screen at a time, bottom tab bar only at channels level (docs/ui.md §3) */
   @media (width < 600px) {
+    .panel-search {
+      margin-bottom: var(--space-8);
+    }
+
     .workspace,
     .workspace[data-panel-open='true'] {
       grid-template-columns: minmax(0, 1fr);
