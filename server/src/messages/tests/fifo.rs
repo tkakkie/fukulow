@@ -87,6 +87,7 @@ async fn fifo_orders_writers(pool: PgPool) {
             .await
         });
         queued.push((task, status, seq_field));
+        // FIFO depth confirms each handoff before starting the next HTTP writer.
         eventually(WAIT, || delivery.fifo_depth() == queued.len()).await;
     }
     let cold_send = sent(&app, &token, cold, input(Uuid::new_v4(), "Cold Channel")).await;

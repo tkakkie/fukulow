@@ -8,6 +8,7 @@ use crate::messages::admission::GLOBAL_QUEUE_CAP;
 const BUCKETS_US: [u64; 8] = [
     100, 1_000, 5_000, 10_000, 50_000, 100_000, 1_000_000, 10_000_000,
 ];
+const TURN_BUCKETS: [u64; 4] = [1, 4, 16, 64];
 
 #[derive(Default)]
 struct Histogram {
@@ -17,16 +18,16 @@ struct Histogram {
 
 impl Histogram {
     fn record(&mut self, elapsed: Duration) {
-        let micros = elapsed.as_nanos().div_ceil(1_000) as u64;
+        let micros = u64::try_from(elapsed.as_nanos().div_ceil(1_000)).unwrap_or(u64::MAX);
         let bucket = BUCKETS_US.partition_point(|edge| *edge < micros);
-        self.buckets[bucket] += 1;
-        self.sum_us += micros;
+        self.buckets[bucket] = self.buckets[bucket].saturating_add(1);
+        self.sum_us = self.sum_us.saturating_add(micros);
     }
 
     fn emit(&self, sequence: u64, kind: &'static str) {
-        let mut sum = 0;
+        let mut sum = 0_u64;
         let b = self.buckets.map(|count| {
-            sum += count;
+            sum = sum.saturating_add(count);
             sum
         });
         tracing::info!(target: "fukulow", parent: None, event = "send_fifo_latency", version = 1,
@@ -56,6 +57,7 @@ impl Sample {
         self.wait.record(elapsed);
     }
 
+    // The turn includes preparation and admission through permit release.
     pub(super) fn record_hold(&mut self, elapsed: Duration) {
         self.hold.record(elapsed);
     }
@@ -63,26 +65,41 @@ impl Sample {
     pub(super) fn record_turn(&mut self, key: Key) {
         let space = self.turns.len() < GLOBAL_QUEUE_CAP;
         match self.turns.entry(key) {
-            std::collections::hash_map::Entry::Occupied(mut entry) => *entry.get_mut() += 1,
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                *entry.get_mut() = entry.get().saturating_add(1);
+            }
             std::collections::hash_map::Entry::Vacant(entry) if space => {
                 entry.insert(1);
             }
-            _ => self.other_turns += 1,
+            _ => self.other_turns = self.other_turns.saturating_add(1),
         }
     }
 
     pub(super) fn emit(&self, sequence: u64, depth: usize, elapsed: Duration) {
+        // Channel counts and the maximum cover tracked Channels. Excess turns
+        // still contribute to the total and are visible in other_turns.
+        let mut turns_total = self.other_turns;
+        let mut turns_max_channel = 0;
+        let mut channels = [0_u64; TURN_BUCKETS.len() + 1];
+        for &turns in self.turns.values() {
+            turns_total = turns_total.saturating_add(turns);
+            turns_max_channel = turns_max_channel.max(turns);
+            let bucket = TURN_BUCKETS.partition_point(|edge| *edge < turns);
+            channels[bucket] = channels[bucket].saturating_add(1);
+        }
+        let span = tracing::info_span!(target: "fukulow", parent: None, "aggregates");
+        let _entered = span.enter();
         tracing::info!(target: "fukulow", parent: None, event = "send_fifo_depth", version = 1,
-            sample_sequence = sequence, sample_elapsed_ms = elapsed.as_millis() as u64,
+            sample_sequence = sequence, sample_elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
             depth, depth_peak = self.depth_peak,
-            other_turns = self.other_turns,
+            active_channels = self.turns.len(), turns_total, turns_max_channel, other_turns = self.other_turns,
+            channels_1_turn = channels[0], channels_2_to_4_turns = channels[1], channels_5_to_16_turns = channels[2],
+            channels_17_to_64_turns = channels[3], channels_over_64_turns = channels[4],
         );
         self.wait.emit(sequence, "wait");
         self.hold.emit(sequence, "hold");
-        for ((organization, channel), turns) in &self.turns {
-            tracing::info!(target: "fukulow", parent: None, event = "send_fifo_turns", version = 1,
-                sample_sequence = sequence, organization = %organization, channel = %channel, turns,
-            );
-        }
     }
 }
+
+#[cfg(test)]
+mod tests;

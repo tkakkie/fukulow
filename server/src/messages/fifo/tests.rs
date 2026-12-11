@@ -1,4 +1,26 @@
 use super::*;
+use crate::messages::delivery::Delivery;
+use std::task::{Context, Poll, Waker};
+
+#[tokio::test(start_paused = true)]
+async fn fifo_handoff_preserves_order_when_second_writer_polls_first() {
+    let mut delivery = Delivery::default();
+    delivery.enable_send_fifo();
+    let admission = delivery.admission();
+    let (org, channel) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut first = admission.reserve_send(org, channel).unwrap();
+    let mut second = admission.reserve_send(org, channel).unwrap();
+    let _first_work = delivery.handoff_writer(&mut first);
+    let _second_work = delivery.handoff_writer(&mut second);
+
+    let mut second = std::pin::pin!(second.acquire());
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(second.as_mut().poll(&mut cx).is_pending());
+    let first = first.acquire().await.unwrap();
+    assert!(second.as_mut().poll(&mut cx).is_pending());
+    drop(first);
+    assert!(matches!(second.poll(&mut cx), Poll::Ready(Ok(_))));
+}
 
 #[tokio::test(start_paused = true)]
 async fn fifo_expires_queued_tickets_at_their_original_deadlines() {

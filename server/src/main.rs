@@ -224,9 +224,9 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
         (Some(receipt_expiry), true),
         (Some(unread_snapshot_gc), true),
         (Some(reclamation), true),
+        (state.message_delivery.spawn_send_fifo_sampler(), false),
         (Some(metrics), false),
         (Some(pool_metrics), false),
-        (state.message_delivery.spawn_send_fifo_sampler(), false),
     ];
     let completed = fukulow_server::serve(
         listener.tap_io(move |stream| measurement_listener::apply(stream, config.send_buffer)),

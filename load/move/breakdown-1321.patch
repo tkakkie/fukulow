@@ -58,41 +58,31 @@ index a5296798..971d6a69 100644
      let mut sender_visible = false;
      for (id, revision, role) in members {
 diff --git a/server/src/messages/admission.rs b/server/src/messages/admission.rs
-index 09fcdfb8..afb78ee9 100644
+index 09fcdfb8..98fe079e 100644
 --- a/server/src/messages/admission.rs
 +++ b/server/src/messages/admission.rs
-@@ -1,6 +1,6 @@
- use super::MessageError;
+@@ -2,5 +2,5 @@
  use crate::observability::{
 -    Admission as Rejection, admission,
 +    Admission as Rejection, admission, send_breakdown,
      watermark_timing::{Caller, Outcome, Scope, Timer},
  };
  use crate::{database::InternalError, lock_ignoring_poison};
-@@ -123,6 +123,8 @@ struct Permit {
+@@ -123,5 +123,7 @@ struct Permit {
      slots: Option<Arc<Slots>>,
      channel: Option<OwnedSemaphorePermit>,
-     global: Option<OwnedSemaphorePermit>,
 +    channel_timing: Option<send_breakdown::Phase>,
 +    global_timing: Option<send_breakdown::Phase>,
+     global: Option<OwnedSemaphorePermit>,
  }
  
- pub(super) struct SendPermit(Permit);
-@@ -135,11 +137,13 @@ impl SendPermit {
+@@ -135,4 +137,5 @@ impl SendPermit {
      pub(super) async fn checkout(
          self,
      ) -> Result<(crate::database::Checkout, CheckedOutSendPermit), sqlx::Error> {
-+        let phase = send_breakdown::phase("writer_checkout");
++        let _phase = send_breakdown::phase("writer_checkout");
          let connection = crate::database::acquire_from(
-             &self.0.admission.send_admitted,
-             crate::database::PoolKind::SendAdmitted,
-         )
-         .await?;
-+        drop(phase);
-         Ok((connection, CheckedOutSendPermit { _permit: self.0 }))
-     }
- }
-@@ -318,6 +322,8 @@ impl Admission {
+@@ -318,6 +321,8 @@ impl Admission {
              slots: Some(slots),
              channel: None,
              global: None,
@@ -101,7 +91,7 @@ index 09fcdfb8..afb78ee9 100644
          }
      }
  }
-@@ -339,6 +345,7 @@ impl Permit {
+@@ -339,6 +344,7 @@ impl Permit {
          } else {
              Rejection::WatermarkChannel
          };
@@ -109,7 +99,7 @@ index 09fcdfb8..afb78ee9 100644
          let acquired = acquire(
              self.channel_slots(send)?,
              deadline,
-@@ -353,7 +360,11 @@ impl Permit {
+@@ -353,7 +359,11 @@ impl Permit {
              self.admission
                  .record_watermark_event(self.key.0, self.key.1, "channel_rejection");
          }
@@ -121,7 +111,7 @@ index 09fcdfb8..afb78ee9 100644
          Ok(())
      }
  
-@@ -373,6 +384,7 @@ impl Permit {
+@@ -373,6 +383,7 @@ impl Permit {
          } else {
              Rejection::WatermarkGlobal
          };
@@ -129,7 +119,7 @@ index 09fcdfb8..afb78ee9 100644
          let acquired = acquire(global, deadline, rejection, caller, Scope::Global).await;
          #[cfg(test)]
          if !send && acquired.is_err() {
-@@ -380,7 +392,11 @@ impl Permit {
+@@ -380,7 +391,11 @@ impl Permit {
              self.admission
                  .record_watermark_event(self.key.0, self.key.1, "global_rejection");
          }
@@ -141,7 +131,7 @@ index 09fcdfb8..afb78ee9 100644
          Ok(())
      }
  }
-@@ -412,7 +428,13 @@ async fn acquire(
+@@ -412,7 +427,13 @@ async fn acquire(
  
  impl Drop for Permit {
      fn drop(&mut self) {
@@ -360,7 +350,7 @@ index 5e847c50..6877c5ca 100644
              state.pool.clone(),
              organization_id,
 diff --git a/server/src/messages/send/preparation.rs b/server/src/messages/send/preparation.rs
-index 5f4780e6..4ab39718 100644
+index 5f4780e6..25d18fb0 100644
 --- a/server/src/messages/send/preparation.rs
 +++ b/server/src/messages/send/preparation.rs
 @@ -17,7 +17,10 @@ use super::super::{
@@ -385,20 +375,16 @@ index 5f4780e6..4ab39718 100644
              #[cfg(test)]
              {
                  super::super::tests::search::terms_extracted(input.client_message_id);
-@@ -193,10 +198,11 @@ impl Preparation {
+@@ -193,4 +198,8 @@ impl Preparation {
                  _work: work.enter(),
              },
          );
 +        let timing = send_breakdown::capture();
++        let prepare = move |stopped: &AtomicBool| {
++            send_breakdown::blocking(timing, || prepare(stopped))
++        };
          let job = tokio::task::spawn_blocking(move || {
-             let (worker, retained) = scheduled;
-             let _worker = worker;
--            let payload = prepare(&check)?;
-+            let payload = send_breakdown::blocking(timing, || prepare(&check))?;
-             (!check.load(Relaxed)).then_some(Prepared { payload, retained })
-         });
-         let _cancel = CancelJob {
-@@ -211,7 +217,11 @@ impl Preparation {
+@@ -211,7 +220,11 @@ impl Preparation {
  
  fn extract(body: &str, cancelled: &AtomicBool) -> Option<Terms> {
      let stopped = || cancelled.load(Relaxed);

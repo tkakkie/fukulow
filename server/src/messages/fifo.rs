@@ -90,7 +90,7 @@ impl Dispatcher {
         let mut last = Instant::now();
         let mut ticks = tokio::time::interval_at(last + interval, interval);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut sequence = 0;
+        let mut sequence = 0_u64;
         loop {
             ticks.tick().await;
             let now = Instant::now();
@@ -101,7 +101,7 @@ impl Dispatcher {
                 queue.sample.observe_depth(depth);
                 (sample, depth)
             };
-            sequence += 1;
+            sequence = sequence.saturating_add(1);
             sample.emit(sequence, depth, now - last);
             last = now;
         }

@@ -19,26 +19,24 @@ index d4aad1e4..9ac41c04 100644
      let pool = state.pool.clone();
      let send_preflight = state.send_preflight_pool.clone();
 diff --git a/server/src/messages/admission.rs b/server/src/messages/admission.rs
-index 55993a89..b864e2d3 100644
+index 09fcdfb8..5c3cd539 100644
 --- a/server/src/messages/admission.rs
 +++ b/server/src/messages/admission.rs
-@@ -103,6 +103,7 @@ impl Drop for SendWaiter {
-     fn drop(&mut self) {
+@@ -104,5 +104,6 @@ impl Drop for SendWaiter {
          let mut queued = lock_ignoring_poison(&self.admission.queued);
          queued.total -= 1;
 +        crate::topic_send_timing::queue(false);
          if let Some(count) = queued.channels.get_mut(&self.key) {
              *count -= 1;
              if *count == 0 {
-@@ -123,6 +124,8 @@ struct Permit {
+@@ -123,5 +124,7 @@ struct Permit {
      slots: Option<Arc<Slots>>,
      channel: Option<OwnedSemaphorePermit>,
-     global: Option<OwnedSemaphorePermit>,
 +    timing_send: Option<Arc<crate::topic_send_timing::Send>>,
 +    timing_has_channel: bool,
+     global: Option<OwnedSemaphorePermit>,
  }
 
- pub(super) struct SendPermit(Permit);
 @@ -224,6 +227,7 @@ impl Admission {
          let scope = if queued.total >= GLOBAL_QUEUE_CAP {
              Some(Rejection::SendGlobalQueue)
@@ -123,7 +121,7 @@ index 90484c93..a62d1c94 100644
          Ok(())
      }
 diff --git a/server/src/messages/send.rs b/server/src/messages/send.rs
-index 392e53bc..47d64888 100644
+index 5e52bcf3..bac8bd32 100644
 --- a/server/src/messages/send.rs
 +++ b/server/src/messages/send.rs
 @@ -52,6 +52,26 @@ pub async fn send_message(
@@ -153,14 +151,12 @@ index 392e53bc..47d64888 100644
  ) -> Result<Response, MessageError> {
      let Path((_, channel_id)) = path.map_err(|_| MessageError::InvalidInput)?;
      input.validate()?;
-@@ -134,6 +154,7 @@ pub async fn send_message(
+@@ -132,4 +152,5 @@ pub async fn send_message(
+     lead.charge()?;
      #[cfg(test)]
      limiter::charged(input.client_message_id).await;
-     let admission = state.message_delivery.admission();
 +    let _ = crate::topic_send_timing::SEND.try_with(|send| send.before_reserve());
-     let waiter = match admission.reserve_send(organization_id, channel_id) {
-         Ok(waiter) => waiter,
-         Err(refusal) => {
+     let admission = state.message_delivery.admission();
 @@ -155,7 +176,8 @@ pub async fn send_message(
      };
      #[cfg(test)]
