@@ -15,12 +15,12 @@ export async function collectDiagnosticArm(context: Context, profile: Scale, siz
   const watched = watchedRelations(stack);
   const slots = blockSlots(profile, size, operation, true);
   const rate = profile.writes[size].rate;
-  const {before, after, start, end, result, images} = await withDiagnosticWal(stack.db, signal, async (armSignal, check) => {
+  const {before, after, start, end, result, images} = await withDiagnosticWal(stack.db, signal, async (armSignal, beforeInspection) => {
     const arm = {...context, signal: armSignal};
     const before = snapshot(stack, watched), start = elapsedWall();
     const result = await fixed(arm, sender(arm), slots, size, {[operation]: rate}, slots.length * 1000 / rate);
     const after = snapshot(stack, watched), end = elapsedWall();
-    await check();
+    await beforeInspection();
     const images = await exactFullPageImages(before.lsn, after.lsn, sql => diagnosticSql(stack.db, sql, armSignal, 120_000));
     return {before, after, start, end, result, images};
   });

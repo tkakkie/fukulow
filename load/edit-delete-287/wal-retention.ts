@@ -2,15 +2,14 @@ import { execFile, spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { freeBytes } from '../harness-core/host.ts';
 import { waitReady } from '../harness-core/postgres.ts';
 import type { RunStack } from './stack.ts';
+import { checkWalDisk } from './wal-disk.ts';
 
 const exec = promisify(execFile);
 const slot = 'ed287_diagnostic';
 const walLimitGiB = 4;
 const GiB = 1024 ** 3;
-const requiredFreeGiB = 8;
 const cap = `${walLimitGiB}GB`;
 const psql = ['psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-U', 'fukulow', '-d', 'fukulow'];
 
@@ -78,16 +77,13 @@ async function withSlot<T>(container: string, signal: AbortSignal, work: () => P
 }
 
 export async function withDiagnosticWal<T>(container: string, signal: AbortSignal,
-  work: (armSignal: AbortSignal, check: () => Promise<void>) => Promise<T>) {
-  const {stdout} = await exec('docker', ['exec', container, 'sh', '-ec', 'df -Pk "$PGDATA/pg_wal"'], {signal, timeout: 10_000});
-  const free = freeBytes(stdout);
-  if (free < requiredFreeGiB * GiB)
-    throw new Error(`Diagnostic WAL requires ${requiredFreeGiB} GiB free on the database filesystem; ${(free / GiB).toFixed(1)} GiB available`);
+  work: (armSignal: AbortSignal, beforeInspection: () => Promise<void>) => Promise<T>) {
+  await checkWalDisk(container, signal);
+  const stop = new AbortController();
+  const armSignal = AbortSignal.any([signal, stop.signal]);
 
-  return withSlot(container, signal, async () => {
-    const stop = new AbortController();
-    const armSignal = AbortSignal.any([signal, stop.signal]);
-    const check = async () => {
+  return withSlot(container, armSignal, async () => {
+    const checkRetainedWal = async () => {
       const state = await diagnosticSql(container, `SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), restart_lsn), wal_status
         FROM pg_replication_slots WHERE slot_name = '${slot}'`, armSignal);
       const [bytes, status] = state.split('|');
@@ -96,19 +92,24 @@ export async function withDiagnosticWal<T>(container: string, signal: AbortSigna
       if (!/^\d+$/.test(bytes) || (status !== 'reserved' && status !== 'extended'))
         throw new Error(`Diagnostic slot no longer reserves WAL (${status || 'slot missing'})`);
     };
-    await check();
+    const beforeInspection = async () => {
+      await checkRetainedWal();
+      await checkWalDisk(container, armSignal);
+      armSignal.throwIfAborted();
+    };
+    await checkRetainedWal();
     const monitor = (async () => {
       try {
         while (!armSignal.aborted) {
           await delay(1000, undefined, {signal: armSignal});
-          await check();
+          await Promise.all([checkRetainedWal(), checkWalDisk(container, armSignal)]);
         }
       } catch (error) {
         if (!armSignal.aborted) stop.abort(error);
       }
     })();
     try {
-      const result = await work(armSignal, check);
+      const result = await work(armSignal, beforeInspection);
       armSignal.throwIfAborted();
       return result;
     } catch (error) {
