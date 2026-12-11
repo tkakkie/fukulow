@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
+import { parseEnv } from 'node:util'
 import type { components } from '../web/src/api-schema.d.ts'
 import { poll, run } from './compose-harness.ts'
 import { buildBundle } from './release-bundle.ts'
@@ -55,6 +56,45 @@ function composeFor(bundle: Bundle, envFile: string): Compose {
     '-f', 'compose.trial.yml', ...args], bundle.cwd)
 }
 
+function checkStartupFailures(image: string, parent: string, config: string) {
+  const settings = parseEnv(config)
+  const secrets = ['FUKULOW_SETUP_TOKEN', 'POSTGRES_PASSWORD', 'POSTGRES_APP_PASSWORD'].map(name => {
+    const value = settings[name]
+    assert.ok(value, `init must generate ${name}`)
+    return value
+  })
+  // Compose requires the setup token during interpolation. Start the image directly to test the server's error.
+  const standalone = `${config}\nDATABASE_URL=postgres://fukulow_app:${settings.POSTGRES_APP_PASSWORD}@db:5432/fukulow\n`
+  const checks = [
+    {
+      name: 'missing-setup-token',
+      env: standalone.replace(/^FUKULOW_SETUP_TOKEN=.*\n/m, ''),
+      diagnostic: 'FUKULOW_SETUP_TOKEN is missing: run `fukulow-server init` for Compose or set a private, random, nonblank UTF-8 token',
+    },
+    {
+      name: 'invalid-cookie-setting',
+      env: `${standalone}FUKULOW_COOKIE_SECURE=maybe\n`,
+      diagnostic: 'FUKULOW_COOKIE_SECURE must be true or false',
+    },
+  ]
+  for (const { name, env: testEnv, diagnostic } of checks) {
+    console.log(`Check startup failure: ${name}`)
+    const path = join(parent, `${name}.env`)
+    writeFileSync(path, testEnv, { mode: 0o600 })
+    const container = docker(['create', '--read-only', '--network', 'none', '--log-driver', 'none', '--env-file', path, image])
+    try {
+      const { stdout, stderr } = run('docker', ['start', '--attach', container], {
+        env, timeout: 30_000, acceptStatus: status => status === 1,
+      })
+      const output = stdout + stderr
+      assert.ok(secrets.every(secret => !output.includes(secret)), `${name}: startup output contains a secret from .env`)
+      assert.ok(output.includes(diagnostic), `${name}: expected startup diagnostic: ${diagnostic}`)
+    } finally {
+      docker(['rm', '--force', container])
+    }
+  }
+}
+
 function backupAndDrill(envFile: string, parent: string, phase: string) {
   console.log(`Back up and drill ${phase}`)
   const directory = join(parent, phase)
@@ -87,6 +127,14 @@ async function checkHealth(compose: Compose, imageId: string) {
   assert.equal(await health.text(), 'ok', 'loopback health body')
 }
 
+async function checkOwnerSignIn(login: components['schemas']['SignInRequest'], organization: string, phase: string) {
+  const signedIn = await appRequest('session', login)
+  assert.equal(signedIn.status, 200, `existing Owner must be able to sign in after ${phase}`)
+  const session = await signedIn.json() as components['schemas']['SessionResponse']
+  assert.ok(session.identity.organizations.some(({ organization_id }) => organization_id === organization),
+    `${phase} must preserve the Organization`)
+}
+
 async function exerciseLifecycle(parent: string, registry: string, first: Release, second: Release) {
   const installed = prepareBundle(parent, registry, first)
   const envFile = join(installed.cwd, '.env')
@@ -98,12 +146,14 @@ async function exerciseLifecycle(parent: string, registry: string, first: Releas
   const config = statSync(envFile)
   assert.equal(config.mode & 0o777, 0o600, 'init must keep .env private')
   assert.equal(config.uid, uid, 'init must create a caller-owned .env')
+  const settings = readFileSync(envFile, 'utf8')
+  checkStartupFailures(installed.image, parent, settings)
   let compose = composeFor(installed, envFile)
   try {
     compose('up', '-d', '--wait')
     await checkHealth(compose, installed.imageId)
 
-    const setupToken = readFileSync(envFile, 'utf8').match(/^FUKULOW_SETUP_TOKEN=([a-f0-9]{64})$/m)?.[1]
+    const setupToken = settings.match(/^FUKULOW_SETUP_TOKEN=([a-f0-9]{64})$/m)?.[1]
     assert.ok(setupToken, 'init must generate a setup token')
     const login = { email: 'owner@example.test', password: randomBytes(24).toString('hex') }
     const setup: SetupRequest = { ...login, name: 'Owner', organization_name: 'Trial', setup_token: setupToken }
@@ -114,6 +164,12 @@ async function exerciseLifecycle(parent: string, registry: string, first: Releas
     assert.ok(organization, 'setup must return the first Organization')
     assert.equal(identity.member.role, 'owner', 'setup must create an Owner')
     assert.equal((await appRequest('setup', setup)).status, 409, 'setup token reuse must be refused')
+
+    console.log('Restart the app on the same release and verify sign-in and existing data')
+    compose('stop', 'app')
+    compose('up', '-d', '--wait', '--no-deps', 'app')
+    await checkHealth(compose, installed.imageId)
+    await checkOwnerSignIn(login, organization, 'restart')
 
     const upgrade = prepareBundle(parent, registry, second)
     assert.notEqual(upgrade.imageId, installed.imageId, 'upgrade must change the image')
@@ -127,11 +183,7 @@ async function exerciseLifecycle(parent: string, registry: string, first: Releas
     compose = next
     compose('up', '-d', '--wait')
     await checkHealth(compose, upgrade.imageId)
-    const signedIn = await appRequest('session', login)
-    assert.equal(signedIn.status, 200, 'existing Owner must be able to sign in after upgrade')
-    const session = await signedIn.json() as components['schemas']['SessionResponse']
-    assert.ok(session.identity.organizations.some(({ organization_id }) => organization_id === organization),
-      'upgrade must preserve the Organization')
+    await checkOwnerSignIn(login, organization, 'upgrade')
     backupAndDrill(envFile, parent, 'after-upgrade')
 
     console.log('Uninstall and verify the database volume is retained')
