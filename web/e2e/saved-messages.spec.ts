@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type WebSocketRoute } from '@playwright/test'
 import type { components } from '../src/api-schema.d.ts'
 import { createChannel, secretSafe, signInOwner } from './helpers.ts'
 
@@ -73,42 +73,54 @@ test('Delete removes the item from 保存済み', async ({ page }) => {
   const saveRes = await secretSafe(() => page.request.put(`/api/v1/orgs/${org}/channels/${channel.id}/messages/${msg.id}/saved`))
   expect(saveRes.status()).toBe(204)
 
-  await page.goto(`/o/${org}/saved`)
+  let socket: WebSocketRoute | undefined
+  let channelSubscribed = false
+  await page.routeWebSocket(`**/api/v1/orgs/${org}/ws`, ws => {
+    const server = ws.connectToServer()
+    socket = ws
+    server.onMessage(raw => {
+      if (typeof raw === 'string') {
+        const parsed = JSON.parse(raw) as { type?: string; channel_id?: string }
+        if (parsed.type === 'subscribed' && parsed.channel_id === channel.id) channelSubscribed = true
+      }
+      ws.send(raw)
+    })
+  })
+
+  // Open the Channel first so its WebSocket subscription is active, then open 保存済み while keeping it watched.
+  await page.goto(`/o/${org}/c/${channel.id}`)
+  await expect(page.locator('article.ui-message-row', { hasText: body })).toBeVisible()
+  await expect.poll(() => channelSubscribed).toBe(true)
+
+  await page.getByRole('button', { name: '保存済み', exact: true }).click()
+  await expect(page).toHaveURL(`/o/${org}/saved`)
   const savedItem = page.locator('article.saved-item', { hasText: body })
   await expect(savedItem).toBeVisible()
 
-  // Message delete writes are off in the default E2E server (#287); simulate the deleted item
-  // being omitted by the server on reopen, and verify 保存済み settles to the empty state.
-  await page.route(
-    (url) => url.pathname === `/api/v1/orgs/${org}/me/saved-messages`,
-    async (route) => {
-      const response = await secretSafe(() => route.fetch())
-      const data = (await secretSafe(() => response.json())) as components['schemas']['SavedMessagePage']
-      await route.fulfill({
-        response,
-        json: { ...data, items: data.items.filter(item => item.message.id !== msg.id) },
-      })
+  // Message delete writes are off in the default E2E server (#287); inject an observed Delete
+  // tombstone over the live WebSocket while 保存済み stays open and verify immediate removal without reopening.
+  const deletedEvent: components['schemas']['ServerEvent'] = {
+    type: 'message',
+    kind: 'delete',
+    seq: msg.version + 1,
+    message: {
+      id: msg.id,
+      channel_id: msg.channel_id,
+      client_message_id: msg.client_message_id,
+      history_generation: msg.history_generation,
+      sender: msg.sender,
+      created_at: msg.created_at,
+      created_seq: msg.created_seq,
+      version: msg.version + 1,
+      topic_id: msg.topic_id,
+      reply_root_id: msg.reply_root_id,
+      reply_to: msg.reply_to,
+      deleted: true,
     },
-  )
-  await page.route(
-    (url) => url.pathname === `/api/v1/orgs/${org}/me/saved-messages/ids`,
-    async (route) => {
-      const response = await secretSafe(() => route.fetch())
-      const data = (await secretSafe(() => response.json())) as components['schemas']['SavedMessageIds']
-      await route.fulfill({
-        response,
-        json: { ...data, message_ids: data.message_ids.filter(id => id !== msg.id) },
-      })
-    },
-  )
+  }
+  socket!.send(JSON.stringify(deletedEvent))
 
-  const reopenResponse = page.waitForResponse(
-    (res) => new URL(res.url()).pathname === `/api/v1/orgs/${org}/me/saved-messages` && res.ok(),
-  )
-  await page.getByRole('button', { name: '保存済み', exact: true }).click()
-  await reopenResponse
-  // Wait past any reopen skeleton until the deleted item is removed.
-  await expect(page.locator('[aria-busy="true"]')).toHaveCount(0)
+  await expect(page).toHaveURL(`/o/${org}/saved`)
   await expect(savedItem).toHaveCount(0)
 })
 

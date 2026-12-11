@@ -641,6 +641,205 @@ describe('createSavedMessages controller', () => {
       session.close()
     }
   })
+
+  it('does not request /ids on Channel revoke before the paint boundary', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] })
+    let socket!: import('./realtime').RealtimeHandlers
+    const historyGen = '00000000-0000-4000-8000-000000000515'
+    const savedApi = makeFakeApi()
+
+    const session = createSession({
+      organizationId: 'org-1',
+      selfId: 'me',
+      onEnded() {},
+      savedMessagesApi: savedApi,
+      channelsApi: {
+        listChannels: async () => ok({ history_generation: historyGen, channels: [] }),
+        createChannel: async () => ({ ok: false, kind: 'network' }),
+      },
+      unreadApi: {
+        listChannels: async () => ok({ history_generation: historyGen, channels: [] }),
+        getTopicSummary: async () => ({ ok: false, kind: 'network' }),
+        markRead: async () => ({ ok: false, kind: 'network' }),
+      },
+      topicsApi: {
+        getTopicSummary: async () => ({ ok: false, kind: 'network' }),
+        listTimeline: async () => ok({ authors: { identities: [] }, history_generation: historyGen, as_of_seq: 0, observed_seq: 0, has_more: false, items: [] }),
+        listTopics: async () => ok({ history_generation: historyGen, as_of_seq: 0, observed_seq: 0, has_more: false, topics: [] }),
+        listTopicMessages: async () => ok({ history_generation: historyGen, as_of_seq: 0, observed_seq: 0, messages: [], has_more: false }),
+      },
+      sync: {
+        connect(h) { socket = h; return { send() {}, close() {} } },
+        random: () => 0.5,
+        api: {
+          listChannelEvents: async () => ({ ok: false, kind: 'network' }),
+          listMessages: async () => ok({ history_generation: historyGen, as_of_seq: 0, observed_seq: 0, messages: [], has_more: false }),
+          sendMessage: async () => ({ ok: false, kind: 'network' }),
+        },
+      },
+    })
+
+    try {
+      socket.onReady()
+      socket.onEvent({ type: 'activity_ready' })
+      // Channel revoke arrives during initial positioning before loadAfterFirstPaint / openView completes paint.
+      socket.onEvent({ type: 'channel_access_revoked', channel_id: 'ch-revoked' })
+      await flushMicrotasks()
+      expect(session.savedMessages.isActivated()).toBe(false)
+      expect(savedApi.listIds).not.toHaveBeenCalled()
+      expect(savedApi.list).not.toHaveBeenCalled()
+
+      // Even after scheduling post-paint load, a revoke before the paint callback fires must not start /ids early.
+      session.savedMessages.loadAfterFirstPaint()
+      socket.onEvent({ type: 'channel_access_revoked', channel_id: 'ch-revoked-2' })
+      await flushMicrotasks()
+      expect(savedApi.listIds).not.toHaveBeenCalled()
+
+      // Once the paint boundary passes, /ids runs once.
+      await vi.advanceTimersByTimeAsync(20)
+      await flushMicrotasks()
+      expect(savedApi.listIds).toHaveBeenCalledTimes(1)
+    } finally {
+      session.close()
+    }
+  })
+
+  it('does not poll /ids on O5 periodic ticks and refetches once per ready or activity_reset', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] })
+    let socket!: import('./realtime').RealtimeHandlers
+    const historyGen = '00000000-0000-4000-8000-000000000515'
+    const savedApi = makeFakeApi()
+
+    const session = createSession({
+      organizationId: 'org-1',
+      selfId: 'me',
+      onEnded() {},
+      savedMessagesApi: savedApi,
+      channelsApi: {
+        listChannels: async () => ok({ history_generation: historyGen, channels: [] }),
+        createChannel: async () => ({ ok: false, kind: 'network' }),
+      },
+      unreadApi: {
+        listChannels: async () => ok({ history_generation: historyGen, channels: [] }),
+        getTopicSummary: async () => ({ ok: false, kind: 'network' }),
+        markRead: async () => ({ ok: false, kind: 'network' }),
+      },
+      topicsApi: {
+        getTopicSummary: async () => ({ ok: false, kind: 'network' }),
+        listTimeline: async () => ok({ authors: { identities: [] }, history_generation: historyGen, as_of_seq: 0, observed_seq: 0, has_more: false, items: [] }),
+        listTopics: async () => ok({ history_generation: historyGen, as_of_seq: 0, observed_seq: 0, has_more: false, topics: [] }),
+        listTopicMessages: async () => ok({ history_generation: historyGen, as_of_seq: 0, observed_seq: 0, messages: [], has_more: false }),
+      },
+      sync: {
+        connect(h) { socket = h; return { send() {}, close() {} } },
+        random: () => 0.5,
+        api: {
+          listChannelEvents: async () => ({ ok: false, kind: 'network' }),
+          listMessages: async () => ok({ history_generation: historyGen, as_of_seq: 0, observed_seq: 0, messages: [], has_more: false }),
+          sendMessage: async () => ({ ok: false, kind: 'network' }),
+        },
+      },
+    })
+
+    try {
+      socket.onReady()
+      // Before activation, activity_ready, activity_reset, and O5 ticks must not request /ids.
+      socket.onEvent({ type: 'activity_ready' })
+      socket.onEvent({ type: 'activity_reset' })
+      await vi.advanceTimersByTimeAsync(65_000)
+      await flushMicrotasks()
+      expect(savedApi.listIds).not.toHaveBeenCalled()
+
+      // After first display (view never opened), /ids loads once, then O5 ticks must NOT poll /ids.
+      session.savedMessages.loadAfterFirstPaint()
+      await vi.advanceTimersByTimeAsync(20)
+      await flushMicrotasks()
+      expect(savedApi.listIds).toHaveBeenCalledTimes(1)
+
+      await vi.advanceTimersByTimeAsync(90_000)
+      await flushMicrotasks()
+      expect(savedApi.listIds).toHaveBeenCalledTimes(1)
+
+      // activity_ready triggers exactly one refetch (not both ready + reset).
+      socket.onEvent({ type: 'activity_ready' })
+      await flushMicrotasks()
+      expect(savedApi.listIds).toHaveBeenCalledTimes(2)
+
+      // activity_reset triggers exactly one refetch.
+      socket.onEvent({ type: 'activity_reset' })
+      await flushMicrotasks()
+      expect(savedApi.listIds).toHaveBeenCalledTimes(3)
+    } finally {
+      session.close()
+    }
+  })
+
+  it('invalidates resolved Channel and Topic names on reset so renamed archived Channels refetch fresh names', async () => {
+    const emptyCapabilities: Channel['capabilities'] = {
+      can_add_members: { allowed: false },
+      can_archive: { allowed: false },
+      can_leave: { allowed: false },
+      can_manage_managers: { allowed: false },
+      can_remove_members: { allowed: false },
+      can_rename: { allowed: false },
+    }
+    let currentChannelName = 'archived-old'
+    let currentTopicName = 'topic-old'
+    const getChannel = vi.fn(async (id: string) => ok<Channel>({
+      id,
+      name: currentChannelName,
+      kind: 'channel',
+      visibility: 'public',
+      archived: true,
+      capabilities: emptyCapabilities,
+    }))
+    const getTopicSummary = vi.fn(async (channelId: string, topicId: string) => ok<TopicSummaryResponse>({
+      history_generation: '00000000-0000-4000-8000-000000000515',
+      as_of_seq: 1,
+      observed_seq: 1,
+      topic: {
+        id: topicId,
+        name: currentTopicName,
+        first_seq: 1,
+        last_seq: 1,
+        message_count: 1,
+        read_seq: 0,
+        unread_count: 0,
+        mention_unread_count: 0,
+        latest_message: makeMessage('m-topic-1', channelId, { topic_id: topicId }),
+      },
+    }))
+    const api = makeFakeApi({
+      getChannel,
+      getTopicSummary,
+      list: vi.fn(async () => ok({ items: [makeSavedItem('m-1', 'ch-archived')], next_cursor: null, unavailable_count: 0 })),
+      listIds: vi.fn(async () => ok({ message_ids: ['m-1'], unavailable_count: 0 })),
+    })
+    const ctrl = createSavedMessages({ organizationId: 'org-1', api, scheduleAfterPaint: immediatePaint })
+    ctrl.openView()
+    await flushMicrotasks()
+
+    ctrl.resolveMissingContext(['ch-archived'], [{ channelId: 'ch-archived', topicId: 't-1' }])
+    await flushMicrotasks()
+    expect(ctrl.get().resolvedChannelNames.get('ch-archived')).toBe('archived-old')
+    expect(ctrl.get().resolvedTopicNames.get('ch-archived:t-1')).toBe('topic-old')
+    expect(getChannel).toHaveBeenCalledTimes(1)
+    expect(getTopicSummary).toHaveBeenCalledTimes(1)
+
+    // Channel is restored, renamed, and rearchived while disconnected; client resets.
+    currentChannelName = 'archived-renamed'
+    currentTopicName = 'topic-renamed'
+    ctrl.resetHistory()
+    expect(ctrl.get().resolvedChannelNames.has('ch-archived')).toBe(false)
+    expect(ctrl.get().resolvedTopicNames.has('ch-archived:t-1')).toBe(false)
+
+    ctrl.resolveMissingContext(['ch-archived'], [{ channelId: 'ch-archived', topicId: 't-1' }])
+    await flushMicrotasks()
+    expect(getChannel).toHaveBeenCalledTimes(2)
+    expect(getTopicSummary).toHaveBeenCalledTimes(2)
+    expect(ctrl.get().resolvedChannelNames.get('ch-archived')).toBe('archived-renamed')
+    expect(ctrl.get().resolvedTopicNames.get('ch-archived:t-1')).toBe('topic-renamed')
+  })
 })
 
 describe('Saved Messages keymap, URL, and palette', () => {

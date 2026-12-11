@@ -166,6 +166,8 @@ export function createSession(options: SessionOptions) {
     },
     reconcile: () => {
       unread.activityReconcile()
+    },
+    reset: () => {
       if (savedMessages.isActivated()) savedMessages.resetHistory()
     },
     random: options.sync?.random,

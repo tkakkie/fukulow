@@ -209,6 +209,7 @@ export function createSavedMessages(options: SavedMessagesOptions) {
   let listGen = 0
   let loadMoreGen = 0
   let clearGen = 0
+  let contextGen = 0
   let idsInFlight = false
   let idsAbort: AbortController | null = null
   let listAbort: AbortController | null = null
@@ -458,8 +459,22 @@ export function createSavedMessages(options: SavedMessagesOptions) {
     })
   }
 
+  function clearResolvedContext() {
+    ++contextGen
+    for (const ctrl of contextAborts) ctrl.abort()
+    contextAborts.clear()
+    attemptedChannels.clear()
+    attemptedTopics.clear()
+    if (state.resolvedChannelNames.size > 0 || state.resolvedTopicNames.size > 0) {
+      update({
+        resolvedChannelNames: new Map<string, string>(),
+        resolvedTopicNames: new Map<string, string>(),
+      })
+    }
+  }
+
   function refetchAll() {
-    if (closed || unavailable) return
+    if (closed || unavailable || !activated) return
     void refreshIds()
     if (state.open) {
       void refreshList(state.items.length === 0 && (state.status === 'idle' || state.status === 'error' || state.status === 'loading'))
@@ -646,6 +661,7 @@ export function createSavedMessages(options: SavedMessagesOptions) {
     ) {
       if (closed || unavailable || !state.open) return
       const gen = scopeGen
+      const reqContextGen = contextGen
 
       if (source.getChannel) {
         const getChannel = source.getChannel
@@ -656,9 +672,9 @@ export function createSavedMessages(options: SavedMessagesOptions) {
           contextAborts.add(abort)
           void getChannel(channelId, abort.signal).then(result => {
             contextAborts.delete(abort)
-            if (!isActiveScope(gen)) return
+            if (!isActiveScope(gen) || reqContextGen !== contextGen) return
             options.onAccess?.(result)
-            if (!isActiveScope(gen) || !result.ok) return
+            if (!isActiveScope(gen) || reqContextGen !== contextGen || !result.ok) return
             if (state.resolvedChannelNames.get(channelId) === result.data.name) return
             const next = new Map(state.resolvedChannelNames)
             next.set(channelId, result.data.name)
@@ -677,9 +693,9 @@ export function createSavedMessages(options: SavedMessagesOptions) {
           contextAborts.add(abort)
           void getTopicSummary(channelId, topicId, abort.signal).then(result => {
             contextAborts.delete(abort)
-            if (!isActiveScope(gen)) return
+            if (!isActiveScope(gen) || reqContextGen !== contextGen) return
             options.onAccess?.(result)
-            if (!isActiveScope(gen) || !result.ok) return
+            if (!isActiveScope(gen) || reqContextGen !== contextGen || !result.ok) return
             if (state.resolvedTopicNames.get(key) === result.data.topic.name) return
             const next = new Map(state.resolvedTopicNames)
             next.set(key, result.data.topic.name)
@@ -751,20 +767,19 @@ export function createSavedMessages(options: SavedMessagesOptions) {
 
     /** Refetch trigger: WS ready. */
     ready() {
+      clearResolvedContext()
       refetchAll()
     },
 
     /** Refetch trigger: history reset / reconnect generation change. */
     resetHistory() {
-      attemptedChannels.clear()
-      attemptedTopics.clear()
+      clearResolvedContext()
       refetchAll()
     },
 
     /** Refetch trigger: Channel list or DM list changed. */
     onChannelListChanged() {
-      attemptedChannels.clear()
-      attemptedTopics.clear()
+      clearResolvedContext()
       refetchAll()
     },
 
@@ -856,6 +871,7 @@ export function createSavedMessages(options: SavedMessagesOptions) {
       listGen++
       loadMoreGen++
       clearGen++
+      contextGen++
       unavailable = false
       activated = false
       loadedPageCount = 1
