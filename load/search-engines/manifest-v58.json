@@ -1,5 +1,5 @@
 {
-  "sha256": "6e0f6a22e45f69681ed7cc8895963e6282201082c42da7b01c5de93aa0b9b1ee",
+  "sha256": "f520513fc8bb371814b4bf71f6771f8f970e90a5258a5f05679bd904d6a5e772",
   "frozen": {
     "version": 58,
     "date": "2026-12-11",
@@ -492,7 +492,7 @@
       },
       {
         "path": "server/src/channels.rs",
-        "sha256": "5c5cb992f5b3f438005eff524e6bf39e1d4270df49e55603486b25f5088f88e6"
+        "sha256": "f987f386141e3e77409f242aa2dc5f5a2d77839d1fe065ce367cf0a6c10e9a1c"
       },
       {
         "path": "server/src/channels/visibility.rs",

@@ -1,5 +1,5 @@
 {
-  "sha256": "dcebf408e3ce4552ee982dfc70ba72d1bc31b8ec7d07f8082020e8bf87da38a8",
+  "sha256": "22f2af54a66aa862c428c018ef7b9c921194bc3940958a404b9651a12698ee7e",
   "frozen": {
     "version": 63,
     "schemaCommit": "66e6e266477b1a860358b1d735ad271e7d4f6489",
@@ -639,7 +639,7 @@
       },
       {
         "path": "server/src/channels.rs",
-        "sha256": "5c5cb992f5b3f438005eff524e6bf39e1d4270df49e55603486b25f5088f88e6"
+        "sha256": "f987f386141e3e77409f242aa2dc5f5a2d77839d1fe065ce367cf0a6c10e9a1c"
       },
       {
         "path": "server/src/channels/visibility.rs",
