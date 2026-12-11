@@ -4,7 +4,7 @@ import { gcChunk, lifecycleTotals, positionTables, rowDelta, type RowStats } fro
 import { workerControl, type Update } from './c-control.ts';
 import { assertInitializer, proveInitializer, verifyAccessRows } from './c-evidence.ts';
 import { assertRoute, cFixture, cMatrix, historicalPairs, useSnapshot, type CPoint } from './c-fixture.ts';
-import { gcProgress, gcVisits, overlaps } from './c-gc.ts';
+import { checkGcHold, gcProgress, gcVisits, overlaps } from './c-gc.ts';
 import { cPlanFlags } from './c-plans.ts';
 import { requirePlanCounters } from './c-reads.ts';
 import { Database } from './database.ts';
@@ -15,6 +15,14 @@ const cutoff: CPoint = { ...zero, stratum: 'at-cutoff' };
 const over: CPoint = { ...zero, stratum: 'over-cutoff', lifecycle: false };
 const legacy = (density: number) => ({ pointers: 0, headers: 0, totals: 0, own: 0, admitted: 100, explicit: 1000, density });
 const shared = (density: number) => ({ pointers: 100, headers: 1, totals: 10, own: density, admitted: 100, explicit: 0, density });
+
+test('the GC hold ceiling is a valid FAIL only for a complete bracket above 5 s', () => {
+  const fail = (reason: string): never => { throw new Error(`FAIL: ${reason}`); };
+  checkGcHold(5000, fail, {});
+  assert.throws(() => checkGcHold(5000.01, fail, {}), /FAIL: GC lock bracket exceeds limit/);
+  assert.throws(() => checkGcHold(-1, fail, {}), /invalid GC hold bracket/);
+  assert.throws(() => checkGcHold(NaN, fail, {}), /invalid GC hold bracket/);
+});
 
 test('the approved 100-Member and inclusive 5% boundaries are proved by durable rows and counters', () => {
   assert.deepEqual([historicalPairs(zero), historicalPairs(cutoff), historicalPairs(over)], [0, 50, 51]);
@@ -105,7 +113,7 @@ const plan = (n: Node): Plan => ({ 'Execution Time': 1, Plan: n });
 test('prepared counters prove one warmup and each repetition in both plan modes', () => {
   const correct = [
     { name: 'counts', custom_plans: 44, generic_plans: 44 },
-    { name: 'projection', custom_plans: 88, generic_plans: 88 },
+    { name: 'projection', custom_plans: 132, generic_plans: 132 },
     { name: 'newer', custom_plans: 44, generic_plans: 44 },
   ] as const;
   requirePlanCounters(cutoff, 21, [...correct]);

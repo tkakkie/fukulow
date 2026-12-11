@@ -5,9 +5,13 @@ import type { Database, Session } from './database.ts';
 import { enableFrontierTracking } from './frontier-evidence.ts';
 import { accessChannelCount } from './paired-rules.ts';
 import { captureRuntimeRole } from './runtime-role.ts';
-import { assertRoute, frontier, historicalPairs, routeSql, useSnapshot, type CPoint } from './c-fixture.ts';
-import { accessMutation, begin, member, org } from './sql.ts';
-import { positionTables, type RowStats } from './c-accounting.ts';
+import { assertRoute, frontier, historicalPairs, routeSql, useSnapshot, type CPoint, type Route } from './c-fixture.ts';
+import { begin, member, mutation, org, revoke } from './sql.ts';
+import { beginPhase, positionTables, requireWriterWal, type RowStats } from './c-accounting.ts';
+import type { RecordFailure } from './c-fail-fast.ts';
+import { explainWriter } from './c-nested-writer.ts';
+import { documents, type Plan } from './plans.ts';
+import { plannerDefaultsSql, requireAnalyzedPlan, requirePlannerDefaults } from './c-plan-review.ts';
 
 export function switchState(db: Database, name: string, enabled: boolean) {
   const state = JSON.parse(db.sql(`SELECT json_build_object('fixture',count(*) FILTER (WHERE organization_id=${org}),
@@ -21,7 +25,7 @@ export function switchState(db: Database, name: string, enabled: boolean) {
 const initializer = 'public.unread_snapshot_initialize(uuid,uuid,bigint)';
 const derivation = 'public.unread_position_ordinals()';
 const snapshots = ['unread_snapshots', 'unread_snapshot_totals', 'unread_snapshot_own'];
-export function proveAcl(db: Database, name: string) {
+export function proveAcl(db: Database, name: string, fail?: RecordFailure) {
   const tables = snapshots.map(t => `'public.${t}'`).join(',');
   const execute = (fn: string) => `has_function_privilege('fukulow_app','public.${fn}','EXECUTE')`;
   const acl = JSON.parse(db.sql(`
@@ -46,7 +50,11 @@ SELECT json_build_object(
 ); `, name));
   const expected = { switchOwner: true, switchAny: false, switchPublic: false, snapshotSelect: true,
     snapshotWrite: false, pointerWrite: false, initializer: false, convert: false, gc: true, gcDiscovery: true, rls: true };
-  if (!isDeepStrictEqual(acl, expected)) throw new Error(`snapshot ACL proof failed: ${JSON.stringify(acl)}`);
+  if (!acl || Object.keys(expected).some(key => typeof acl[key] !== 'boolean')) throw new Error('missing or partial snapshot ACL proof');
+  if (!isDeepStrictEqual(acl, expected)) {
+    if (fail) fail('snapshot ACL or RLS proof failed', { acl, expected });
+    throw new Error(`snapshot ACL proof failed: ${JSON.stringify(acl)}`);
+  }
   return acl;
 }
 
@@ -68,11 +76,11 @@ export function assertInitializer(p: CPoint, enabled: boolean, before: Counters,
 }
 
 export async function proveInitializer(db: Database, name: string, seed: string, p: CPoint, enabled: boolean,
-    control: CControl = noControl) {
+    control: CControl = noControl, fail?: RecordFailure) {
   control.stage('initializer-clone');
   db.clone(name, seed);
   try {
-    return await proveInitializerOnClone(db, name, p, enabled, control);
+    return await proveInitializerOnClone(db, name, p, enabled, control, fail);
   } catch (error) {
     control.abort(error);
     throw error;
@@ -83,61 +91,114 @@ export async function proveInitializer(db: Database, name: string, seed: string,
 }
 
 export async function proveInitializerOnClone(db: Database, name: string, p: CPoint, enabled: boolean,
-    control: CControl = noControl) {
+    control: CControl = noControl, fail?: RecordFailure) {
   control.stage('initializer-setup');
   const state = switchState(db, name, enabled);
   enableFrontierTracking(db, name);
   const session = db.open(name);
+  const observer = db.open(name, 'postgres');
   try {
+    requirePlannerDefaults(await session.query(plannerDefaultsSql));
     const role = await captureRuntimeRole(session, 'untimedInitializer', 'pl');
     const before = JSON.parse(db.sql(initializerCounters, name)) as Counters;
     control.stage('initializer-access');
     const tx = cProbeTransactions(p);
-    await session.query(`${tx.access}${accessMutation(p)}; ${tx.endAccess} COMMIT; SELECT pg_stat_force_next_flush();`);
+    const statements = p.operation === 'regrant' ? [revoke.replace(/;$/, ''), mutation(p)] : [mutation(p)];
+    const finish = await beginPhase(session, observer);
+    const raw = documents(await session.query(`${tx.access}${statements.map(explainWriter).join('\n')} ${tx.endAccess} COMMIT;`));
+    if (raw.length !== statements.length || raw.some(doc => !Array.isArray(doc) || doc.length !== 1)) {
+      throw new Error('missing or partial initializer writer plans');
+    }
+    const plans = raw.map(doc => [requireAnalyzedPlan((doc as Plan[])[0], 'initializer access')]);
+    control.evidence({ plan: plans.at(-1) });
+    const writer = await finish();
+    requireWriterWal(writer.writerWal, 'initializer');
     control.stage('initializer-oracle');
     const after = JSON.parse(db.sql(initializerCounters, name)) as Counters;
-    assertInitializer(p, enabled, before, after);
-    const route = await captureRoute(session, p, enabled);
+    if (![before, after].every(c => c && [c.initialize, c.ordinals].every(n => Number.isSafeInteger(n) && n >= 0))) {
+      throw new Error('missing initializer or ordinal counters');
+    }
+    try { assertInitializer(p, enabled, before, after); }
+    catch (error) { if (fail) fail(error instanceof Error ? error.message : String(error), { before, after }); throw error; }
+    const route = await captureRoute(session, p, enabled, fail);
     const recount = JSON.parse(await session.query(`${begin}
 SELECT coalesce(json_agg(q),'[]') FROM (SELECT * FROM message_counts_check(${org}) LIMIT 20) q; COMMIT;`));
-    if (recount.length) throw new Error(`A3/inherited recount differs: ${JSON.stringify(recount)}`);
+    if (!Array.isArray(recount)) throw new Error('missing A3/inherited recount');
+    if (recount.length) {
+      if (fail) fail('A3/inherited recount differs', { recount });
+      throw new Error(`A3/inherited recount differs: ${JSON.stringify(recount)}`);
+    }
     const foreignScope = await session.query(`BEGIN;
 DO $$ BEGIN PERFORM set_config('fukulow.organization_id',md5('foreign')::text,true); END $$;
 SELECT (SELECT count(*) FROM unread_snapshots WHERE organization_id=${org}) +
        (SELECT count(*) FROM unread_snapshot_totals WHERE organization_id=${org}) +
        (SELECT count(*) FROM unread_snapshot_own WHERE organization_id=${org});
 COMMIT;`);
-    if (foreignScope !== '0') throw new Error('snapshot RLS exposed another Organization');
-    return { state, role, before, after, route, recount, foreignScope };
+    if (!/^\d+$/.test(foreignScope)) throw new Error('missing foreign-scope denial result');
+    if (foreignScope !== '0') {
+      if (fail) fail('snapshot RLS exposed another Organization', { foreignScope });
+      throw new Error('snapshot RLS exposed another Organization');
+    }
+    verifyAccessRows(p, enabled, writer.rows, fail);
+    const scope = fail && verifyPositionScope(db, name, fail);
+    return { state, role, before, after, route, recount, foreignScope, statements, plans, writer, scope };
   } finally {
-    await session.close();
+    await Promise.allSettled([session.close(), observer.close()]);
   }
 }
 
-export async function captureRoute(session: Session, p: CPoint, enabled: boolean) {
-  const route = JSON.parse(await session.query(`${begin}${routeSql(p)} COMMIT;`));
-  assertRoute(p, enabled, route);
+export function verifyRoute(p: CPoint, enabled: boolean, route: Route, fail?: RecordFailure) {
+  if (!route || !(['pointers', 'headers', 'totals', 'own', 'admitted', 'explicit', 'density'] as const)
+    .every(key => Number.isSafeInteger(route[key]) && route[key] >= 0)) throw new Error('missing or partial route evidence');
+  try { assertRoute(p, enabled, route); }
+  catch (error) { if (fail) fail(error instanceof Error ? error.message : String(error), { route }); throw error; }
+}
+
+export async function captureRoute(session: Pick<Session, 'query'>, p: CPoint, enabled: boolean, fail?: RecordFailure) {
+  const route: Route = JSON.parse(await session.query(`${begin}${routeSql(p)} COMMIT;`));
+  verifyRoute(p, enabled, route, fail);
   return { expected: useSnapshot(p, enabled) ? 'snapshot' : 'eager', ...route };
 }
 
-export function verifyAccessRows(p: CPoint, enabled: boolean, rows: RowStats) {
+export function verifyAccessRows(p: CPoint, enabled: boolean, rows: RowStats, fail?: RecordFailure) {
   const affected = p.operation === 'public' ? p.members : accessChannelCount(p);
   const shared = useSnapshot(p, enabled);
   const expected = [affected, shared ? 0 : affected * p.topics, Number(shared), shared ? p.topics : 0,
     shared ? historicalPairs(p) : 0];
   for (const [i, table] of positionTables.entries()) {
+    if (!rows?.[table] || !(['insert', 'update', 'delete'] as const)
+      .every(key => Number.isSafeInteger(rows[table][key]) && rows[table][key] >= 0)) {
+      throw new Error(`missing or invalid committed counts for ${table}`);
+    }
     const wanted = { insert: expected[i], update: 0, delete: p.operation === 'regrant' ? expected[i] : 0 };
     if (!isDeepStrictEqual(rows[table], wanted)) {
-      throw new Error(`unexpected access rows for ${table}: ${JSON.stringify(rows[table])} expected ${JSON.stringify(wanted)}`);
+      const reason = `unexpected access rows for ${table}: ${JSON.stringify(rows[table])} expected ${JSON.stringify(wanted)}`;
+      if (fail) fail(reason, { rows });
+      throw new Error(reason);
     }
   }
 }
 
-export async function verifyFrontier(session: Session, p: CPoint) {
+export async function verifyFrontier(session: Session, p: CPoint, fail?: RecordFailure) {
   const result = JSON.parse(await session.query(`${begin}
 SELECT json_build_object('parents',count(*),'atFrontier',count(*) FILTER (WHERE initial_seq=${frontier(p)}))
 FROM channel_read_positions WHERE organization_id=${org} AND member_id=${member}; COMMIT;`));
-  if (result.parents !== accessChannelCount(p) || result.atFrontier !== result.parents) {
-    throw new Error(`unexpected grant-time parents ${JSON.stringify(result)}`);
+  if (!result || ![result.parents, result.atFrontier].every(n => Number.isSafeInteger(n) && n >= 0)) {
+    throw new Error('missing grant-time frontier evidence');
   }
+  if (result.parents !== accessChannelCount(p) || result.atFrontier !== result.parents) {
+    const reason = `unexpected grant-time parents ${JSON.stringify(result)}`;
+    if (fail) fail(reason, { result });
+    throw new Error(reason);
+  }
+}
+
+export function verifyPositionScope(db: Pick<Database, 'sql'>, name: string, fail: RecordFailure) {
+  const result = JSON.parse(db.sql(`SELECT json_build_array(${positionTables.map(table =>
+    `EXISTS(SELECT FROM public.${table} WHERE organization_id<${org}) OR
+     EXISTS(SELECT FROM public.${table} WHERE organization_id>${org})`).join(',')});`, name));
+  if (!Array.isArray(result) || result.length !== positionTables.length ||
+      [...result].some(n => typeof n !== 'boolean')) throw new Error('missing position scope evidence');
+  if (result.some(Boolean)) fail('position writes outside the fixture Organization', { tables: positionTables, result });
+  return result;
 }

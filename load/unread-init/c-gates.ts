@@ -1,6 +1,8 @@
 import { planGate } from './c-plans.ts';
 import { isDeepStrictEqual } from 'node:util';
-import { cReadCells, readCases, readStages } from './c-reads.ts';
+import { cReadCells, readCases, readOracleSections, readStages } from './c-reads.ts';
+import { requireReadSeries } from './c-read-validity.ts';
+import { requireWriterWal } from './c-accounting.ts';
 import { assertRoute, historicalPairs, useSnapshot, type CPoint } from './c-fixture.ts';
 import { gcVisits } from './c-gc.ts';
 import { lifecycleRoleKeys, type measureLifecycle } from './c-lifecycle.ts';
@@ -11,6 +13,7 @@ import { accessChannelCount, channels, fullReadRepetitions, lookSchedule, pilotP
 import { requireRuntimeRole, timedRoleKeys } from './runtime-role.ts';
 import type { PlanFlag } from './plans.ts';
 import type { cTrial } from './c-trial.ts';
+import type { MatchReview } from './c-match-review.ts';
 
 export { planGate };
 
@@ -33,6 +36,7 @@ export interface CPair {
   eager: TrialMetrics;
   c: TrialMetrics;
   differences: string[];
+  review: MatchReview;
 }
 type Pair = [number, number];
 
@@ -82,26 +86,52 @@ export function floors(point: CPoint) {
   };
 }
 
-export function compareOracles(p: CPoint, a: Record<string, unknown>, b: Record<string, unknown>) {
-  const sections = ['parents', 'topic-positions', ...readCases(p).map(cell => cell.name)];
-  const expected = readStages(p).flatMap(stage => sections.map(section => `${stage}/${section}`));
-  if (p.lifecycle) expected.push('lifecycle');
+export function compareOracles(p: CPoint, a: Record<string, unknown>, b: Record<string, unknown>, review = true) {
+  const expected = oracleKeys(p, review);
   const keys = new Set([...expected, ...Object.keys(a), ...Object.keys(b)]);
   return [...keys].filter(key => !Object.hasOwn(a, key) || !Object.hasOwn(b, key) || !isDeepStrictEqual(a[key], b[key]));
 }
 
+function oracleKeys(p: CPoint, review = true) {
+  const sections = review ? readOracleSections(p) : ['parents', 'topic-positions', ...readCases(p, false).map(cell => cell.name)];
+  const expected = readStages(p).flatMap(stage => sections.map(section => `${stage}/${section}`));
+  if (p.lifecycle) expected.push('lifecycle');
+  return expected;
+}
+
+export function requireOracles(p: CPoint, oracle: Record<string, unknown>) {
+  const missing = oracleKeys(p).filter(key => !Object.hasOwn(oracle, key) || oracle[key] == null);
+  if (missing.length) throw new Error(`missing oracle evidence: ${missing.join(', ')}`);
+}
+
 export function scorePoint(p: CPoint, index: number, pairs: CPair[], look: Look | null, repetitions: number) {
   if (pairs.length !== (look?.cumulativePairs ?? pilotPairs) ||
-      pairs.some((pair, i) => pair.repeat !== i || !isDeepStrictEqual(pair.order, cOrder(index, i)))) {
+      [...pairs].some((pair, i) => !pair || pair.repeat !== i || !isDeepStrictEqual(pair.order, cOrder(index, i)))) {
     throw new Error('point trials do not match the frozen order or pair count');
   }
   if (pairs.some(pair => !Array.isArray(pair.differences) ||
       [...pair.differences].some(section => typeof section !== 'string' || !section.trim()))) {
     throw new Error('missing or invalid oracle differences evidence');
   }
+  if (pairs.some(pair => !pair.review || ![pair.review.temp, pair.review.warnings, pair.review.missingProof]
+    .every(items => Array.isArray(items) && [...items].every(item => typeof item === 'string' && item.trim())))) {
+    throw new Error('missing matched plan or lock review');
+  }
   const expectedProbes = Math.min(2, gcVisits(p.topics, historicalPairs(p)));
   for (const pair of pairs) for (const arm of ['eager', 'c'] as const) {
     const trial = pair[arm];
+    if (!trial) throw new Error(`missing ${arm} trial`);
+    requireWriterWal(trial.writerWal, arm);
+    if (!trial.holdMs || ![trial.holdMs.lower, trial.holdMs.upper, trial.latencyMs, trial.senderMs, trial.senderBaselineMs,
+      trial.multiWriterWal, trial.accessRows].every(n => Number.isFinite(n) && n >= 0) ||
+      trial.holdMs.upper < trial.holdMs.lower || !Number.isSafeInteger(trial.accessRows) ||
+      !Number.isSafeInteger(trial.multiWriterWal) || trial.multiWriterWal === 0) {
+      throw new Error(`missing or invalid ${arm} writer/sender timing or accounting evidence`);
+    }
+    requireReadSeries(cReadCells(p), trial.reads, r => r.cell, r => r.sampleMs, repetitions);
+    if (trial.reads.some(r => [...r.sampleMs].some(n => typeof n !== 'number') || !Array.isArray(r.flags))) {
+      throw new Error('invalid sample values or missing plan flags');
+    }
     for (const key of timedRoleKeys) requireRuntimeRole(trial.roles[key], `${arm} ${key}`);
     const expected = { fixture: Number(arm === 'c'), other: 0 };
     if (![trial.state, trial.baselineState, ...trial.multiSwitches].every(s => isDeepStrictEqual(s, expected))
@@ -117,6 +147,10 @@ export function scorePoint(p: CPoint, index: number, pairs: CPair[], look: Look 
       if (trial.lifecycle.route.expected !== expectedPath || trial.lifecycle.probes.length !== expectedProbes) {
         throw new Error('invalid lifecycle route or scheduled probe count');
       }
+      requireWriterWal(trial.lifecycle.totals.writerWal, `${arm} lifecycle`);
+      if (![trial.lifecycle.markMs, trial.lifecycle.markWal, trial.lifecycle.totals.rows].every(n => Number.isFinite(n) && n >= 0) ||
+        trial.lifecycle.probes.some(probe => ![probe.reader, probe.sender, probe.marker].every(n => Number.isFinite(n) && n >= 0) ||
+          typeof probe.concurrent !== 'boolean' || !Array.isArray(probe.flags))) throw new Error('missing or invalid lifecycle statistics');
     }
   }
   const alpha = look?.alpha ?? lookSchedule[0].alpha;
@@ -167,15 +201,24 @@ export function scorePoint(p: CPoint, index: number, pairs: CPair[], look: Look 
   });
   const gcReader = lifecycle ? requireOverlap(read(values(t => Math.max(...t.lifecycle!.probes.map(probe => probe.reader))))) : undefined;
   const correctness = technicalGate(pairs.flatMap(pair => pair.differences));
-  const checks = [correctness, ...reads.map(r => r.plan), ...(lifecycle ? Object.values(lifecycle) : [])];
+  const reviewReasons = pairs.flatMap(({ review }) => [
+    ...review.temp.map(cell => `temporary I/O requires review: ${cell}`),
+    ...review.warnings.map(warning => `unresolved C-specific warning: ${warning}`),
+    ...review.missingProof,
+  ]);
+  const evidence = reviewReasons.length ? inconclusive([...new Set(reviewReasons)].join('\n')) : pass('matched plan and lock review passed');
+  const checks = [correctness, evidence, ...reads.map(r => r.plan), ...(lifecycle ? Object.values(lifecycle) : [])];
   const inference = [...Object.values(writes).map(w => w.gate), ...reads.flatMap(r => [r.median.gate, r.p95.gate]),
     ...(gcReader ? [gcReader.gate] : [])];
   if (look && repetitions !== fullReadRepetitions) throw new Error('formal reads require 21 samples per cell');
-  return { point: p, look, correctness, writes, reads, lifecycle, gcReader,
+  const denominatorMissing = Object.values(writes).some(metric => 'reduction' in metric && metric.reduction > 0 &&
+    metric.pairs.some(([eager]) => eager <= 0));
+  return { point: p, look, correctness, evidence, writes, reads, lifecycle, gcReader,
+    ...(denominatorMissing && { notEvaluated: 'nonpositive Eager denominator for a reduction gate' }),
     rehearsal: combined(checks),
     verdict: look ? combined([...checks, ...inference]) : inconclusive('rehearsal is outside inference').verdict,
     extendable: look !== null && look.index < lookSchedule.length && combined(checks) === 'pass'
-      && combined(inference) === 'inconclusive' };
+      && !denominatorMissing && combined(inference) === 'inconclusive' };
 }
 
 export function technicalGate(issues: string[]): Decision {

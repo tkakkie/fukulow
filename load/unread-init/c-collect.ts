@@ -4,19 +4,23 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { gzipSync } from 'node:zlib';
+import { retainAAEvidence, requireAAEvidence, requireAARehearsal, runAA } from './c-aa.ts';
 import { costLabel, costReport } from './c-cost-report.ts';
 import { costTrial, type CostTrial } from './c-cost-trial.ts';
-import { restoreExtension, type CResults } from './c-extension.ts';
+import { restoreExtension, type CResults, type PointResult } from './c-extension.ts';
 import { proveAcl, proveInitializer, switchState } from './c-evidence.ts';
 import { recordFailure } from './c-fail-fast.ts';
 import { cFixture, pointId } from './c-fixture.ts';
-import { compareOracles, cOrder, scorePoint, type Arm, type CPair, type TrialMetrics } from './c-gates.ts';
+import { compareOracles, cOrder, requireOracles, scorePoint, type Arm, type CPair, type TrialMetrics } from './c-gates.ts';
 import { cReadSources, cReadSql } from './c-read-sql.ts';
 import { measureLifecycle } from './c-lifecycle.ts';
 import { cOptions } from './c-options.ts';
 import { planLabel, planPoint, planReport, planSummaryTable } from './c-plan-report.ts';
 import { planTrial, plansPerCell } from './c-plan-trial.ts';
 import { cTrial } from './c-trial.ts';
+import { reviewTimedPair, type CapturedTrial } from './c-timed-review.ts';
+import { nestedInitializer } from './c-nested-writer.ts';
+import { reviewPlan, reviewPlanSeries } from './c-match-review.ts';
 import { Database, docker, image } from './database.ts';
 import { grantsFile, resolveArm, sha256 } from './paired-arms.ts';
 import { combined, inconclusive } from './paired-gates.ts';
@@ -29,6 +33,28 @@ import { cHostGuard, cWorkloadLabel } from './c-claim.ts';
 import type { CControl } from './c-control.ts';
 import { cLimits, cLimitPins, cPointCaps, cSessionCap } from './c-limits.ts';
 import type { Capture } from './c-supervisor.ts';
+
+const rejectedScore = (score: PointResult) => score.verdict === 'fail' || score.rehearsal === 'fail';
+
+export function timedResult(scores: PointResult[], rehearsal: boolean, tiny: boolean) {
+  const rustGate = inconclusive('requires exact-SHA green Rust lock-order, race, denial, migration, conversion and restore proof');
+  const verdict = combined([...scores.map(p => ({ verdict: p.verdict, reason: pointId(p.point) })), rustGate]);
+  const rehearsalGate = rehearsal ? combined(scores.map(s => ({ verdict: s.rehearsal, reason: pointId(s.point) }))) : undefined;
+  const failed = scores.find(rejectedScore);
+  const withheld = scores.find(score => score.notEvaluated)?.notEvaluated;
+  const complete = !failed && !withheld && (!rehearsal || rehearsalGate === 'pass');
+  const evaluation = failed ? { status: 'FAIL', reasons: [`${pointId(failed.point)} failed a registered gate`] }
+    : { status: 'NOT EVALUATED', reasons: [
+      ...(tiny ? ['registered A/A is outside the tiny diagnostic'] : []),
+      ...(rehearsal ? ['rehearsal is outside product inference'] : [rustGate.reason]),
+      ...scores.flatMap(score => [
+        ...(score.notEvaluated ? [score.notEvaluated] : []),
+        ...(score.evidence.verdict !== 'pass' ? [score.evidence.reason] : []),
+        ...(score.lifecycle?.overlap.verdict === 'inconclusive' ? [score.lifecycle.overlap.reason] : []),
+      ]),
+    ] };
+  return { complete, verdict, rustGate, rehearsalGate, evaluation };
+}
 
 export async function collectC(argv: string[], capture: Capture, guard: ReturnType<typeof cHostGuard>, control: CControl) {
   const { args, cost, planOnly, rehearsal, points } = cOptions(argv);
@@ -55,10 +81,15 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
   if (extension) control.ceiling(cSessionCap(false, points, selected, extension.look.index));
   const results: CResults = { complete: false, rehearsal, points, look, lookSchedule, readRepetitions: repetitions,
     selected, records: { ...extension?.source.records }, parent: extension?.parent };
+  const scores = () => Object.values(results.records).map(record => record.score);
   const planRecords: Record<string, ReturnType<typeof planPoint>> = {};
   const costTrials: Partial<Record<Arm, CostTrial>> = {};
   const saveCost = (complete: boolean) => {
     if (cost) save('cost.json', costReport(cost.point, cost.index, revision, cost.capSeconds, costTrials, complete));
+  };
+  const withhold = (reason: string): never => {
+    control.notEvaluated(reason);
+    throw new Error(reason);
   };
   try {
     saveCost(false);
@@ -72,6 +103,27 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
       .map(f => `load/unread-init/${f}`).concat('load/compose.yml', 'deploy/db-roles.sql', 'load/reactions-629/ubuntu-claim.ts',
         'load/launcher/host-busy.ts', 'load/reactions-629/bounded-exec.ts');
     const sourceHashes = Object.fromEntries(sourceFiles.map(f => [f, sha256(readFileSync(f))]));
+    let aaEvidence: ReturnType<typeof retainAAEvidence> | undefined;
+    if (look) {
+      control.stage('aa-admission');
+      try {
+        if (extension) {
+          const pin = requireAAEvidence(extension.pins.aaEvidence, revision);
+          aaEvidence = retainAAEvidence(revision, file => readFileSync(join(extension.parent, file)), write, pin);
+        } else {
+          const dir = args['rehearsal-evidence'];
+          if (!dir) throw new Error('formal collection requires --rehearsal-evidence with passing A/A');
+          const read = (file: string) => readFileSync(join(dir, file), 'utf8');
+          requireAARehearsal(JSON.parse(read('manifest.json')), JSON.parse(read('pins.json')),
+            JSON.parse(read('metadata.json')), JSON.parse(read('results.json')), {
+              revision, limitsSha256: cLimitPins.limitsSha256, node: process.version, sourceHashes,
+            });
+          aaEvidence = retainAAEvidence(revision, file => readFileSync(join(dir, file)), write);
+        }
+      } catch (error) {
+        return withhold(`A/A admission evidence unavailable: ${String(error)}`);
+      }
+    }
     const roles = join(temp, 'db-roles.sql');
     writeFileSync(roles, readFileSync('deploy/db-roles.sql'));
     const host = hostFingerprint();
@@ -84,7 +136,8 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
     await db.ready();
     control.stage('postgres-migrate');
     db.migrate('c_base', join(temp, 'server/migrations'), join(temp, grantsFile), roles);
-    save('acl.json', proveAcl(db, 'c_base'));
+    save('acl.json', proveAcl(db, 'c_base', cost ? undefined :
+      recordFailure(control, evidence => save('acl-failure.json', evidence))));
     const pins = {
       product, arms: { eager: product.commit, c: product.commit }, sourceHashes, node: process.version, pinnedNode,
       sqlx: command('sqlx', '--version'), image, imageID: docker('inspect', '--format', '{{.Image}}', db.name),
@@ -94,6 +147,7 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
       }),
       docker: JSON.parse(docker('info', '--format', '{"version":{{json .ServerVersion}},"cpus":{{json .NCPU}},"memory":{{json .MemTotal}}}')),
       readSqlHash: sha256(json(readSql)),
+      ...(aaEvidence ? { aaEvidence } : {}),
       fixtureHashes: Object.fromEntries(points.map(point => [pointId(point), sha256(cFixture(point))])),
       settings: JSON.parse(db.sql(`SELECT json_object_agg(name,setting) FROM pg_settings WHERE name IN
         ('shared_buffers','work_mem','jit','synchronous_commit','fsync','full_page_writes','max_connections','wal_level',
@@ -104,6 +158,12 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
     if (extension && !isDeepStrictEqual(pins, extension.pins)) throw new Error('extension pins differ from the parent run');
     save('pins.json', pins);
     save('metadata.json', { label, dirty, start: new Date().toISOString(), parent: extension?.parent, points, selected, look });
+    const aa = rehearsal && !args.tiny ? await runAA(db, readSql, control, check, (file, evidence) => {
+      const bytes = file.endsWith('.gz') ? gzipSync(json(evidence)) : json(evidence);
+      write(file, bytes);
+      return sha256(bytes);
+    }) : undefined;
+    if (aa && aa.some(point => !point.pass)) return withhold('A/A readiness failed; see aa.json and the retained plans');
     for (const old of extension?.inherited ?? []) {
       write(`${old.name}-pairs.json`, old.pairText);
       write(`${old.name}-paths.json`, old.pathText);
@@ -137,15 +197,15 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
           const topicFile = (stage: string) => join(out, `${prefix}-${stage}-topic-positions.jsonl.gz`);
           await control.within('plan arm', caps.setup, { phase: 'plan', point: id, arm, repeat: 0 }, async () => {
             const fail = recordFailure(control, evidence => save(`${prefix}-gate-failure.json`, { point, arm, evidence }));
-            const trial = await planTrial(db, point, seed, arm === 'c', readSql, topicFile, check, control, fail);
-            const { oracle: _oracle, ...evidence } = trial;
+            const trial = await planTrial(db, point, seed, arm === 'c', readSql, topicFile, check, control, fail, join(out, `${prefix}-nested-initializer.log.gz`));
             control.stage('plan-output');
-            write(`${prefix}-plans.json.gz`, gzipSync(json({ label, point, arm, ...evidence })));
+            write(`${prefix}-plans.json.gz`, gzipSync(json({ label, point, arm, ...trial })));
             trials.set(arm, trial);
           });
         }
         const eager = trials.get('eager')!;
         const c = trials.get('c')!;
+        for (const trial of [eager, c]) requireOracles({ ...point, lifecycle: false }, trial.oracle);
         const record = planPoint(point, order, { eager, c });
         const reason = `${id} oracle differences: ${record.oracleDifferences.join(', ')}`;
         if (record.oracleDifferences.length) control.validFailure(reason);
@@ -156,7 +216,8 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
         }
         continue;
       }
-      const paths: Partial<Record<Arm, Awaited<ReturnType<typeof proveInitializer>>>> = {};
+      const paths: Partial<Record<Arm, Awaited<ReturnType<typeof proveInitializer>> &
+        { nested?: Awaited<ReturnType<typeof nestedInitializer>> }>> = {};
       for (const arm of ['eager', 'c'] as const) {
         await control.within('seed/path arm', caps.setup, { phase: 'seed-clone', point: id, arm }, async () => {
           const name = `c_seed_${arm}`;
@@ -166,8 +227,12 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
           if (arm === 'c') db.sql(`INSERT INTO public.unread_snapshot_enabled VALUES (${org});`, name);
           switchState(db, name, arm === 'c');
           if (!extension) {
-            paths[arm] = await proveInitializer(db, 'c_path', name, point, arm === 'c', control);
+            const fail = recordFailure(control, evidence => save(`${id}-${arm}-path-failure.json`, { point, arm, evidence }));
+            const nested = arm === 'c' && point.operation === 'public' && point.members >= 100
+              ? await nestedInitializer(db, name, point, join(out, `${id}-nested-initializer.log.gz`), fail) : undefined;
+            paths[arm] = { ...await proveInitializer(db, 'c_path', name, point, arm === 'c', control, fail), nested };
             control.stage('initializer-output');
+            save(`${id}-${arm}-path.json`, paths[arm]);
             if (paths.eager && paths.c) save(`${id}-paths.json`, paths);
           }
         });
@@ -176,7 +241,7 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
       for (let repeat = pairs.length; repeat < (look?.cumulativePairs ?? pilotPairs); repeat++) {
         await control.within('timed pair', caps.pair, { phase: 'timed-pair', point: id, repeat }, async () => {
           const order = cOrder(index, repeat);
-          const trials = new Map<Arm, { metrics: TrialMetrics; oracle: Record<string, unknown> }>();
+          const trials = new Map<Arm, CapturedTrial & { metrics: TrialMetrics; oracle: Record<string, unknown> }>();
           for (const arm of order) {
             check();
             await control.within('timed arm', caps.arm, { phase: 'timed-arm', point: id, arm, repeat }, async () => {
@@ -211,14 +276,20 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
               const oracle = { ...trial.oracle, ...(lifecycle && { lifecycle: lifecycle.oracle }) };
               control.stage('timed-arm-output');
               write(`${prefix}.json.gz`, gzipSync(json({ point, label, arm, repeat, order, topicFiles, trial, lifecycle })));
-              trials.set(arm, { metrics, oracle });
+              trials.set(arm, { metrics, oracle, trial, lifecycle });
             });
           }
           const eager = trials.get('eager')!;
           const c = trials.get('c')!;
+          for (const trial of [eager, c]) requireOracles(point, trial.oracle);
           const differences = compareOracles(point, eager.oracle, c.oracle);
           if (differences.length) control.validFailure(`${id} repeat ${repeat} oracle differences: ${differences.join(', ')}`);
-          pairs.push({ repeat, order, eager: eager.metrics, c: c.metrics, differences });
+          const review = reviewTimedPair(point, eager, c, repetitions);
+          if (repeat === 0 && paths.eager && paths.c) {
+            reviewPlanSeries(review, 'initializer writer', paths.eager.plans, paths.c.plans, point.operation === 'regrant' ? 2 : 1);
+            for (const plan of paths.c.nested?.plans ?? []) reviewPlan(review, 'nested initializer', undefined, plan);
+          }
+          pairs.push({ repeat, order, eager: eager.metrics, c: c.metrics, differences, review });
           control.stage('timed-pair-output');
           save(`${id}-pairs.json`, pairs);
           if (differences.length) throw new Error(`${id} repeat ${repeat} oracle differences: ${differences.join(', ')}`);
@@ -226,11 +297,14 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
       }
       results.records[id] = { score: scorePoint(point, index, pairs, look, repetitions),
         pairHash: sha256(json(pairs)), pathHash: sha256(readFileSync(join(out, `${id}-paths.json`))) };
-      const rejected = results.records[id].score.verdict === 'fail';
-      const reason = `${id} failed a registered gate`;
-      if (rejected) control.validFailure(reason);
+      if (rejectedScore(results.records[id].score)) {
+        const summary = timedResult(scores(), rehearsal, Boolean(args.tiny));
+        const reason = summary.evaluation.reasons[0];
+        control.validFailure(reason);
+        save('results.json', { ...results, ...summary });
+        throw new Error(reason);
+      }
       save('results.json', results);
-      if (rejected) throw new Error(reason);
       control.stage('point-cleanup');
       for (const arm of ['eager', 'c']) db.drop(`c_seed_${arm}`);
     }
@@ -246,14 +320,14 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
       save('results.pending.json', report);
       console.log(`${label} · ${join(out, 'results.json')}\n${planSummaryTable(points, report.summary)}`);
     } else {
-      const scores = Object.values(results.records).map(r => r.score);
-      const rustGate = inconclusive('requires separately pinned green Rust race, denial, migration, conversion and restore evidence');
-      const verdict = combined([...scores.map(p => ({ verdict: p.verdict, reason: pointId(p.point) })), rustGate]);
-      const rehearsalGate = rehearsal ? combined(scores.map(s => ({ verdict: s.rehearsal, reason: pointId(s.point) }))) : undefined;
+      const pointScores = scores();
+      const summary = timedResult(pointScores, rehearsal, Boolean(args.tiny));
       save('host-after.json', hostState());
-      save('results.pending.json', { ...results, complete: true, verdict, rustGate, rehearsalGate });
-      console.log(`${label} · ${rehearsalGate ?? verdict} · ${join(out, 'results.json')}`);
-      if (verdict === 'fail' || rehearsal && rehearsalGate !== 'pass') process.exitCode = 1;
+      save(summary.complete ? 'results.pending.json' : 'results.json', { ...results, ...summary });
+      console.log(`${label} · ${summary.rehearsalGate ?? summary.verdict} · ${join(out, 'results.json')}`);
+      const withheld = pointScores.find(score => score.notEvaluated);
+      if (withheld) return withhold(`${pointId(withheld.point)}: ${withheld.notEvaluated}`);
+      if (!summary.complete) process.exitCode = 1;
     }
   } catch (error) {
     if (cost) save('failure.json', { label, error: String(error) });
