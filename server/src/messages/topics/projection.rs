@@ -127,14 +127,7 @@ page_positions AS MATERIALIZED (
             COALESCE(tr.read_ordinal - tr.read_own_ordinal,
                 CASE WHEN p.topic_id IS NOT NULL AND cr.snapshot_id IS NOT NULL AND p.last_seq > cr.initial_seq THEN (
                     SELECT st.total_ordinal - COALESCE(so.own_ordinal, 0)
-                    FROM (
-                        SELECT st.total_ordinal FROM unread_snapshot_totals st
-                        WHERE NOT batch.short_page
-                            AND (st.organization_id, st.channel_id, st.frontier, st.snapshot_id, st.topic_id)
-                                = ($1, $4, cr.initial_seq, cr.snapshot_id, p.topic_id)
-                        UNION ALL
-                        SELECT small.total_ordinal WHERE batch.short_page AND small.total_ordinal IS NOT NULL
-                    ) st
+                    FROM unread_snapshot_totals st
                     LEFT JOIN LATERAL (
                         SELECT own_ordinal FROM unread_snapshot_own so
                         WHERE cr.snapshot_has_own
@@ -142,28 +135,35 @@ page_positions AS MATERIALIZED (
                                 = ($1, $4, cr.initial_seq, cr.snapshot_id, p.topic_id, $2)
                         OFFSET 0
                     ) so ON true
+                    WHERE (st.organization_id, st.channel_id, st.frontier, st.snapshot_id, st.topic_id)
+                        = ($1, $4, cr.initial_seq, cr.snapshot_id, p.topic_id)
+                        -- Keep the counter check correlated to the snapshot row so
+                        -- small snapshots also use the full-key lookup.
+                        AND EXISTS (
+                            SELECT FROM channel_message_sequences cs
+                            WHERE cs.organization_id = $1 AND cs.channel_id = st.channel_id
+                                AND cs.seq > st.frontier
+                            OFFSET 0
+                        )
                 ) END, 0) AS read_other_ordinal
         FROM unnest(batch.rows) p(topic_id uuid, first_seq bigint, last_seq bigint, current_last_seq bigint,
             message_count bigint, name text)
         -- Fetch the short page's keys together so a small relation is visited
         -- once. A full page uses a separate unique lookup for each Topic.
+        -- Start the short lookup at the first key in primary-key order.
         LEFT JOIN (
             SELECT tr.topic_id, tr.read_seq, tr.read_ordinal, tr.read_own_ordinal
             FROM topic_read_positions tr
             WHERE batch.short_page AND cr.channel_id IS NOT NULL
                 AND tr.organization_id = $1 AND tr.channel_id = $4 AND tr.member_id = $2
+                AND (tr.channel_id, tr.member_id, tr.topic_id) >= ($4, $2, (
+                    SELECT k.topic_id FROM unnest(batch.topic_ids) k(topic_id)
+                    ORDER BY k.topic_id LIMIT 1
+                ))
                 AND tr.topic_id = ANY(batch.topic_ids)
             ORDER BY tr.topic_id
             LIMIT cardinality(batch.topic_ids)
         ) explicit ON explicit.topic_id = p.topic_id
-        LEFT JOIN (
-            SELECT st.topic_id, st.total_ordinal
-            FROM unnest(batch.topic_ids) k(topic_id)
-            JOIN unread_snapshot_totals st ON (st.organization_id, st.channel_id, st.frontier, st.snapshot_id, st.topic_id)
-                = ($1, $4, cr.initial_seq, cr.snapshot_id, k.topic_id)
-            WHERE batch.short_page AND cr.snapshot_id IS NOT NULL
-            OFFSET 0
-        ) small ON small.topic_id = p.topic_id
         LEFT JOIN LATERAL (
             SELECT explicit.read_seq, explicit.read_ordinal, explicit.read_own_ordinal WHERE batch.short_page
             UNION ALL

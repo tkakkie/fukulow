@@ -33,6 +33,14 @@ WITH unread_topics AS MATERIALIZED (
                 ) so ON true
                 WHERE (st.organization_id, st.channel_id, st.frontier, st.snapshot_id, st.topic_id)
                     = ($1, p.channel_id, p.initial_seq, p.snapshot_id, t.id)
+                    -- Keep this as a per-row predicate to favor the full-key probe
+                    -- even when the snapshot relation fits on one page.
+                    AND EXISTS (
+                        SELECT FROM channel_message_sequences cs
+                        WHERE cs.organization_id = $1 AND cs.channel_id = st.channel_id
+                            AND cs.seq > st.frontier
+                        OFFSET 0
+                    )
             ) END, 0) AS read_other_ordinal
     FROM topics t
     JOIN channel_read_positions p ON p.organization_id = $1 AND p.member_id = $2

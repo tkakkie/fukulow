@@ -144,7 +144,7 @@ function inheritTopicOrdinals(sql: string, topic: string, position: string, anch
   return sql.replace(fallback, ') END, g.ordinal - g.own_ordinal, 0) AS read_other_ordinal')
     .replace(anchor, `    LEFT JOIN LATERAL (
         SELECT o.* FROM message_count_ordinals($1, ${position}.channel_id, ${topic}, $2, ${position}.initial_seq) o
-        WHERE tr.read_seq IS NULL AND ${position}.initial_seq IS NOT NULL
+        WHERE ${topic} IS NOT NULL AND tr.read_seq IS NULL AND ${position}.initial_seq IS NOT NULL
             AND ${position}.snapshot_id IS NULL
         OFFSET 0
     ) g ON true
