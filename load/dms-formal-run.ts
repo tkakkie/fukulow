@@ -73,7 +73,12 @@ export function planRun(config: Config, platform?: NodeJS.Platform) {
 
 type RunPlan = ReturnType<typeof planRun>;
 
-function createRunControl(config: Config, runtime: Runtime, plan: RunPlan, id: string, machine?: string) {
+async function anonymousVolumes(exec:Executor, timeout=5000) {
+  const names=await checked(exec,{program:'docker',args:['volume','ls','-q','--filter','label=com.docker.volume.anonymous'],timeout});
+  return names.split(/\s+/).filter(Boolean);
+}
+
+function createRunControl(config: Config, runtime: Runtime, plan: RunPlan, id: string, machine?: string, volumesBefore?: Set<string>) {
   const { local, diagnostic, marked, label, totalArms } = plan;
   const root=`${plan.localOs?realpathSync(localRunParent(plan.localOs,config.output)):'/tmp'}/${id}`, checkout=resolve(import.meta.dirname,'..');
   const roleRoot=(host:string)=>local?root+'/'+host:root;
@@ -165,6 +170,18 @@ function createRunControl(config: Config, runtime: Runtime, plan: RunPlan, id: s
     };
     const failures=local?await localCleanup():await Promise.allSettled(hosts.map(host=>remote(host,`if test -f ${quote(root+'/harness/load/dms-formal-host.ts')} && test -f ${quote(root+'/state.json')}; then timeout --signal=KILL 180s sh -c 'export DM_FORMAL_OWNED_GROUP=$PPID; exec "$@"' dm-worker env NODE_EXTRA_CA_CERTS=${quote(root+'/ca.crt')} node ${quote(root+'/harness/load/dms-formal-host.ts')} cleanup && timeout --signal=KILL 10s sh -c 'export DM_FORMAL_OWNED_GROUP=$PPID; exec "$@"' dm-worker env NODE_EXTRA_CA_CERTS=${quote(root+'/ca.crt')} node ${quote(root+'/harness/load/dms-formal-host.ts')} stop-workers; else rm -rf ${quote(root)}; fi`,190000,`${config.output}/host-${hosts.indexOf(host)}-cleanup.log`)));
     json('cleanup.json',failures.map((result,index)=>({role:['app','db','generator'][index],ok:result.status==='fulfilled',retained:result.status==='fulfilled'?'Private scratch/raw evidence and shared base images/cache (if bootstrapped)':'Removal failed; inspect host cleanup log'})));
+    if(volumesBefore) {
+      const end=Math.min(config.deadline ?? Infinity,(progress.interruptedAtMs ?? Infinity)+cleanupReserveMs);
+      const timeout=Math.min(5000,end-Date.now());
+      const after=timeout>0?await anonymousVolumes(runtime.exec,timeout).catch(()=>undefined):undefined;
+      const remaining=after?.filter(name=>!volumesBefore.has(name));
+      json('cleanup-volumes.json',remaining?{ok:remaining.length===0,remaining}:{ok:false,reason:'Anonymous volume inventory unavailable'});
+      if(!remaining || remaining.length) {
+        const error=new Error('Docker volume cleanup incomplete; see cleanup-volumes.json');
+        progress.lastError ??= error.message;
+        throw error;
+      }
+    }
     if (failures.some(result=>result.status==='rejected')) throw new Error('Remote cleanup incomplete; see cleanup.json and private state');
   })();
   const signal=()=>{progress.interrupted=true;progress.interruptedAtMs ??= Date.now();abort.abort();progress.lastError='Interrupted by signal';status();if(progress.phase!=='seed' || !(diagnostic || plan.instrumentSeed))void cleanup().catch(()=>{});};
@@ -579,7 +596,11 @@ export async function run(config:Config, runtime:Runtime=defaultRuntime) {
   const id=`dm-formal-${randomUUID()}`, machine=plan.ubuntu?(runtime.readUbuntuMachine ?? ubuntuMachine)():undefined;
   const release=plan.ubuntu?await claimUbuntuHost(runtime.exec,resolve(import.meta.dirname,'..'),id):undefined;
   let control: RunControl;
-  try {control=createRunControl(config,runtime,plan,id,machine);}
+  try {
+    // Unattached anonymous volumes have no run label. Diff the locked daemon's inventory across the run.
+    const volumesBefore=plan.ubuntu && overhead?new Set(await anonymousVolumes(runtime.exec)):undefined;
+    control=createRunControl(config,runtime,plan,id,machine,volumesBefore);
+  }
   catch(error){
     try {release?.();} catch { /* Keep the initialization error. */ }
     throw error;

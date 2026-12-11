@@ -7,14 +7,28 @@ import { execute } from './dms-formal-exec.ts';
 import { overheadOrder } from './dms-formal-overhead.ts';
 import { rawRehearsalSuffix } from './dms-formal-rehearsal-artifacts.ts';
 import { rehearsalLabel } from './dms-formal-rehearsal.ts';
-import { run } from './dms-formal-run.ts';
+import { run, type Runtime } from './dms-formal-run.ts';
 import { seedRunFixture } from './dms-formal-seed-test-fixture.ts';
 import { GiB } from './dms-formal-storage.ts';
 import { overheadTiming, rehearsalCoreSeconds, shortSchedule } from './dms-formal-timing.ts';
 import { sets796 } from './harness-core/frequency-layout.ts';
 
+function mockAnonymousVolumes(runtime:Runtime, events:string[], after?:string) {
+  const exec=runtime.exec, existing='a'.repeat(64);
+  let calls=0;
+  runtime.exec=async command=>{
+    if(command.program!=='docker' || command.args[0]!=='volume')return exec(command);
+    assert.deepEqual(command.args,['volume','ls','-q','--filter','label=com.docker.volume.anonymous']);
+    events.push('list anonymous volumes');
+    if(calls++===0)return {code:0,stdout:existing+'\n'};
+    if(after===undefined)return {code:1,stdout:''};
+    return {code:0,stdout:existing+'\n'+after};
+  };
+}
+
 for(const busy of [70,71])test('formal rehearsal stops between arms unless client CPU passes at '+busy+'%',async t=>{
   const {config,runtime,events,json,output}=seedRunFixture(t,{rehearsal:true,busy});
+  mockAnonymousVolumes(runtime,events,'');
   if(busy>70)await assert.rejects(run(config,runtime),/client CPU gate failed/);
   else assert.equal((await run(config,runtime)).infrastructureFailure,false);
   assert.deepEqual(events.filter(event=>['inspect C','inspect B','seed','snapshot','restore','switch B','switch C'].includes(event)),
@@ -53,6 +67,32 @@ for(const busy of [70,71])test('formal rehearsal stops between arms unless clien
     } else assert.ok(file.name.endsWith(rawRehearsalSuffix),path);
   }
   assert.equal(json('cleanup.json').records.length,3);
+  assert.equal(json('cleanup-volumes.json').ok,true);
+  assert.deepEqual(json('cleanup-volumes.json').remaining,[]);
+  assert.ok(events.indexOf('list anonymous volumes')<events.indexOf('preflight'));
+  assert.deepEqual(events.filter(event=>event==='cleanup'||event==='list anonymous volumes'),
+    ['list anonymous volumes','cleanup','cleanup','cleanup','list anonymous volumes']);
+});
+
+test('formal rehearsal rejects a new anonymous volume after all three roles clean up',async t=>{
+  const {config,runtime,events,json,output}=seedRunFixture(t,{rehearsal:true});
+  const leftover='b'.repeat(64);
+  mockAnonymousVolumes(runtime,events,leftover+'\n');
+  await assert.rejects(run(config,runtime),/Docker volume cleanup incomplete/);
+  assert.deepEqual(json('cleanup.json').records.map((row:{ok:boolean})=>row.ok),[true,true,true]);
+  assert.equal(json('cleanup-volumes.json').ok,false);
+  assert.deepEqual(json('cleanup-volumes.json').remaining,[leftover]);
+  assert.equal(json('status.json').phase,'failed');
+  assert.equal(existsSync(resolve(output,'../runs/HOST-BUSY')),true);
+});
+
+test('formal rehearsal treats an unreadable final volume inventory as failed cleanup',async t=>{
+  const {config,runtime,events,json,output}=seedRunFixture(t,{rehearsal:true});
+  mockAnonymousVolumes(runtime,events);
+  await assert.rejects(run(config,runtime),/Docker volume cleanup incomplete/);
+  assert.equal(json('cleanup-volumes.json').ok,false);
+  assert.equal(json('cleanup-volumes.json').reason,'Anonymous volume inventory unavailable');
+  assert.equal(existsSync(resolve(output,'../runs/HOST-BUSY')),true);
 });
 
 test('formal rehearsal uses the regular shared start-space floor before image or host setup', async t => {

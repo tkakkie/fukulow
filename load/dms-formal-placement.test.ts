@@ -81,7 +81,7 @@ test('Ubuntu only releases the container gate after host verification and remove
           ['create','--name','owned','--pull=never','--cgroup-parent',measurementSlice,'--cpuset-cpus',sets796[role].join(','),'--memory','1g']);
         if(args[0]==='inspect')return args.includes('{{.State.Running}}')?'true':JSON.stringify(fixture.args);
         if(args[0]==='rm') {
-          assert.deepEqual(args,['rm','-f','owned']);
+          assert.deepEqual(args,['rm','-fv','owned']);
           assert.equal(existsSync(gate),false);
           finish('removed');
         }
@@ -120,7 +120,7 @@ test('Ubuntu removes the container when attach exits before placement verificati
     attach:async () => '',
     save:() => assert.fail('placement was never reached'),
   }), PlacementError);
-  assert.deepEqual(commands.at(-1), ['rm', '-f', 'owned']);
+  assert.deepEqual(commands.at(-1), ['rm', '-fv', 'owned']);
   assert.equal(existsSync(directory), false);
 });
 
@@ -135,7 +135,7 @@ test('Ubuntu removes the container after an attach timeout and preserves the err
     docker:async args => {
       if(args[0]==='inspect')return args.includes('{{.State.Running}}') ? 'true' : JSON.stringify(fixture.args);
       if(args[0]==='rm') {
-        assert.deepEqual(args, ['rm', '-f', 'owned']);
+        assert.deepEqual(args, ['rm', '-fv', 'owned']);
         removeAttempted = true;
         throw new Error('Docker removal failed');
       }

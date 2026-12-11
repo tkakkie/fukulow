@@ -464,7 +464,7 @@ async function ship(s: HostState, attempt: number) {
 
 async function stopGenerators(s: HostState) {
   const ids=(await docker(['ps','-aq','--filter',`label=dm-formal=${s.id}`,...(s.target==='local'?['--filter',`name=${s.id}-k6-`]:[])])).split(/\s+/).filter(Boolean);
-  if(ids.length)await docker(['rm','-f',...ids]);
+  if(ids.length)await docker(['rm','-fv',...ids]);
 }
 
 async function prepareGenerator(s: HostState) {
@@ -473,7 +473,7 @@ async function prepareGenerator(s: HostState) {
 }
 
 async function startOverheadArm(s: HostState, attempt: number) {
-  await docker(['rm','-f',`${s.id}-app-1`]);
+  await docker(['rm','-fv',`${s.id}-app-1`]);
   await launchApp(s,image(s,overheadOrder[attempt-1]),attempt);
 }
 
