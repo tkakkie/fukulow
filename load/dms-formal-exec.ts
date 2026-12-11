@@ -3,7 +3,7 @@ import { createWriteStream, writeFileSync } from 'node:fs';
 import { currentGroup, stopGroups } from './dms-formal-groups.ts';
 // redactLog: the log is kept in memory (at most redactedLogLimit bytes; more marks the capture incomplete) and written
 // once, redacted, when the command ends, so raw output (cp and scp can print home paths) never reaches the log file.
-export type Command = { program: string; args: string[]; input?: string; timeout?: number; log?: string; signal?: AbortSignal; env?:NodeJS.ProcessEnv; captureStderr?:boolean; redactLog?:(text:string)=>string };
+export type Command = { program: string; args: string[]; input?: string | Buffer; timeout?: number; log?: string; signal?: AbortSignal; env?:NodeJS.ProcessEnv; captureStderr?:boolean; redactLog?:(text:string)=>string };
 export const redactedLogLimit=1024*1024;
 export type Result = { code: number; stdout: string; stderr?:string };
 export type Executor = (command: Command) => Promise<Result>;
