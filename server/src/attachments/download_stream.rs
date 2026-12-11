@@ -21,38 +21,34 @@ pub(super) fn body(
     let (sender, receiver) = mpsc::channel(1);
     tokio::spawn(async move {
         let _permit = permit;
-        let transfer = async {
-            let mut remaining = length;
-            while remaining > 0 {
-                let Ok(slot) = sender.reserve().await else {
+        let mut remaining = length;
+        while remaining > 0 {
+            let Ok(Ok(slot)) = timeout_at(deadline, sender.reserve()).await else {
+                return;
+            };
+            if sender.is_closed() || Instant::now() >= deadline {
+                return;
+            }
+            let mut chunk = vec![0; remaining.min(CHUNK_BYTES) as usize];
+            // Tokio File can have a blocking job in flight while read is pending.
+            // Let that job finish with the slot held even if the HTTP body is gone.
+            match reader.read(&mut chunk).await {
+                Ok(count) if count > 0 => {
+                    chunk.truncate(count);
+                    remaining -= count as u64;
+                    slot.send(Ok(Bytes::from(chunk)));
+                }
+                result => {
+                    tracing::warn!(target: "fukulow", event = "attachment_download_read_failed");
+                    slot.send(Err(result.err().unwrap_or_else(|| {
+                        io::Error::new(io::ErrorKind::UnexpectedEof, "attachment truncated")
+                    })));
                     return;
-                };
-                let mut chunk = vec![0; remaining.min(CHUNK_BYTES) as usize];
-                match reader.read(&mut chunk).await {
-                    Ok(count) if count > 0 => {
-                        chunk.truncate(count);
-                        remaining -= count as u64;
-                        slot.send(Ok(Bytes::from(chunk)));
-                    }
-                    result => {
-                        tracing::warn!(target: "fukulow", event = "attachment_download_read_failed");
-                        slot.send(Err(result.err().unwrap_or_else(|| {
-                            io::Error::new(io::ErrorKind::UnexpectedEof, "attachment truncated")
-                        })));
-                        return;
-                    }
                 }
             }
-            // Keep the permit until the HTTP body accepts the last chunk or is dropped.
-            sender.closed().await;
-        };
-        let _ = timeout_at(deadline, async {
-            tokio::select! {
-                _ = sender.closed() => {}
-                _ = transfer => {}
-            }
-        })
-        .await;
+        }
+        // Keep the permit until the HTTP body accepts the last chunk or is dropped.
+        let _ = timeout_at(deadline, sender.closed()).await;
     });
     Body::from_stream(stream::unfold(
         (receiver, length),
@@ -60,18 +56,12 @@ pub(super) fn body(
             if remaining == 0 {
                 return None;
             }
-            let chunk = if Instant::now() >= deadline {
-                Err(io::Error::new(
+            let chunk = match timeout_at(deadline, receiver.recv()).await {
+                Ok(Some(chunk)) if Instant::now() < deadline => chunk,
+                _ => Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "attachment download deadline",
-                ))
-            } else {
-                receiver.recv().await.unwrap_or_else(|| {
-                    Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "attachment download interrupted",
-                    ))
-                })
+                )),
             };
             let remaining = chunk
                 .as_ref()

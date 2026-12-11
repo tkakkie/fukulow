@@ -73,6 +73,29 @@ async fn download_requires_dm_participation_and_survives_peer_deactivation(pool:
     set_member_active_for_test(&f.pools.admin, f.org, peer, false).await;
     assert_hidden(f.get(id, &peer_token, &[]).await, false).await;
     assert_eq!(f.get(id, &f.token, &[]).await.status(), StatusCode::OK);
+    set_member_active_for_test(&f.pools.admin, f.org, peer, true).await;
+    for method in [Method::GET, Method::HEAD] {
+        let head = method == Method::HEAD;
+        let request = download_request(
+            method,
+            f.org,
+            id,
+            &peer_token,
+            &[(header::IF_NONE_MATCH, "*")],
+        );
+        assert_hidden(f.call(request).await, head).await;
+    }
+    let renewed = bearer_json_request(
+        &f.app,
+        "POST",
+        &format!("/api/v1/orgs/{}/dms", f.org),
+        &f.token,
+        json!({"member_id":peer, "renew":true}),
+    )
+    .await;
+    assert_eq!(renewed.status(), StatusCode::OK);
+    assert_eq!(body(renewed).await["id"], dm.to_string());
+    assert_eq!(f.get(id, &peer_token, &[]).await.status(), StatusCode::OK);
 }
 
 #[fukulow_test::test]
@@ -130,6 +153,8 @@ async fn download_rechecks_deactivated_member(pool: PgPool) {
 async fn download_hides_unbound_abandoned_and_deleted_attachments(pool: PgPool) {
     let f = Fixture::new(pool, UploadLimits::default()).await;
     let (id, message) = f.bound(f.channel, vec![6], 1).await;
+    let reader = member(&f.pools.admin, f.org, Uuid::new_v4(), "member").await;
+    assert_eq!(f.get(id, &reader, &[]).await.status(), StatusCode::OK);
     delete_for_test(&f.pools.admin, f.org, message).await;
     assert!(f.object(id).exists());
     let unbound = f.upload_bytes(f.channel, vec![6]).await;
@@ -141,6 +166,17 @@ async fn download_hides_unbound_abandoned_and_deleted_attachments(pool: PgPool) 
     assert!(!f.object(abandoned).exists());
     for id in [id, unbound, abandoned] {
         assert_hidden(f.get(id, &f.token, &[]).await, false).await;
+    }
+    for method in [Method::GET, Method::HEAD] {
+        let head = method == Method::HEAD;
+        let request = download_request(
+            method,
+            f.org,
+            unbound,
+            &reader,
+            &[(header::IF_NONE_MATCH, "*")],
+        );
+        assert_hidden(f.call(request).await, head).await;
     }
 }
 

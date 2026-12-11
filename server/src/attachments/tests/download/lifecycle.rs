@@ -2,21 +2,64 @@ use super::*;
 use crate::{
     attachments::{DownloadLimits, Removal, expiry_rows, sweep},
     messages::attachment_message::delete_for_test,
+    test_support::{Blocked, Count, poll_until, wait_blocked},
 };
 use axum::body::HttpBody;
-use std::future::poll_fn;
+use std::{
+    future::poll_fn,
+    sync::{Mutex, mpsc},
+};
+use tokio::{sync::mpsc as async_mpsc, time::timeout};
+
+impl Fixture {
+    async fn configure_downloads(&mut self, limits: DownloadLimits) {
+        self.uploads = self.uploads.clone().with_download_limits(limits);
+        let mut state = AppState::for_test(self.pools.app.clone()).await;
+        state.attachment_uploads = Some(self.uploads.clone());
+        self.app = crate::app(state, Default::default());
+    }
+
+    fn stall_blob_open(&mut self) -> (async_mpsc::UnboundedReceiver<()>, mpsc::Sender<()>) {
+        let (started, starts) = async_mpsc::unbounded_channel();
+        let (resume, gate) = mpsc::channel();
+        let gate = Mutex::new(gate);
+        self.uploads.store.stall_open_for_test(move || {
+            let _ = started.send(());
+            let _ = gate.lock().unwrap().recv();
+        });
+        (starts, resume)
+    }
+
+    fn start_download(
+        &self,
+        method: Method,
+        id: Uuid,
+        token: &str,
+    ) -> tokio::task::JoinHandle<Response> {
+        let app = self.app.clone();
+        let request = download_request(method, self.org, id, token, &[]);
+        tokio::spawn(async move { app.oneshot(request).await.unwrap() })
+    }
+
+    async fn get_after_slot_release(&self, id: Uuid, token: &str) -> Response {
+        poll_until(Duration::from_secs(5), async || {
+            let response = self.get(id, token, &[]).await;
+            (response.status() != StatusCode::TOO_MANY_REQUESTS).then_some(response)
+        })
+        .await
+        .unwrap()
+    }
+}
 
 async fn limited(pool: PgPool) -> Fixture {
     let mut f = Fixture::new(pool, UploadLimits::default()).await;
-    f.uploads = f.uploads.with_download_limits(DownloadLimits {
+    f.configure_downloads(DownloadLimits {
         member_concurrent: 1,
         process_concurrent: 2,
         class_b_monthly: 8,
         ..Default::default()
-    });
-    let mut state = AppState::for_test(f.pools.app.clone()).await;
-    state.attachment_uploads = Some(f.uploads.clone());
-    f.app = crate::app(state, Default::default());
+    })
+    .await;
     f
 }
 
@@ -92,7 +135,7 @@ async fn download_caps_release_after_disconnect_and_completed_body(pool: PgPool)
         .unwrap();
     assert!(first.into_data().unwrap().len() < bytes.len());
     drop(owner);
-    let complete = f.get(id, &f.token, &[]).await;
+    let complete = f.get_after_slot_release(id, &f.token).await;
     assert_eq!(complete.status(), StatusCode::OK);
     assert_eq!(
         to_bytes(complete.into_body(), bytes.len())
@@ -101,7 +144,10 @@ async fn download_caps_release_after_disconnect_and_completed_body(pool: PgPool)
             .as_ref(),
         &bytes
     );
-    assert_eq!(f.get(id, &third, &[]).await.status(), StatusCode::OK);
+    assert_eq!(
+        f.get_after_slot_release(id, &third).await.status(),
+        StatusCode::OK
+    );
     drop(second);
 }
 
@@ -129,6 +175,117 @@ async fn missing_or_mismatched_blob_releases_the_download_slot(pool: PgPool) {
             to_bytes(response.into_body(), 16).await.unwrap().as_ref(),
             &[4]
         );
+    }
+}
+
+#[fukulow_test::test]
+async fn stalled_blob_opens_keep_slots_after_timeout_and_cancel(pool: PgPool) {
+    let mut f = Fixture::new(pool, UploadLimits::default()).await;
+    let (id, _) = f.bound(f.channel, b"bytes".to_vec(), 1).await;
+    let other = member(&f.pools.admin, f.org, Uuid::new_v4(), "member").await;
+    let third = member(&f.pools.admin, f.org, Uuid::new_v4(), "member").await;
+    let (mut starts, resume) = f.stall_blob_open();
+    f.configure_downloads(DownloadLimits {
+        member_concurrent: 1,
+        process_concurrent: 2,
+        deadline_seconds: 2,
+        ..Default::default()
+    })
+    .await;
+
+    let timed = f.start_download(Method::GET, id, &f.token);
+    let cancelled = f.start_download(Method::HEAD, id, &other);
+    for _ in 0..2 {
+        assert_eq!(
+            timeout(Duration::from_secs(5), starts.recv())
+                .await
+                .unwrap(),
+            Some(())
+        );
+    }
+    cancelled.abort();
+    assert!(cancelled.await.unwrap_err().is_cancelled());
+    denial(
+        timed.await.unwrap(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "attachment_storage_unavailable",
+    )
+    .await;
+    for token in [&f.token, &other, &third] {
+        denial(
+            f.get(id, token, &[]).await,
+            StatusCode::TOO_MANY_REQUESTS,
+            "download_capacity",
+        )
+        .await;
+    }
+    assert!(starts.try_recv().is_err());
+
+    drop(resume);
+    let response = f.get_after_slot_release(id, &f.token).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(to_bytes(response.into_body(), 16).await.unwrap(), "bytes");
+}
+
+#[fukulow_test::test]
+async fn delete_committed_during_blob_open_hides_get_and_head_before_handoff(pool: PgPool) {
+    let mut f = Fixture::new(pool, UploadLimits::default()).await;
+    let (mut starts, resume) = f.stall_blob_open();
+    f.configure_downloads(DownloadLimits::default()).await;
+    for (seq, method) in [(1, Method::GET), (2, Method::HEAD)] {
+        let (id, message) = f.bound(f.channel, b"bytes".to_vec(), seq).await;
+        let head = method == Method::HEAD;
+        let pending = f.start_download(method.clone(), id, &f.token);
+        assert_eq!(
+            timeout(Duration::from_secs(5), starts.recv())
+                .await
+                .unwrap(),
+            Some(())
+        );
+        timeout(
+            Duration::from_secs(5),
+            delete_for_test(&f.pools.admin, f.org, message),
+        )
+        .await
+        .unwrap();
+        resume.send(()).unwrap();
+
+        let response = timeout(Duration::from_secs(5), pending)
+            .await
+            .unwrap()
+            .unwrap();
+        let missing = f
+            .call(download_request(
+                method,
+                f.org,
+                Uuid::new_v4(),
+                &f.token,
+                &[],
+            ))
+            .await;
+        assert_eq!(response.headers(), missing.headers());
+        assert_hidden(response, head).await;
+    }
+}
+
+#[fukulow_test::test]
+async fn get_and_head_wait_for_in_flight_delete_before_handoff(pool: PgPool) {
+    let f = Fixture::new(pool, UploadLimits::default()).await;
+    for (seq, method) in [(1, Method::GET), (2, Method::HEAD)] {
+        let (id, message) = f.bound(f.channel, b"bytes".to_vec(), seq).await;
+        let head = method == Method::HEAD;
+        let mut deleting = f.pools.admin.begin().await.unwrap();
+        delete_for_test(&mut *deleting, f.org, message).await;
+        let pending = f.start_download(method, id, &f.token);
+        wait_blocked(
+            &f.pools.admin,
+            Blocked::LockQuery("SELECT true FROM public.messages%NOT deleted FOR SHARE"),
+            Count::Exactly(1),
+            Duration::from_secs(5),
+        )
+        .await;
+        deleting.commit().await.unwrap();
+        assert_hidden(pending.await.unwrap(), head).await;
     }
 }
 

@@ -3,6 +3,25 @@
 pub(crate) const LIVE_MESSAGES_SQL: &str =
     "SELECT id, channel_id FROM public.messages WHERE organization_id=$1 AND NOT deleted";
 
+pub(crate) async fn lock_live(
+    conn: &mut sqlx::PgConnection,
+    org: uuid::Uuid,
+    channel: uuid::Uuid,
+    message: uuid::Uuid,
+) -> Result<bool, sqlx::Error> {
+    // Delete updates a non-key column, so FOR KEY SHARE would let it pass.
+    Ok(sqlx::query_scalar::<_, bool>(
+        "SELECT true FROM public.messages
+         WHERE organization_id=$1 AND channel_id=$2 AND id=$3 AND NOT deleted FOR SHARE",
+    )
+    .bind(org)
+    .bind(channel)
+    .bind(message)
+    .fetch_optional(conn)
+    .await?
+    .is_some())
+}
+
 #[cfg(test)]
 pub(crate) async fn insert_for_test(
     pool: &sqlx::PgPool,
@@ -25,11 +44,15 @@ pub(crate) async fn insert_for_test(
 }
 
 #[cfg(test)]
-pub(crate) async fn delete_for_test(pool: &sqlx::PgPool, org: uuid::Uuid, message: uuid::Uuid) {
+pub(crate) async fn delete_for_test<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    org: uuid::Uuid,
+    message: uuid::Uuid,
+) {
     sqlx::query("UPDATE public.messages SET deleted=true WHERE organization_id=$1 AND id=$2")
         .bind(org)
         .bind(message)
-        .execute(pool)
+        .execute(executor)
         .await
         .unwrap();
 }

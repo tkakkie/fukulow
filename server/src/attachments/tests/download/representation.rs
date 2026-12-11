@@ -1,5 +1,9 @@
 use super::*;
 use sha2::{Digest, Sha256};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+};
 
 #[fukulow_test::test]
 async fn download_headers_use_detected_type_for_get_and_cookie_head(pool: PgPool) {
@@ -225,4 +229,40 @@ async fn matching_validator_skips_blob_access_for_get_and_head(pool: PgPool) {
         "attachment_storage_unavailable",
     )
     .await;
+}
+
+#[fukulow_test::test]
+async fn get_and_head_304_omit_content_length_on_the_wire(pool: PgPool) {
+    let f = Fixture::new(pool, UploadLimits::default()).await;
+    let (id, _) = f.bound(f.channel, b"bytes".to_vec(), 1).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, f.app).await.unwrap() });
+    for method in [Method::GET, Method::HEAD] {
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        stream.write_all(format!(
+            "{method} /api/v1/orgs/{}/attachments/{id} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nIf-None-Match: *\r\nConnection: close\r\n\r\n",
+            f.org, f.token,
+        ).as_bytes()).await.unwrap();
+        let mut response = String::new();
+        tokio::time::timeout(Duration::from_secs(5), stream.read_to_string(&mut response))
+            .await
+            .unwrap()
+            .unwrap();
+        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+        let headers = headers.to_ascii_lowercase();
+        assert!(headers.starts_with("http/1.1 304 "), "{method}: {response}");
+        assert!(
+            !headers.contains("\r\ncontent-length:"),
+            "{method}: {response}"
+        );
+        assert!(
+            !headers.contains("\r\ntransfer-encoding:"),
+            "{method}: {response}"
+        );
+        assert!(headers.contains("\r\ncache-control: private, no-store"));
+        assert!(headers.contains("\r\netag:"));
+        assert!(body.is_empty());
+    }
+    server.abort();
 }

@@ -10,7 +10,7 @@ pub(super) async fn visible(
 ) -> Result<Option<Metadata>, sqlx::Error> {
     let visibility = channels::correlated_visibility_sql("a.channel_id");
     sqlx::query_as(&format!(
-        "SELECT a.file_name, a.content_length, a.inline_type, a.sha256
+        "SELECT a.channel_id, a.message_id, a.file_name, a.content_length, a.inline_type, a.sha256
          FROM public.attachments a
          WHERE a.organization_id=$1 AND a.id=$4 AND a.state='bound'
            AND (SELECT visible FROM ({visibility}) v)

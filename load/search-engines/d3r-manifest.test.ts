@@ -285,12 +285,12 @@ function pinnedV55(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-function pinnedV56() {
+function pinnedV56(): ReturnType<typeof loadManifest>['frozen'] {
   const text = readFileSync(new URL('./manifest-v56.json', import.meta.url), 'utf8');
   assert.equal(hash(text), '4b4555a8f0cc042942c91266810a620d90509bdf9f7bbf2c118e5cb0bab4be84');
   const doc = JSON.parse(text);
   assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
-  return doc.frozen as ReturnType<typeof snapshot>;
+  return doc.frozen;
 }
 
 test('v57 adds Attachment download with v56 run conditions', () => {

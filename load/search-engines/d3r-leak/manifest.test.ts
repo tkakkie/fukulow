@@ -293,12 +293,12 @@ function pinnedV60(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-function pinnedV61() {
+function pinnedV61(): ReturnType<typeof loadManifest>['frozen'] {
   const text = readFileSync(new URL('../manifest-d3r-leak-v61.json', import.meta.url), 'utf8');
   assert.equal(hash(text), '5f917dca70c454089469179fc39992a28068a7c2776a7fd9b649457af9cf6f01');
   const doc = JSON.parse(text);
   assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
-  return doc.frozen as ReturnType<typeof snapshot>;
+  return doc.frozen;
 }
 
 test('leak v62 pins Attachment download with v61 schema and conditions', () => {
