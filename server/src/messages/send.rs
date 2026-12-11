@@ -17,6 +17,7 @@ use crate::{
 
 mod admitted;
 mod auth;
+mod group;
 mod preflight;
 pub(super) mod preparation;
 mod receipt;
@@ -125,9 +126,17 @@ pub async fn send_message(
         None => preflight::acquire(pool).await?,
     };
     // A committed retry answers before the charge and admission (S5).
-    if let Some(message) =
-        preflight::check(checkout, organization_id, sender, channel_id, &input).await?
-    {
+    let (canonical, grouped) =
+        if state.message_delivery.send_fifo_enabled() && group::main_timeline(&input) {
+            preflight::check_main_timeline(checkout, organization_id, sender, channel_id, &input)
+                .await?
+        } else {
+            (
+                preflight::check(checkout, organization_id, sender, channel_id, &input).await?,
+                false,
+            )
+        };
+    if let Some(message) = canonical {
         return Ok(created(message));
     }
     lead.charge()?;
@@ -147,7 +156,17 @@ pub async fn send_message(
     let execution = async move {
         let _work = work;
         lead.executing();
-        let result = persist(&state, organization_id, sender, channel_id, input, waiter).await;
+        let result = if grouped {
+            group::persist(&state, vec![group::Send { sender, input }], waiter)
+                .await
+                .and_then(|mut result| {
+                    result
+                        .pop()
+                        .ok_or(crate::database::InternalError::Invariant)?
+                })
+        } else {
+            persist(&state, organization_id, sender, channel_id, input, waiter).await
+        };
         let failure = result.as_ref().err();
         let unknown = failure.is_some_and(MessageError::send_outcome_unknown);
         lead.settle(unknown, failure.map(MessageError::replay));

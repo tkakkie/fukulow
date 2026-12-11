@@ -362,3 +362,64 @@ async fn preparation_and_global_wait_share_remaining_channel_deadline() {
     assert_eq!(admission.queued_sends(), 0);
     drop(permits);
 }
+
+#[tokio::test]
+async fn send_group_weights_large_unicode_and_reserves_at_most_two_tickets() {
+    let prep = Preparation::default();
+    let admission = Admission::for_test(4, 8);
+    let work = Work::default();
+    let org = Uuid::new_v4();
+    let large = "\u{fdfa}".repeat(4000);
+    let byte_weight = group_bytes(&large);
+    assert_eq!(group_tickets(byte_weight), Some(1));
+    assert_eq!(group_tickets(2 * byte_weight), Some(2));
+    assert_eq!(group_tickets(3 * byte_weight), None);
+    assert_eq!(group_tickets(8 * group_bytes(&"x".repeat(4000))), Some(1));
+
+    let group = |size| {
+        (0..size)
+            .map(|_| {
+                let mut send = input(Uuid::new_v4());
+                send.body.clone_from(&large);
+                ((Uuid::new_v4(), 0), send)
+            })
+            .collect()
+    };
+    let too_large = prep
+        .prepare_group(
+            new_lane(&admission, org, Uuid::new_v4()).await,
+            &work,
+            group(3),
+        )
+        .await;
+    assert!(matches!(
+        too_large,
+        Err(MessageError::Internal(
+            crate::database::InternalError::Invariant
+        ))
+    ));
+    assert_eq!(prep.retained.available_permits(), 8);
+    let retained_group = prep
+        .prepare_group(
+            new_lane(&admission, org, Uuid::new_v4()).await,
+            &work,
+            group(2),
+        )
+        .await
+        .unwrap();
+    assert_eq!(prep.retained.available_permits(), 6);
+    let other = prep
+        .prepare(
+            new_lane(&admission, org, Uuid::new_v4()).await,
+            input(Uuid::new_v4()),
+            &work,
+        )
+        .await
+        .unwrap();
+    assert_eq!(prep.retained.available_permits(), 5);
+    let (permit, prepared) = retained_group.admit().await.unwrap();
+    assert_eq!(prepared.len(), 2);
+    assert_eq!(prep.retained.available_permits(), 7);
+    drop((prepared, permit, other));
+    assert_eq!(prep.retained.available_permits(), 8);
+}

@@ -1,0 +1,68 @@
+use super::*;
+use crate::{
+    database::PoolConfig,
+    messages::tests::{input, sent},
+};
+
+#[fukulow_test::test]
+async fn group_of_one_matches_the_singleton_under_fukulow_app(pool: PgPool) {
+    let f = Fixture::new(pool).await;
+    let other = organization(&f.admin).await;
+    let token = member(&f.admin, other, f.sender).await;
+    member(&f.admin, other, f.peer).await;
+    channel(&f.admin, other, f.scope.1, f.sender, false).await;
+    let legacy_scope = (other, f.scope.1);
+    let options = super::rls::role_options(&f.admin).await;
+    let pools = PoolConfig::configured(Some("9"), None)
+        .unwrap()
+        .connect_app_pools(options)
+        .await
+        .unwrap();
+    let (role, rls): (String, bool) =
+        sqlx::query_as("SELECT current_user::text,row_security_active('messages')")
+            .fetch_one(&pools.send_admitted)
+            .await
+            .unwrap();
+    assert_eq!((role.as_str(), rls), ("fukulow_app", true));
+    let mut state = AppState::new(pools.clone(), "test".into(), Default::default());
+    let legacy = crate::app(state.clone(), Default::default());
+    state.message_delivery.enable_send_fifo();
+    let fifo = crate::app(state.clone(), Default::default());
+
+    for text in [format!("Hello 日本語 @{{member:{}}}", f.peer), "x".into()] {
+        let key = Uuid::new_v4();
+        let request = input(key, &text);
+        let singleton = sent(&legacy, &token, f.scope.1, request.clone()).await;
+        let group = sent(&fifo, &f.token, f.scope.1, request.clone()).await;
+        assert_eq!(sent(&fifo, &f.token, f.scope.1, request).await, group);
+        let normalize = |mut message: Value| {
+            for field in ["id", "created_at", "history_generation"] {
+                message.as_object_mut().unwrap().remove(field);
+            }
+            message
+        };
+        assert_eq!(normalize(singleton), normalize(group));
+    }
+    for sql in [
+        "SELECT to_jsonb(m) - ARRAY['organization_id','id','created_at'] FROM messages m WHERE organization_id=$1 AND channel_id=$2 ORDER BY seq",
+        "SELECT jsonb_build_array(m.seq,t.term,t.created_at=m.created_at) FROM message_search_terms t
+         JOIN messages m ON m.organization_id=t.organization_id AND m.channel_id=t.channel_id AND m.id=t.message_id
+         WHERE t.organization_id=$1 AND t.channel_id=$2 ORDER BY m.seq,t.term",
+        "SELECT jsonb_build_array(m.seq,t.member_id) FROM message_mentions t
+         JOIN messages m ON m.organization_id=t.organization_id AND m.channel_id=t.channel_id AND m.id=t.message_id
+         WHERE t.organization_id=$1 AND t.channel_id=$2 ORDER BY m.seq,t.member_id",
+        "SELECT to_jsonb(s) - 'organization_id' FROM channel_message_sequences s WHERE organization_id=$1 AND channel_id=$2",
+        "SELECT to_jsonb(a) - 'organization_id' FROM message_append_counts a WHERE organization_id=$1 AND channel_id=$2 ORDER BY scope_id,member_id",
+        "SELECT to_jsonb(p) - 'organization_id' FROM channel_read_positions p WHERE organization_id=$1 AND channel_id=$2 ORDER BY member_id",
+        "SELECT to_jsonb(c) - ARRAY['organization_id','message_id'] FROM message_count_corrections c WHERE organization_id=$1 AND channel_id=$2 ORDER BY seq",
+    ] {
+        assert_eq!(rows(&f.admin, sql, f.scope).await, rows(&f.admin, sql, legacy_scope).await, "{sql}");
+    }
+    let counts = f.counts().await;
+    assert_eq!((counts.0, counts.1, counts.3, counts.4), (2, 2, 1, 2));
+    assert!(counts.2 > 0);
+    state.message_delivery.drained().await;
+    pools.general.close().await;
+    pools.send_preflight.close().await;
+    pools.send_admitted.close().await;
+}

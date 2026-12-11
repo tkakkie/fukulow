@@ -15,6 +15,6 @@ File new rows in their main area's part under `docs/invariants/`, one part per a
 - [unread](invariants/unread.md): Unread positions and counts, server and web
 - [realtime](invariants/realtime.md): WebSocket server: lifecycle, session, notification, access loss, watermark, contract negatives, capacity
 - [sync](invariants/sync.md): Web real-time client: protocol, sync controller, Organization sync, shared contract fixtures
-- [dms](invariants/dms.md): Web real-time client: DM sync
+- [dms](invariants/dms.md): DM sends and web sync
 - [web](invariants/web.md): Web UI shell: sign-in/session UI, navigation, tokens, timeline, a11y, setup
 - [deployment](invariants/deployment.md): Server platform: database, startup, config, shutdown, schema guard, OpenAPI contract
