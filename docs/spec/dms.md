@@ -85,10 +85,8 @@ POST `/dms` authenticates, parses the Organization, resolves current Membership,
 
 | Refusal / surface | HTTP status and `ErrorBody.error` |
 |---|---|
-| Missing, invalid, expired or ended Account Session | 401 `invalid credentials` |
 | Unknown Organization, no Membership, deactivated caller, captured revision stale (including after reactivation) | 404 `organization_unavailable` |
 | Malformed UUID/JSON/query, unknown/missing fields, wrong types, invalid seq/limit/body or Topic syntax | 400 `invalid input` |
-| Body exceeds route limit / unsupported body content type | 413 `request body too large` / 415 `expected application/json` |
 | Guest calls POST `/dms`, including an existing pair or no-op | 403 `forbidden` |
 | Open with oneself | 400 `dm_self_not_allowed` |
 | Open on the create/renew branch (including `renew:true`) with unknown, inactive or other-Organization peer | 404 `member_not_found` (same body whether a pair exists or not; no id/grant/position disclosed). An accessible pair with `renew` omitted/false instead returns 200 before this check, even for an inactive peer. |
@@ -103,7 +101,6 @@ POST `/dms` authenticates, parses the Organization, resolves current Membership,
 | Any Channel member/grant API on an accessible DM, including Guest and no-op/self operations | 400 `dm_membership_fixed` |
 | Send bucket exhausted | 429 `send_rate_limited`, existing Retry-After semantics |
 | Send admission / send-limiter tracking / projection or watermark admission unavailable | 503 `send admission unavailable` / `send limiter unavailable` / `projection admission unavailable`, existing Retry-After semantics |
-| Database/internal failure | 500 `internal error` |
 
 WebSocket subscribe for an inaccessible DM uses the existing asynchronous `channel_not_found` error (no HTTP ErrorBody or existence distinction); a duplicate subscription remains S4's charged no-op. No replay/live/notice payload reaches an unauthorized Member. Channel grant loss uses `channel_access_lost` for an existing subscription; Organization Membership loss uses 4003 as below. No DM refusal reports the peer/pair/Channel details beyond its error value.
 

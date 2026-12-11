@@ -62,13 +62,8 @@ Authenticate Session → parse Organization UUID → resolve current Membership/
 
 | Refusal | HTTP status and `ErrorBody.error` |
 |---|---|
-| Missing/invalid/expired/revoked Session | 401 `invalid credentials` |
-| Unknown Organization, non-Member, inactive/stale Membership | 404 `organization_unavailable` |
-| Malformed JSON/UUID, missing/unknown fields, wrong types/nullability | 400 `invalid input` |
 | Invalid name | 400 `invalid_section_name` |
 | Duplicate/too many order ids | 400 `invalid_section_order` |
-| Byte limit exceeded | 413 `request body too large` |
-| Unsupported content type on a body route | 415 `expected application/json` |
 | Unknown/deleted/foreign-Organization/other owner's section in GET/PATCH, move destination or reorder | 404 `section_not_found`. DELETE stays 204 |
 | Unknown/foreign-Organization/inaccessible supplied Channel, including guessed hidden placement | 404 `channel not found` |
 | Accessible archived supplied Channel (#410, implemented) | 409 `channel_archived` |
@@ -76,7 +71,6 @@ Authenticate Session → parse Organization UUID → resolve current Membership/
 | Conflicting original name / retired id | 409 `section_id_conflict` / `section_deleted` |
 | Reorder id set differs | 409 `section_layout_changed` |
 | Lock wait timeout or DELETE restart bound exhausted (rolled back) | 503 `lock_contention` ([K10](channels.md#channel-rename-and-archive-410-implemented)) |
-| Other internal/DB failure, including generation exhaustion | 500 `internal error` |
 
 Errors contain only the stated value, without names, owner ids, hidden ids/counts or conflicting layout. Owned layout/section reads succeed with inaccessible Channels omitted. Direct placement reads deny with the same error as for unknown Channels. No additional 403, management permission or Owner/Admin exception.
 

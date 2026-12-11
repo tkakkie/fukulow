@@ -39,7 +39,7 @@ Write shared web UI rules beyond code and tests (#200), including layout, naviga
 | 600-959px | shown | drawer from rail's チャンネル button; closes on selection or `Esc` | shown | overlays, `min(var(--panel-narrow-max), 100%)` wide |
 | < 600px (phone) | bottom tab bar | its own screen | its own screen | its own full screen |
 
-- Script reads these widths only through `MediaQuery` (`svelte/reactivity`) with the CSS media query strings, from one shared definition (target until #836 merges).
+- Script reads these widths only through `MediaQuery` (`svelte/reactivity`) with the CSS media query strings, from one shared definition.
 - When the right panel overlays main, use no scrim and keep main usable and scrollable.
 - Phone (A2-4): one screen at a time (チャンネル list -> view -> panel layer). Header `‹` always goes up one level, replacing the entry if the previous entry is not that parent (§2). Browser/OS Back pops real history: up a level after in-app navigation, possibly out of app from a direct link. Show the bottom tab bar only at the チャンネル list level.
 - At 320 CSS px, cards, dialogs and Composers fit with no horizontal scroll or clipped actions (WCAG 1.4.10). At 200% text zoom all actions remain reachable. Touch targets measure at least `--touch-target` on each axis (phone and other defaults in `web/src/app.css`).
@@ -89,7 +89,7 @@ Compose screens from the shared components (one per kind) in `web/src/ui/`: Butt
 - `Timeline`, `TopicView` and `ReplyPanel` share the Timeline and Viewport Controllers (§8).
 - Sender labels: show authorized Messages once positioned after a short bounded wait for first-page author names, rendering `メンバー` for pending or unknown authors and updating labels in place when names arrive without remounting rows or re-announcing; see §10 for deactivated authors.
 
-Render states consistently everywhere (A2-2). Each state with fixed copy is one component, and views pass only its actions (target until #835 merges).
+Render states consistently everywhere (A2-2). Each state with fixed copy is one component, and views pass only its actions.
 
 | State | Shows | Rules |
 |---|---|---|
