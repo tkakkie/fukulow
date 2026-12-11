@@ -316,6 +316,11 @@ jobs:
             // compose.dev.yml is the explicit source-build override (#808); compose.yml pulls releases.
             await exec.exec("docker", ["buildx", "bake", "--load", "--file", "compose.dev.yml",
               "--set", "app.cache-from=type=gha,scope=docker"]);
+      - name: Deployment bundle tests and offline smoke
+        run: |
+          node --test scripts/release-bundle.test.ts
+          digest=$(printf '%064d' 0)
+          node scripts/release-bundle-smoke.ts v0.0.0-ci "ghcr.io/tkakkie/fukulow:0.0.0-ci@sha256:$digest" fukulow-app
       - name: Image ships the license texts, copyright notice and third-party notices (#807)
         run: bash scripts/check-image-licenses.sh fukulow-app
       - name: Database roles fail closed and never export passwords to logs or SQL snapshots
