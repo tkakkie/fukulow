@@ -1,5 +1,6 @@
 <script lang="ts">
   import { isImeComposing, shouldCloseOnEscape } from './composer-keys'
+  import type { SearchState } from './search'
   import Button from './ui/Button.svelte'
   import Input from './ui/Input.svelte'
 
@@ -8,8 +9,10 @@
     open = false,
     busy = false,
     disabled = false,
+    scopeState,
     inputRef = $bindable<HTMLInputElement | HTMLTextAreaElement | null>(null),
     oninput,
+    onscopechange,
     onsubmit,
     onclose,
   }: {
@@ -17,11 +20,15 @@
     open?: boolean
     busy?: boolean
     disabled?: boolean
+    scopeState?: Pick<SearchState, 'conversation' | 'scope'>
     inputRef?: HTMLInputElement | HTMLTextAreaElement | null
     oninput?: (value: string) => void
+    onscopechange?: (scoped: boolean) => void
     onsubmit?: (value: string) => void
     onclose?: () => void
   } = $props()
+
+  const conversationKind = $derived((scopeState?.conversation ?? scopeState?.scope)?.kind)
 
   function handleSubmit(e: SubmitEvent) {
     e.preventDefault()
@@ -42,6 +49,20 @@
 </script>
 
 <form class="search-bar" role="search" aria-label="メッセージを検索" onsubmit={handleSubmit}>
+  {#if conversationKind && onscopechange}
+    <select
+      class="search-bar__scope"
+      aria-label="検索範囲"
+      {disabled}
+      value={scopeState?.scope ? 'conversation' : 'organization'}
+      onchange={(event) => onscopechange(event.currentTarget.value === 'conversation')}
+    >
+      <option value="organization">組織全体</option>
+      <option value="conversation" disabled={!scopeState?.conversation}>
+        {conversationKind === 'dm' ? 'このダイレクトメッセージ' : 'このチャンネル'}
+      </option>
+    </select>
+  {/if}
   <div class="search-bar__field">
     <Input
       type="search"
@@ -71,5 +92,19 @@
   .search-bar__field {
     flex: 1 1 8rem;
     min-width: 0;
+  }
+
+  .search-bar__scope {
+    min-width: var(--touch-target);
+    min-height: var(--touch-target);
+    max-width: 50%;
+    padding-inline: var(--space-8);
+    border: 1px solid var(--border-input);
+    border-radius: var(--radius-8);
+    background-color: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: var(--font-size-13);
+    text-overflow: ellipsis;
   }
 </style>

@@ -9,7 +9,7 @@ import type { ChannelsState } from './channels'
 import type { DmRow } from './dm-list'
 import type { Navigation } from './navigation'
 import type { NavigationTarget } from './navigation-url'
-import type { SearchTarget } from './search'
+import type { SearchConversation, SearchTarget } from './search'
 import type { SearchPresentation } from './search-anchor.svelte'
 import type { SearchSource } from './search-source'
 import type { workspaceLifetimesAdapter } from './workspace-adapter.svelte'
@@ -24,6 +24,7 @@ export type WorkspaceSearchOptions = {
   getOrganizationId(): string
   isOrganizationUnavailable(): boolean
   getSearchSource(): SearchSource | undefined
+  getConversation(): SearchConversation | null
   getChannelsState(): ChannelsState
   getDmRows(): readonly DmRow[] | undefined
   isDm(id: string): boolean
@@ -81,6 +82,7 @@ export function workspaceSearchAdapter(options: WorkspaceSearchOptions) {
 
   const resolvedSearchSource = $derived(options.getSearchSource() ?? options.getSession().searchSource)
   const searchModel = $derived(options.lifetimes.search({
+    get session() { return options.getSession() },
     get organizationId() { return options.getOrganizationId() },
     get source() { return resolvedSearchSource },
   }))
@@ -119,7 +121,7 @@ export function workspaceSearchAdapter(options: WorkspaceSearchOptions) {
   }
 
   function submit(value: string): boolean {
-    if (!searchModel) return false
+    if (!searchModel || options.isOrganizationUnavailable()) return false
     void searchModel.submit(value)
     return true
   }
@@ -130,7 +132,7 @@ export function workspaceSearchAdapter(options: WorkspaceSearchOptions) {
 
   function mountRouteSync() {
     $effect(() => options.lifetimes.mountSearch(
-      { organizationId: options.getOrganizationId(), source: resolvedSearchSource },
+      { session: options.getSession(), organizationId: options.getOrganizationId(), source: resolvedSearchSource },
       {
         onOpenResult: openResult,
         onAnnounce: message => options.onAnnounce?.(message),
@@ -140,6 +142,15 @@ export function workspaceSearchAdapter(options: WorkspaceSearchOptions) {
     const syncSearchRoute = createSearchRouteSync()
     $effect(() => {
       syncSearchRoute(options.getRoute(), () => untrack(() => searchModel?.close()))
+    })
+    $effect(() => {
+      const model = searchModel
+      const unavailable = options.isOrganizationUnavailable()
+      const conversation = options.getConversation()
+      untrack(() => {
+        if (unavailable) model?.markOrganizationUnavailable()
+        else model?.setConversation(conversation)
+      })
     })
   }
 
@@ -167,6 +178,7 @@ export function workspaceSearchAdapter(options: WorkspaceSearchOptions) {
     submit,
     close,
     setInput(value: string) { searchModel?.setInput(value) },
+    selectScope(scoped: boolean) { searchModel?.selectScope(scoped) },
     openSearchResult(target: SearchTarget) { searchModel?.openSearchResult(target) },
     loadMore() { void searchModel?.loadMore() },
     retry() { void searchModel?.retry() },

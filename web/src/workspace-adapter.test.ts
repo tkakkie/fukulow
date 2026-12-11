@@ -5,7 +5,7 @@ import { workspaceLifetimesAdapter } from './workspace-adapter.svelte'
 
 it('keeps the current Search adapter when a retired mount cleans up', () => {
   const adapter = workspaceLifetimesAdapter()
-  const scope = { organizationId: 'org', source: createMockSearchSource() }
+  const scope = { session: {}, organizationId: 'org', source: createMockSearchSource() }
   const callbacks = { onOpenResult: vi.fn(), onAnnounce: vi.fn(), onChannelRevoked: vi.fn() }
   const retire = adapter.mountSearch(scope, callbacks)
   const current = adapter.mountSearch(scope, callbacks)

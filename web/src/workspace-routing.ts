@@ -53,7 +53,7 @@ export function resolveMobileLevel(
   isSearchOpen: () => boolean,
 ): MobileLevel {
   const level: MobileLevel = !route?.channelId ? 'channels' : route.panel ? 'panel' : 'view'
-  return level === 'channels' && (isSearchOpen() || Boolean(route?.saved)) ? 'view' : level
+  return isSearchOpen() || route?.saved ? 'view' : level
 }
 
 export function parseReplyMessageId(panel: PanelTarget | null | undefined): string | null {
