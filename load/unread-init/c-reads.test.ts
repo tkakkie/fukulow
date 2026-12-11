@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { noControl } from './c-control.ts';
+import { recordFailure } from './c-fail-fast.ts';
 import { frontier, type CPoint } from './c-fixture.ts';
 import { compareOracles } from './c-gates.ts';
 import { normalizedParents, readTrial } from './c-reads.ts';
@@ -13,7 +15,7 @@ const member = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 const org = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
 const projection = (direction: string) => `SELECT '${direction}' AS direction, $7 AS capacity, $8 AS topics_only`;
 
-async function runReads(mismatch = false, overflow = false) {
+async function runReads(mismatch = false, overflow = false, failedPlan?: (evidence: unknown, timed: unknown[]) => void) {
   const prepared = ['counts', 'projection', 'newer'].map(name => ({ name, custom_plans: 0, generic_plans: 0 }));
   const oracleQueries: string[] = [];
   const timed: [string, string][] = [];
@@ -37,14 +39,20 @@ async function runReads(mismatch = false, overflow = false) {
         const counter = prepared.find(row => row.name === query)!;
         counter[mode === 'custom' ? 'custom_plans' : 'generic_plans']++;
         timed.push([query, args]);
-        return JSON.stringify([{ 'Execution Time': 1, Plan: { 'Node Type': 'Result', 'Actual Rows': 1, 'Actual Loops': 1 } }]);
+        const plan = failedPlan
+          ? { 'Node Type': 'Seq Scan', 'Relation Name': 'messages' }
+          : { 'Node Type': 'Result' };
+        return JSON.stringify([{ 'Execution Time': 1, Plan: { ...plan, 'Actual Rows': 1, 'Actual Loops': 1 } }]);
       }).join('\n');
   } };
   const dir = mkdtempSync(join(tmpdir(), 'c-reads-test-'));
   try {
     const trial = await readTrial({ sql: () => '' }, 'test', session, session, point,
       { counts: 'SELECT $4 AS channels', projection: projection('older'), newer: projection('newer') }, 2,
-      stage => join(dir, `${stage}.jsonl.gz`));
+      stage => join(dir, `${stage}.jsonl.gz`), recordFailure(noControl, evidence => {
+        if (!failedPlan) assert.fail('unexpected structural plan failure');
+        failedPlan(evidence, timed);
+      }));
     return { ...trial, oracleQueries, timed };
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -68,4 +76,14 @@ test('fixed-W oracles compare rows beyond the timed page in both directions at e
 
 test('fixed-W oracle rejects results that hit the fixture row bound', async () => {
   await assert.rejects(runReads(false, true), /fixed-W oracle exceeded fixture row bound/);
+});
+
+test('the first captured valid structural failure stops before another read cell starts', async () => {
+  let retained: unknown;
+  await assert.rejects(runReads(false, false, (evidence, timed) => {
+    retained = evidence;
+    assert.equal(timed.length, 2); // Warmup and the first measured execution.
+    assert.ok(timed.every(entry => (entry as [string, string])[0] === 'counts'));
+  }), /read plan exceeded a structural limit/);
+  assert.match(JSON.stringify(retained), /messages/);
 });

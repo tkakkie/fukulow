@@ -1,5 +1,6 @@
 import type { Database, Session } from './database.ts';
 import { authorIndex, frontier, memberId, type CPoint } from './c-fixture.ts';
+import { stopOnPlanFailure, type RecordFailure } from './c-fail-fast.ts';
 import { cPlanFlags } from './c-plans.ts';
 import { documents, type Plan } from './plans.ts';
 import { modes } from './reads.ts';
@@ -86,9 +87,10 @@ async function args(session: Pick<Session, 'query'>, index: number, transaction:
 }
 
 export async function readTrial(db: Pick<Database, 'sql'>, name: string, writer: Pick<Session, 'query'>, baselineReader: Pick<Session, 'query'>,
-    point: CPoint, sql: CReadSql, repetitions: number, topicFile: (stage: string) => string) {
+    point: CPoint, sql: CReadSql, repetitions: number, topicFile: (stage: string) => string, fail: RecordFailure) {
   const read = await collectReadTrial(db, name, writer, baselineReader, point, sql, topicFile, {
     captures: repetitions,
+    onCapture: cell => stopOnPlanFailure(fail, cell.flags, cell),
     capture: ({ stage, cell, mode, plans, flags }): ReadTrialCell => ({ cell: `${stage}/${cell}/${mode}`, plans,
       sampleMs: plans.map(([p]) => p['Execution Time']), flags }),
   });
@@ -105,7 +107,7 @@ interface CapturedCell {
 
 export async function collectReadTrial<T>(db: { sql(sql: string, name: string): string | Promise<string> }, name: string,
     writer: Pick<Session, 'query'>, baselineReader: Pick<Session, 'query'>, point: CPoint, sql: CReadSql, topicFile: (stage: string) => string,
-    plans?: { captures: number; capture: (cell: CapturedCell) => T; onStage?: (stage: string) => void }, transaction = begin) {
+    plans?: { captures: number; capture: (cell: CapturedCell) => T; onStage?: (stage: string) => void; onCapture?: (cell: CapturedCell) => void }, transaction = begin) {
   await writer.query(`${transaction}${postGrant(point.topics, frontier(point), false, true)} COMMIT;`);
   await db.sql('ANALYZE;', name);
   if (plans) await writer.query(prepareReads(sql));
@@ -164,10 +166,20 @@ FROM (${bound}) q; COMMIT;`);
         const explain = `${begin} SET LOCAL plan_cache_mode='force_${mode}_plan';
 EXPLAIN (ANALYZE,BUFFERS,TIMING OFF,SETTINGS,FORMAT JSON) EXECUTE ${bindings[cell.name]}; COMMIT;\n`;
         await writer.query(explain);
-        const captured = documents(await writer.query(explain.repeat(plans.captures))) as Plan[][];
-        if (captured.length !== plans.captures) throw new Error('missing read plans');
-        const flags = captured.flatMap(([plan]) => cPlanFlags(plan, query === 'counts' ? 'counts' : 'projection',
-          point.topics, channelIds.length, limit));
+        const captured: Plan[][] = [];
+        const flags: ReturnType<typeof cPlanFlags> = [];
+        for (let sample = 0; sample < plans.captures; sample++) {
+          const documentsForSample = documents(await writer.query(explain)) as Plan[][];
+          const plan = documentsForSample[0]?.[0];
+          if (documentsForSample.length !== 1 || !plan?.Plan ||
+              !Number.isFinite(plan['Execution Time']) || plan['Execution Time'] < 0) {
+            throw new Error('missing or invalid read plan');
+          }
+          const sampleFlags = cPlanFlags(plan, query === 'counts' ? 'counts' : 'projection', point.topics, channelIds.length, limit);
+          plans.onCapture?.({ stage, cell: cell.name, mode, plans: documentsForSample, flags: sampleFlags });
+          captured.push(...documentsForSample);
+          flags.push(...sampleFlags);
+        }
         reads.push(plans.capture({ stage, cell: cell.name, mode, plans: captured,
           flags: flags.filter((f, i) => flags.findIndex(g => g.kind === f.kind && g.node === f.node && g.detail === f.detail) === i) }));
       }
