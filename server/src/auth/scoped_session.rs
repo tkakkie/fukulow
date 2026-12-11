@@ -17,11 +17,14 @@ impl FromRequestParts<AppState> for ScopedSession {
 }
 
 impl ScopedSession {
-    pub(crate) async fn member(
+    pub(crate) async fn member<E>(
         &self,
         conn: &mut PgConnection,
         org: Uuid,
-    ) -> Result<Option<(Uuid, i64)>, ApiError> {
+    ) -> Result<Option<(Uuid, i64)>, E>
+    where
+        E: From<sqlx::Error> + From<ApiError>,
+    {
         let (member, revision): (Option<Uuid>, Option<i64>) = sqlx::query_as(
             "SELECT u.id, u.membership_revision FROM account_sessions s
              LEFT JOIN users u ON u.organization_id=$1 AND u.account_id=s.account_id

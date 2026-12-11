@@ -116,15 +116,12 @@ async fn serve(
     let length = u64::try_from(metadata.content_length).map_err(|_| ApiError::internal())?;
 
     if download_range::not_modified(&request_headers, &etag) {
-        return download::handoff(state.pool, session, key, authorized, None, move |_| {
-            // An exact zero-size hint makes Axum add Content-Length to HEAD.
-            let body =
-                Body::from_stream(futures_util::stream::empty::<Result<Bytes, Infallible>>());
-            let mut response = (StatusCode::NOT_MODIFIED, body).into_response();
-            validator_headers(response.headers_mut(), etag);
-            Ok(response)
-        })
-        .await;
+        download::handoff(&state.pool, &session, key, authorized, None).await?;
+        // An exact zero-size hint makes Axum add Content-Length to HEAD.
+        let body = Body::from_stream(futures_util::stream::empty::<Result<Bytes, Infallible>>());
+        let mut response = (StatusCode::NOT_MODIFIED, body).into_response();
+        validator_headers(response.headers_mut(), etag);
+        return Ok(response);
     }
 
     let selection = if head {
@@ -141,6 +138,7 @@ async fn serve(
             Some(header_value(&format!("bytes {start}-{end}/{length}"))?),
         ),
         Selection::Unsatisfiable => {
+            download::handoff(&state.pool, &session, key, authorized, None).await?;
             let mut response = ApiError(
                 StatusCode::RANGE_NOT_SATISFIABLE,
                 "attachment_range_unsatisfiable",
@@ -151,8 +149,7 @@ async fn serve(
                 header::CONTENT_RANGE,
                 header_value(&format!("bytes */{length}"))?,
             );
-            return download::handoff(state.pool, session, key, authorized, None, |_| Ok(response))
-                .await;
+            return Ok(response);
         }
     };
     let uploads = state.attachment_uploads.ok_or_else(unavailable)?;
@@ -160,25 +157,17 @@ async fn serve(
     let download = uploads
         .prepare_download(&state.pool, key, *member, length, start, deadline)
         .await;
-    download::handoff(
-        state.pool,
-        session,
-        key,
-        authorized,
-        Some(deadline),
-        move |metadata| {
-            let mut response = (status, download?.into_body(bytes, head)?).into_response();
-            let headers = response.headers_mut();
-            validator_headers(headers, etag);
-            representation_headers(headers, metadata)?;
-            headers.insert(header::CONTENT_LENGTH, bytes.into());
-            if let Some(range) = content_range {
-                headers.insert(header::CONTENT_RANGE, range);
-            }
-            Ok(response)
-        },
-    )
-    .await
+    let metadata =
+        download::handoff(&state.pool, &session, key, authorized, Some(deadline)).await?;
+    let mut response = (status, download?.into_body(bytes, head)?).into_response();
+    let headers = response.headers_mut();
+    validator_headers(headers, etag);
+    representation_headers(headers, metadata)?;
+    headers.insert(header::CONTENT_LENGTH, bytes.into());
+    if let Some(range) = content_range {
+        headers.insert(header::CONTENT_RANGE, range);
+    }
+    Ok(response)
 }
 
 fn validator_headers(headers: &mut HeaderMap, etag: HeaderValue) {

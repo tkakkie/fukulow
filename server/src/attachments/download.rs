@@ -3,12 +3,11 @@ use std::{
     time::Duration,
 };
 
-use axum::{body::Body, http::StatusCode, response::Response};
+use axum::{body::Body, http::StatusCode};
 use sqlx::{PgConnection, PgPool};
 use tokio::{
     fs::File,
     io::{AsyncSeekExt, SeekFrom},
-    sync::oneshot,
     time::{Instant, timeout_at},
 };
 use uuid::Uuid;
@@ -69,15 +68,16 @@ pub(super) async fn authorize(
         visible(conn, session, key).await
     })
     .await
+    .map_err(|error| error.0)
 }
 
 async fn visible(
     conn: &mut PgConnection,
     session: &ScopedSession,
     key: BlobKey,
-) -> Result<(Uuid, Metadata), ApiError> {
+) -> Result<(Uuid, Metadata), DownloadAccessError> {
     let member = session
-        .member(conn, key.organization_id)
+        .member::<DownloadAccessError>(conn, key.organization_id)
         .await?
         .ok_or_else(not_found)?;
     let metadata = download_rows::visible(conn, key, member)
@@ -87,57 +87,62 @@ async fn visible(
 }
 
 pub(super) async fn handoff(
-    pool: PgPool,
-    session: ScopedSession,
+    pool: &PgPool,
+    session: &ScopedSession,
     key: BlobKey,
     authorized: (Uuid, Metadata),
     deadline: Option<Instant>,
-    response: impl FnOnce(Metadata) -> Result<Response, ApiError> + Send + 'static,
-) -> Result<Response, ApiError> {
-    let (send, receive) = oneshot::channel();
-    let check = tokio::spawn(async move {
-        let transaction =
-            database::organization_detached(&pool, key.organization_id, async move |conn| {
-                if let Some(deadline) = deadline {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        return Err(unavailable());
-                    }
-                    download_rows::set_handoff_timeout(conn, remaining).await?;
+) -> Result<Metadata, ApiError> {
+    let transaction =
+        database::organization_detached(pool, key.organization_id, async move |conn| {
+            if let Some(deadline) = deadline {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(DownloadAccessError(unavailable()));
                 }
-                let (_, metadata) = &authorized;
-                // READ COMMITTED rechecks the tombstone if Delete already holds the row.
-                if !attachment_message::lock_live(
-                    conn,
-                    key.organization_id,
-                    metadata.channel_id,
-                    metadata.message_id,
-                )
-                .await?
-                    || visible(conn, &session, key).await? != authorized
-                {
-                    return Err(not_found());
-                }
-                // Publish the response before releasing the lock, without awaiting
-                // blob I/O or network streaming in this transaction.
-                if !send.is_closed() {
-                    let _ = send.send(response(authorized.1));
-                }
-                Ok(())
-            });
-        match deadline {
-            Some(deadline) => timeout_at(deadline, transaction)
-                .await
-                .map_err(|_| unavailable())?,
-            None => transaction.await,
-        }
-    });
-    match receive.await {
-        Ok(response) => response,
-        Err(_) => {
-            check.await.map_err(|_| ApiError::internal())??;
-            Err(ApiError::internal())
-        }
+                download_rows::set_handoff_timeout(conn, remaining).await?;
+            }
+            let (_, metadata) = &authorized;
+            // READ COMMITTED rechecks the tombstone if Delete already holds the row.
+            if !attachment_message::lock_live(
+                conn,
+                key.organization_id,
+                metadata.channel_id,
+                metadata.message_id,
+            )
+            .await?
+                || visible(conn, session, key).await? != authorized
+            {
+                return Err(DownloadAccessError(not_found()));
+            }
+            Ok(authorized.1)
+        });
+    // The Message lock stays held through COMMIT. The handler builds the body
+    // only after the transaction returns successfully.
+    match deadline {
+        Some(deadline) => timeout_at(deadline, transaction)
+            .await
+            .map_err(|_| unavailable())?,
+        None => transaction.await,
+    }
+    .map_err(|error| error.0)
+}
+
+struct DownloadAccessError(ApiError);
+
+impl From<ApiError> for DownloadAccessError {
+    fn from(error: ApiError) -> Self {
+        Self(error)
+    }
+}
+
+impl From<sqlx::Error> for DownloadAccessError {
+    fn from(error: sqlx::Error) -> Self {
+        let code = error.as_database_error().and_then(|error| error.code());
+        Self(match code.as_deref() {
+            Some("57014" | "25P03" | "25P04") => unavailable(),
+            _ => error.into(),
+        })
     }
 }
 

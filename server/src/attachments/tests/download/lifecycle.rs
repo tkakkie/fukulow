@@ -290,6 +290,117 @@ async fn get_and_head_wait_for_in_flight_delete_before_handoff(pool: PgPool) {
 }
 
 #[fukulow_test::test]
+async fn failed_handoff_commit_never_returns_attachment_bytes(pool: PgPool) {
+    let f = limited(pool).await;
+    let (id, _) = f.bound(f.channel, b"bytes".to_vec(), 1).await;
+    sqlx::raw_sql(
+        "CREATE TABLE public.test_download_commit (id integer);
+         CREATE FUNCTION public.queue_test_download_commit() RETURNS boolean
+         LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+         BEGIN
+             IF current_setting('transaction_read_only') = 'off' THEN
+                 INSERT INTO public.test_download_commit VALUES (1);
+             END IF;
+             RETURN true;
+         END $$;
+         CREATE FUNCTION public.reject_test_download_commit() RETURNS trigger
+         LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test COMMIT failure'; END $$;
+         CREATE CONSTRAINT TRIGGER reject_download_commit
+             AFTER INSERT ON public.test_download_commit DEFERRABLE INITIALLY DEFERRED
+             FOR EACH ROW EXECUTE FUNCTION public.reject_test_download_commit();
+         CREATE POLICY test_download_commit ON public.attachments AS RESTRICTIVE
+             FOR SELECT USING (public.queue_test_download_commit());",
+    )
+    .execute(&f.pools.admin)
+    .await
+    .unwrap();
+
+    let response = f.get(id, &f.token, &[]).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!response.headers().contains_key(header::ETAG));
+    denial(
+        response,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal error",
+    )
+    .await;
+}
+
+#[fukulow_test::test]
+async fn postgres_transaction_timeout_returns_unavailable_before_download_deadline(pool: PgPool) {
+    let f = limited(pool).await;
+    let (id, _) = f.bound(f.channel, b"bytes".to_vec(), 1).await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION public.expire_test_download_transaction() RETURNS boolean
+         LANGUAGE plpgsql AS $$
+         BEGIN
+             IF current_setting('transaction_read_only') = 'off' THEN
+                 PERFORM set_config('transaction_timeout', '0', true);
+                 PERFORM set_config('transaction_timeout', '50ms', true);
+                 PERFORM pg_sleep(30);
+             END IF;
+             RETURN true;
+         END $$;
+         CREATE POLICY test_download_timeout ON public.attachments AS RESTRICTIVE
+             FOR SELECT USING (public.expire_test_download_transaction());",
+    )
+    .execute(&f.pools.admin)
+    .await
+    .unwrap();
+
+    let response = timeout(Duration::from_secs(5), f.get(id, &f.token, &[]))
+        .await
+        .unwrap();
+    assert_download_unavailable(response).await;
+}
+
+#[fukulow_test::test]
+async fn postgres_query_cancel_returns_unavailable_before_download_deadline(pool: PgPool) {
+    let f = limited(pool).await;
+    let (id, message) = f.bound(f.channel, b"bytes".to_vec(), 1).await;
+    let mut deleting = f.pools.admin.begin().await.unwrap();
+    delete_for_test(&mut *deleting, f.org, message).await;
+
+    let pending = f.start_download(Method::GET, id, &f.token);
+    let blocked = "SELECT true FROM public.messages%NOT deleted FOR SHARE";
+    wait_blocked(
+        &f.pools.admin,
+        Blocked::LockQuery(blocked),
+        Count::Exactly(1),
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT pg_cancel_backend(pid) FROM pg_stat_activity
+         WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE $1",
+        )
+        .bind(blocked)
+        .fetch_one(&f.pools.admin)
+        .await
+        .unwrap()
+    );
+
+    let response = timeout(Duration::from_secs(5), pending)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_download_unavailable(response).await;
+}
+
+async fn assert_download_unavailable(response: Response) {
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.headers()[header::RETRY_AFTER], "1");
+    assert!(!response.headers().contains_key(header::ETAG));
+    denial(
+        response,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "attachment_storage_unavailable",
+    )
+    .await;
+}
+
+#[fukulow_test::test]
 async fn get_and_head_release_download_slot_when_handoff_expires(pool: PgPool) {
     let mut f = Fixture::new(pool, UploadLimits::default()).await;
     f.configure_downloads(DownloadLimits {
