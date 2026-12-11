@@ -7,10 +7,13 @@ import { formatHostBusy } from '../../launcher/host-busy.ts';
 import { workers } from '../../launcher/launcher.ts';
 import { command, docker } from '../../slice5/stack.ts';
 import type { Artifacts } from '../519-unread-counts/counts-explain-bench.ts';
+import { reviewedFloorsUrl } from '../519-unread-counts/frequency-approval.ts';
 import { calibrate, timedCounters } from '../519-unread-counts/frequency-collector.ts';
 import { counterWork, referenceRates, reportWork, same, validatePolicy } from '../519-unread-counts/frequency-evidence.ts';
 import { hostAffinityProblems, readHostAffinity } from '../519-unread-counts/frequency-host-affinity.ts';
+import type { Floors } from '../519-unread-counts/frequency-judge.ts';
 import { requireMeasurementSlice } from '../519-unread-counts/standalone-containers.ts';
+import { frequencyChecks } from './frequency.ts';
 
 export type Measure = <T>(label: string, work: () => Promise<T>) => Promise<T>;
 export const unmeasured: Measure = (_label, work) => work();
@@ -51,6 +54,9 @@ export async function ubuntuHost(dir: string, session: string, helper: string, a
     return policy;
   };
   const before = snapshot('before');
+  const { floors } = JSON.parse(readFileSync(reviewedFloorsUrl, 'utf8')) as { floors: Floors };
+  const frequency = frequencyChecks(floors);
+  artifacts.json('frequency-floors.json', floors);
   const calibration = await calibrate(helper, signal);
   artifacts.json('frequency-calibration.json', calibration);
   const rates = referenceRates(calibration);
@@ -65,8 +71,9 @@ export async function ubuntuHost(dir: string, session: string, helper: string, a
         const windowSession = session + '-' + interval;
         const result = await timedCounters(helper, windowSession, 1, false, signal, work);
         artifacts.json('frequency-' + label + '.json', { interval, counters: result.counters, window: result.measuredWindow });
-        const counters = counterWork(result.counters, 1, result.measuredWindow.monoMs, windowSession, calibration.identity, before, rates, false);
-        artifacts.json('frequency-' + label + '-cpus.json', { cpus: counters.work.map(reportWork) });
+        const { work: cpuWork } = counterWork(result.counters, 1, result.measuredWindow.monoMs, windowSession, calibration.identity, before, rates, false);
+        const checks = frequency.check(label, cpuWork);
+        artifacts.json('frequency-' + label + '-cpus.json', { cpus: cpuWork.map(reportWork), ...checks });
         completed++;
         return result.output;
       };
@@ -75,6 +82,7 @@ export async function ubuntuHost(dir: string, session: string, helper: string, a
       const after = snapshot('after', before.bootId);
       if (!same(before, after)) throw new Error('#796 frequency policy changed during the run');
       if (completed !== order) throw new Error('#796 frequency evidence is incomplete');
+      return frequency.valid();
     },
   };
 }

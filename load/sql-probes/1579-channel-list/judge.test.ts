@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { measuredCpus, sets796 } from '../../harness-core/frequency-layout.ts';
+import { counterWork, referenceRates } from '../519-unread-counts/frequency-evidence.ts';
+import { block, evidence as counterEvidence, session } from '../519-unread-counts/frequency-fixture.ts';
 import type { Variant } from './body.ts';
+import { frequencyChecks } from './frequency.ts';
 import { judge, type Arm, type Evidence, type Measurement } from './judge.ts';
 import { selectMembers } from './members.ts';
 import { clients, order } from './options.ts';
@@ -40,6 +44,73 @@ function evidence(): Evidence {
 
 const candidate = (e: Evidence) => e.pairs.map(pair => pair.find(arm => arm.kind === 'candidate')!);
 const baseline = (e: Evidence) => e.pairs.map(pair => pair.find(arm => arm.kind === 'base')!);
+
+function cpuWork(options?: Parameters<typeof block>[1]) {
+  const { counters, pgbenchWindow } = block(1, options);
+  const { calibration, before } = counterEvidence;
+  return counterWork(counters, 1, pgbenchWindow.endMs - pgbenchWindow.startMs, session, calibration.identity,
+    before, referenceRates(calibration), false).work;
+}
+
+const frequency = () => frequencyChecks({ server: ['1850000000', '1'], client: ['1850000000', '1'] });
+
+function assertFrequencyInvalid(checks: ReturnType<typeof frequencyChecks>) {
+  const e = evidence();
+  assert.equal(judge(e).verdict, 'PASS');
+  const result = judge({ ...e, frequency: checks.valid() });
+  assert.equal(result.verdict, 'INVALID');
+  assert.deepEqual(result.invalid, ['#796 frequency check failed']);
+}
+
+for (const set of ['server', 'client'] as const) {
+  test(`a ${set} median below its reviewed floor makes the run INVALID`, () => {
+    const checks = frequency();
+    const result = checks.check('pgbench-4', cpuWork({ ratios: cpu => sets796[set].includes(cpu) ? [9n, 10n] : [1n, 1n] }));
+    assert.deepEqual(result.reasons, [`#796 F7 ${set} median below reviewed floor`]);
+    assertFrequencyInvalid(checks);
+  });
+}
+
+test('F5 throttling above the absolute floors makes the run INVALID', () => {
+  const checks = frequency();
+  assert.deepEqual(checks.check('pgbench-4', cpuWork()).reasons, []);
+  assert.deepEqual(checks.check('pgbench-4', cpuWork({ ratios: () => [19n, 20n] })).reasons, []);
+  assert.deepEqual(checks.check('pgbench-4', cpuWork({ ratios: () => [94n, 100n] })).reasons,
+    ['#796 F5 throttled server', '#796 F5 throttled client']);
+  assertFrequencyInvalid(checks);
+});
+
+test('throttling confined to the candidate client set makes the run INVALID', () => {
+  const checks = frequency();
+  const base = cpuWork();
+  const w0 = cpuWork({ ratios: cpu => sets796.client.includes(cpu) ? [94n, 100n] : [1n, 1n] });
+  assert.deepEqual(checks.check('http-16', base).reasons, []);
+  assert.deepEqual(checks.check('http-16', w0).reasons, ['#796 F5 throttled client']);
+  assert.deepEqual(checks.check('http-16', base).reasons, []);
+  assertFrequencyInvalid(checks);
+});
+
+test('F4 requires half-set coverage and common CPUs on concurrent windows', () => {
+  const checks = frequency();
+  const shifted = cpuWork({ mperf: cpu => cpu >= 8 && measuredCpus.includes(cpu) ? 2_800_000_000n : 0n });
+  assert.deepEqual(checks.check('http-serial', cpuWork({ mperf: () => 0n })).reasons, []);
+  assert.deepEqual(checks.check('http-4', cpuWork()).reasons, []);
+  assert.deepEqual(checks.check('pgbench-4', shifted).reasons, []);
+  const sparse = cpuWork({ mperf: cpu => cpu < 8 && measuredCpus.includes(cpu) && cpu !== 1 ? 2_800_000_000n : 0n });
+  assert.deepEqual(checks.check('http-1', sparse).reasons, ['#796 F4 client coverage 2/6']);
+  assert.deepEqual(checks.check('http-4', shifted).reasons, ['#796 F4 server common coverage 0/6', '#796 F4 client common coverage 0/6']);
+  assertFrequencyInvalid(checks);
+});
+
+test('F5 median bounds that straddle the throttle limit make the run INVALID', () => {
+  const checks = frequency();
+  const mperf = (cpu: number) => measuredCpus.includes(cpu) ? 2_800_000_000n : 0n;
+  assert.deepEqual(checks.check('http-8', cpuWork({ mperf })).reasons, []);
+  const uncertain = cpuWork({ mperf: cpu => [1, 3].includes(cpu) ? 0n : mperf(cpu),
+    ratios: cpu => [5, 9].includes(cpu) ? [94n, 100n] : [1n, 1n] });
+  assert.deepEqual(checks.check('http-8', uncertain).reasons, ['#796 F5 client median bounds straddle 19/20']);
+  assertFrequencyInvalid(checks);
+});
 
 test('W0 uses ratios within pairs before taking a median, with inclusive limits', () => {
   const e = evidence();

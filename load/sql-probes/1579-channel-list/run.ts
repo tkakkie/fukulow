@@ -91,8 +91,7 @@ async function run(o: Options) {
     }
     evidence.cleaned = clean;
     try {
-      host?.finish();
-      evidence.frequency = Boolean(host);
+      evidence.frequency = host?.finish() ?? false;
     } catch (error) { evidence.errors.push(captureErrorDetail(error)); }
     if (claim && clean) {
       try { claim.release(); evidence.released = true; }

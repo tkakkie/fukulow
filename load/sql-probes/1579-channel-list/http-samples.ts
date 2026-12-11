@@ -50,8 +50,9 @@ export async function sampleHttp(list: List, members: HttpMember[], window: Omit
     for (let i = 0; i < window.serial; i++) samples.push(await request());
     if (window.duration) {
       while (performance.now() < end) {
-        samples.push(await request());
-        if (performance.now() <= end) completedInWindow++;
+        const sample = await request();
+        samples.push(sample);
+        if (performance.now() <= end && is2xx(sample[0]) && !sample[3]) completedInWindow++;
       }
     }
     return { memberId, warmups, samples, bodies: [...bodies.values()], problems: [...problems] };
