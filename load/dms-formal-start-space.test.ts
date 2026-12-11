@@ -6,13 +6,13 @@ import { test, type TestContext } from 'node:test';
 import { readRunConfig, type Config } from './dms-formal-config.ts';
 import { prepareImages } from './dms-formal-prepare.ts';
 import { planRun, run, runCli } from './dms-formal-run.ts';
-import { checkout, temporary, testImage } from './dms-formal-run-fixture.ts';
+import { checkout, checkoutRevision, temporary } from './dms-formal-run-fixture.ts';
 import { GiB, HeadroomError, requireStartHeadroom } from './dms-formal-storage.ts';
 
 const requiredBytes = 300 * GiB;
 const config: Config = {
   target: 'local', scenario: 'pool-overhead', mode: 'formal', attempts: 3,
-  app: 'app', db: 'db', generator: 'generator', sha: testImage.revision, output: '',
+  app: 'app', db: 'db', generator: 'generator', sha: checkoutRevision(), output: '',
   reviewedPatchSha256: createHash('sha256').update(readFileSync(join(checkout, 'load/pool-overhead-baseline.patch'))).digest('hex'),
 };
 

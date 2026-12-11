@@ -12,7 +12,7 @@ import { localLimits } from './dms-formal-local.ts';
 import { baselinePatchLabel, ubuntuHostLabel } from './dms-formal-images.ts';
 import { overheadClasses, overheadConditionKeys, overheadMetrics, overheadOrder } from './dms-formal-overhead.ts';
 import type { Runtime } from './dms-formal-run.ts';
-import { checkout, inspectImage, temporary, testImage } from './dms-formal-run-fixture.ts';
+import { checkout, checkoutRevision, inspectImage, temporary, testImage } from './dms-formal-run-fixture.ts';
 import { GiB } from './dms-formal-storage.ts';
 import { kernelFiles, snapshotsPerSession, stopFile } from './dms-formal-seed-samplers.ts';
 
@@ -31,7 +31,7 @@ export function seedRunFixture(t: TestContext, {
   mkdirSync(vmLogDirectory);
   for (const name of ['console', 'init']) writeFileSync(vmLogDirectory + '/' + name + '.log', '2026-11-30T00:00:00Z kernel: ready\n');
   const machine = 'a'.repeat(64);
-  const revision = rehearsal ? rehearsalSha : testImage.revision;
+  const revision = rehearsal ? rehearsalSha : checkoutRevision();
   const reviewDigest = rehearsal ? rehearsalPatch : patchSha256;
   const config: Config = {
     target: 'local', app: 'app', db: 'db', generator: 'generator', sha: revision,
@@ -161,7 +161,7 @@ export function seedRunFixture(t: TestContext, {
         if(rehearsal && operation==='app')for(const role of ['app','caddy'])save('placement-'+role+'.json',{});
         if(rehearsal && operation==='database')for(const role of ['db','migrate'])save('placement-'+role+'.json',{});
         if (operation === 'stage-local-images') {
-          save('source-toolchains.json', { sha: testImage.revision });
+          save('source-toolchains.json', { sha: revision });
           save('overhead-images.json', {});
         }
         if (operation === 'app' || operation === 'database') save('image.json', inspectImage());

@@ -13,6 +13,7 @@ import { dmListState, stepDmList } from './dms-list-reference.ts';
 import { arrivalRate, scaledSocketMember, formalCreatePair, type MixedScenario } from './dms-formal-scenarios.ts';
 import { retainedAssignment, demandFormalMix, retainFormalCohort, assertFormalCohort } from './dms-formal-mix.ts';
 import { senderFor, senderIndex, socketStop, peerWatched } from './dms-workload.ts';
+import { receiptBucket } from './dms-formal-timing.ts';
 
 // k6 lacks browser clone/cancellation globals. State is JSON-only; HTTP uses
 // k6's own 10-second timeout, so this signal only supports scheduler teardown.
@@ -70,8 +71,9 @@ if (!openRate) delete options.scenarios!.opens;
 if (browserOnly) options.scenarios = { browsing: { executor: 'constant-arrival-rate', exec: 'browse', ...arrivalRate(browseRate), duration: `${seconds-5}s`, ...(formal ? { startTime: `${ramp}s` } : {}), preAllocatedVUs: 20, maxVUs: 100 } };
 if (formal && !browserOnly && (renewals.length < Math.ceil(openRate*(seconds-5)/4) || Number(__ENV.DM_SENDERS) < rate)) throw new Error('Insufficient renewal pool or per-Member send interval');
 if (formal && browserOnly && !seed.deep) throw new Error('Missing Session-bound deep cursor');
-// Minute buckets align exactly with formal core/extension boundaries without per-send tag cardinality.
-const receiptTags = (sent: number): Record<string, string> => formal ? { sentBucket: String(epoch+Math.floor((sent-epoch)/60000)*60000) } : {};
+const coreFrom = epoch + Number(__ENV.DM_CORE_FROM_MS || 0);
+const coreTo = epoch + Number(__ENV.DM_CORE_TO_MS || Infinity);
+const receiptTags = (sent: number): Record<string, string> => formal ? { sentBucket: String(receiptBucket(sent, coreFrom, coreTo)) } : {};
 const headers = (token: string) => ({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' });
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 async function get(path: string, token: string, shape: string) {

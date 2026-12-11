@@ -11,7 +11,7 @@ import { abortSettleMs, formalSeedDbLogReserveMs, hostStopMaxMs, samplerStopEndM
 import { dbLogStreamLimits } from './dms-formal-log-stream.ts';
 import type { Command } from './dms-formal-exec.ts';
 import { kernelFiles, snapshotsPerSession, stopTiming } from './dms-formal-seed-samplers.ts';
-import { checkout, inspectImage, temporary, testImage } from './dms-formal-run-fixture.ts';
+import { checkout, checkoutRevision, inspectImage, temporary, testImage } from './dms-formal-run-fixture.ts';
 import { ubuntuHostLabel } from './dms-formal-images.ts';
 import { GiB } from './dms-formal-storage.ts';
 
@@ -201,6 +201,7 @@ test('failure after app container creation still cleans every host before return
 });
 test('pool-overhead seed failure retains partial timing evidence without starting any attempt',async t=>{
   const {config,runtime,events}=lifecycle(t);config.scenario='pool-overhead';
+  config.sha=checkoutRevision();
   config.reviewedPatchSha256=createHash('sha256').update(readFileSync(checkout+'/load/pool-overhead-baseline.patch')).digest('hex');
   const original=runtime.exec;
   const timing='{"kind":"batch","organization":1,"batchIndex":1,"durationMs":6001}\n';
@@ -363,6 +364,7 @@ test('pool overhead refuses unreviewed patch before contacting hosts',async t=>{
 
 test('reviewed overhead runner restores six arms in order and retains a judged comparison',async t=>{
   const {config,runtime,events}=lifecycle(t);config.scenario='pool-overhead';
+  config.sha=checkoutRevision();
   config.reviewedPatchSha256=createHash('sha256').update(readFileSync(checkout+'/load/pool-overhead-baseline.patch')).digest('hex');
   const {overheadOrder,overheadMetrics,overheadClasses,overheadConditionKeys}=await import('./dms-formal-overhead.ts');
   const original=runtime.exec;

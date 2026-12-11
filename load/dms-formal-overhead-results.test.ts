@@ -1,7 +1,7 @@
 import { tmpdir } from 'node:os';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { reportOverheadArm } from './dms-formal-overhead-results.ts';
 import { overheadClasses } from './dms-formal-overhead.ts';
 import { waitEdges, occupancyEdges } from './dms-formal-pool.ts';
@@ -82,8 +82,21 @@ for(const fault of [...['app','db','generator'].flatMap(role=>['empty','short','
     const latencies=Object.fromEntries(Object.values(overheadClasses).map(([,key])=>[key,{samples:100,p95:1,p99:2}]));
     if(fault==='class')delete latencies['dm_latency_ms:renew'];
     const offeredWork={bucketMs:60000,buckets:Array.from({length:5},(_,i)=>({from:from+i*60000,to:from+(i+1)*60000,offered:{send:fault==='offered'?11998:12000,resolve:60,create:30,renew:30,first:3000,deep:3000},rounds:Array.from({length:1000},(_,member)=>[0,30000].map(offset=>({member,at:from+i*60000+offset,retained:member%2?50:0,lanes:['delta','coverage','browse','recovery',member%2?'held':'recovery']}))).flat()}))};
-    writeFileSync(dir+'/combined.json',JSON.stringify({latencies,fullIntervals:[{start:from,end:to}],offeredWork}));return {code:0,stdout:''};
+    writeFileSync(dir+'/combined.json',JSON.stringify({latencies,peakConnections:1000,fullIntervals:[{start:from,end:to}],offeredWork}));return {code:0,stdout:''};
   },ubuntu?ubuntuRelative:undefined);
+  if(fault==='none' || (arm==='B' && fault==='pool_stats')) {
+    const saved=JSON.parse(readFileSync(directory+'/judgment.json','utf8'));
+    assert.equal(saved.workload.length,11);
+    assert.deepEqual(saved.workload[0],{shard:0,peakConnections:1000,offered:{send:60000,resolve:300,create:150,renew:150,first:15000,deep:15000},errors:0,dropped:0});
+    if(arm==='C') {
+      assert.equal(saved.pool.window.acquisitions,30_000);
+      assert.equal(saved.pool.evidence['pool.p95'],.1);
+      assert.equal(saved.pool.evidence['pool.p99'],.1);
+      assert.equal(saved.pool.evidence['pool.activeP95'],1);
+      assert.equal(saved.pool.evidence['pool.peak'],1);
+      assert.equal(saved.pool.evidence['pool.timeouts'],0);
+    } else assert.equal(saved.pool,undefined);
+  }
   if(fault==='ubuntu-none') {
     assert.deepEqual(result.reasons,[]);
     const placement=result.conditions.placement;
