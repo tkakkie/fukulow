@@ -108,6 +108,7 @@ Render states consistently everywhere (A2-2). Each state with fixed copy is one 
 | Send failed, target unavailable | text stays visible and selectable on the failed Message + `破棄` | C9/C10 terminal state wins over both rows above: no `再送する` or `編集して送り直す`, not hidden behind a disabled button; C6 unchanged; only that チャンネル or 組織 is affected |
 | After `破棄` | the Message is removed | focus goes to the Composer |
 | New Messages below | `新着 n件 ↓` button | only when not pinned (§8) |
+| Unread marker offscreen | `最初の未読へ ↑`/`↓` | top centre, main/トピック only; not live (§8) |
 | Sign in | board A2-3 | an ended Account Session (4001 or 401, S4 and C6) shows `ログインの有効期限が切れました。` |
 | Auth operation pending | sign-in, Invite acceptance and recovery buttons disabled | one shared guard until the request and state transition finish; no queued submissions |
 | Invite acceptance session 401 | error + `ログアウトして続ける` | explicit click only; waits for sign-out 204/401, then clears the error for manual resubmission; keeps the Invite and sign-in route |
@@ -128,14 +129,14 @@ Render states consistently everywhere (A2-2). Each state with fixed copy is one 
 - Apply in `main.ts` before mount. No inline script (CSP, #197).
 
 ## 8. Timeline scroll
-- Main, Topic and Reply timelines mount viewport rows with 560px overscan. Attached rows use ResizeObserver; one persistent IntersectionObserver attaches/detaches rows for presentation. Spacer heights use measured geometry via `--row-space`; native scroll anchoring is disabled because the shared controller preserves the anchor.
+- Main, Topic and Reply timelines mount viewport rows with 560px overscan (ResizeObserver on attached rows; one persistent IntersectionObserver for presentation). Spacers use `--row-space`; native scroll anchoring is off so the shared controller preserves the anchor.
 - Arrow/Home/End navigate retained Message IDs and mount their destination before focus; Tab enters one mounted confirmed row. Evicted focus falls back to the Composer. A visit's Unread marker returns when its row is mounted again.
 - Pinned = scrolled to within 64px of the bottom. When pinned, new Messages keep the view at the bottom; when not pinned, the position does not move and `新着 n件 ↓` appears.
 - First confirmation of your send can scroll to bottom and exit Search, even after an unknown outcome. Newer viewport input preserves position and Search. Geometry-only overlay scrollbar drags cannot override placement.
-- Older pages, gap fills and reordering above the viewport keep the first visible Message at the same offset (measured anchor, not only `overflow-anchor`); focus does not move.
-- Selecting another Message in the same Reply chain reveals that row. A cached target already fully in view keeps the scroll position and virtual list; an offscreen target is mounted before revealing it. The active navigation anchor remains available separately from bounded history.
-- Main and トピック views snapshot the scope's read position on entry. Page older projections to the first Unread Message from another sender above that boundary and open there. Keep `ReadMarker` (`未読`) above it for the visit as the read position advances. With no Unread, open pinned at bottom without a marker. Until entry positioning (#968), keep rows mounted, hidden and inert under `Skeleton` (`aria-busy`) to prevent shifts after user action. Keep the Composer usable. If the boundary fails, loading reaches 10 s while displayed or your send is confirmed with scroll intent intact, open at bottom without a marker. Late boundaries add no marker or shift.
-- A confirmed Message of the active scope is marked presented when its row is inside the timeline viewport while that view is selected and `document.visibilityState === 'visible'`. Hidden tabs, main-timeline `TopicSummaryLine` rows and `ReplyPanel` never advance read positions.
+- Older pages, gap fills and reordering above viewport keep the first visible Message at the same offset (measured anchor, not only `overflow-anchor`); focus stays.
+- Selecting another Message in the same Reply chain reveals it. A cached target fully in view keeps scroll position and virtual list; offscreen targets mount before reveal. The active navigation anchor stays available separately from bounded history.
+- Main and トピック snapshot read position on entry, page older history to the first other-sender Unread above it and open there with `ReadMarker` (`未読`) kept for the visit. With no Unread, open pinned at bottom without a marker. Until positioned (#968), keep rows mounted, hidden and inert under `Skeleton` (`aria-busy`), Composer usable. On boundary failure, 10 s timeout or own confirmed send with scroll intent intact, open at bottom without a marker; late boundaries add none. While offscreen/evicted, show `最初の未読へ ↑`/`↓` (palette `最初の未読へ移動`, no shortcut) to reveal/focus it (next row if deleted/Moved; page older if evicted, keep scroll/focus on error).
+- Confirmed Messages of the active scope are marked presented when inside the timeline viewport while selected and `document.visibilityState === 'visible'`. Hidden tabs, `TopicSummaryLine` and `ReplyPanel` never advance reads.
 
 ## 9. Keyboard and command palette
 Keyboard first: every action has a keyboard path; frequent ones have shortcuts and a visible control. `⌘` on macOS is `Ctrl` elsewhere.

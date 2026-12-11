@@ -30,6 +30,8 @@
   import { timelineSendAdapter } from './timeline-send.svelte'
   import type { ViewportTicket } from './viewport-controller'
   import { createTimelineViewController, type TimelineRowWindow } from './timeline-view'
+  import { resolveFirstUnreadTarget, type FirstUnreadAnchor } from './first-unread-jump'
+  import { firstUnreadJumpAdapter } from './first-unread-jump.svelte'
   import type { TopicsAdapter } from './topics.svelte'
   import type { SearchPresentation } from './search-anchor.svelte'
   import type { UnreadAdapter } from './unread.svelte'
@@ -85,6 +87,7 @@
     onswitchorganization,
     onpositioningchange,
     oncomposerdisabledchange,
+    onfirstunreadavailablechange,
   }: {
     channel: ChannelSync
     topics: TopicsAdapter
@@ -126,6 +129,7 @@
     onswitchorganization?: () => void
     onpositioningchange?: (positioning: boolean) => void
     oncomposerdisabledchange?: (disabled: boolean) => void
+    onfirstunreadavailablechange?: (available: boolean) => void
   } = $props()
 
   const currentChannelId = $derived(channelId)
@@ -152,6 +156,7 @@
   // The visit stops waiting for its entry position (loading timeout or own send) and opens at the bottom, as after a failed boundary.
   let entryPositionAbandoned = $state(false)
   let scrolledFirstUnreadId = $state<string | null>(null)
+  let scrolledFirstUnreadSeq = $state<number | null>(null)
   const entry = $derived(uState?.entry?.scope.topicId === currentTopicId ? uState.entry : null)
   const uGeneration = $derived(uState?.generation ?? null)
   const entryId = $derived(entry?.id ?? null)
@@ -217,6 +222,7 @@
       untrack(() => {
         handleTimelineContainerScroll(element, scrollController, viewport.pinned)
         reportPresented()
+        firstUnreadJump.refresh()
       })
     },
   })
@@ -240,6 +246,15 @@
   let enteredTarget = false
   const topicStopped = $derived(Boolean(uState?.stopped || topicScope?.stopped))
   const focusableMessageIds = $derived(view.messages.map((m) => m.id))
+  const firstUnreadAnchor = $derived<FirstUnreadAnchor | null>(
+    firstUnreadMessageId !== null && entry && entry.boundary !== null
+      ? {
+          id: firstUnreadMessageId,
+          createdSeq: scrolledFirstUnreadSeq ?? entry.firstUnread?.created_seq ?? null,
+          boundary: entry.boundary,
+        }
+      : null,
+  )
   let mountedIds = $state<string[]>([])
   const rovingRowId = $derived(resolveRovingMessageId(focusableMessageIds.filter(id => mountedIds.includes(id)), activeRowId))
 
@@ -312,6 +327,26 @@
     },
   })
 
+  const firstUnreadJump = firstUnreadJumpAdapter({
+    viewport,
+    getVisitKey: () => entryId,
+    isActive: () => firstUnreadJumpActive,
+    getAnchor: () => firstUnreadAnchor,
+    getRows: () => view.messages,
+    getAllRowIds: () => focusableMessageIds,
+    getMountedIds: () => mountedIds,
+    getScrollEl: () => scrollEl,
+    getRowWindow: () => rowWindow,
+    hasOlder: () => view.hasMore,
+    hasOlderError: () => view.error,
+    captureAnchor: captureCurrentAnchor,
+    loadOlder: () => topics.loadTopic(topicId),
+    setActiveRowId: (id) => {
+      activeRowId = id
+    },
+    afterUpdate: tick,
+  })
+
 
 
   function retryInitial() {
@@ -326,7 +361,26 @@
     onpositioningchange?.(positioning)
   })
 
-  $effect(() => () => scrollController.destroy())
+  $effect(() => () => {
+    scrollController.destroy()
+    firstUnreadJump.destroy()
+  })
+
+  $effect(() => {
+    void firstUnreadJumpActive
+    void firstUnreadAnchor
+    void view.messages
+    void focusableMessageIds
+    void mountedIds
+    void view.hasMore
+    void scrollEl
+    void entryId
+    untrack(() => firstUnreadJump.refresh())
+  })
+
+  $effect(() => {
+    onfirstunreadavailablechange?.(firstUnreadJump.direction !== null)
+  })
   onMount(() => {
     const id = topicId, release = topics.releaseTopic
     return () => release(id)
@@ -443,6 +497,32 @@
   const canPosition = $derived(!targetUnavailable && !loadFailed)
   // Keep rows mounted for positioning. Error and unavailable states show the loaded rows (§5, §8).
   const positioning = $derived(canPosition && !initialScrollApplied && (awaitingEntryPosition || firstUnreadMessageId !== null))
+  const firstUnreadJumpActive = $derived(
+    Boolean(
+      !search &&
+        !targetUnavailable &&
+        initialScrollApplied &&
+        !positioning &&
+        firstUnreadAnchor !== null &&
+        viewSelected &&
+        !awaitingInitialSenders,
+    ),
+  )
+  const resolvedFirstUnreadTarget = $derived(
+    resolveFirstUnreadTarget({
+      active: firstUnreadJumpActive,
+      anchor: firstUnreadAnchor,
+      rows: view.messages,
+      hasOlder: view.hasMore,
+    }),
+  )
+  const displayFirstUnreadId = $derived(
+    positioning
+      ? firstUnreadMessageId
+      : resolvedFirstUnreadTarget.status === 'retained'
+        ? resolvedFirstUnreadTarget.messageId
+        : null,
+  )
 
   export function isPositioning(): boolean {
     return positioning
@@ -460,6 +540,7 @@
       lastScrollEntryId = currentEntryId
       initialScrollApplied = false
       scrolledFirstUnreadId = null
+      scrolledFirstUnreadSeq = null
       entryPositionAbandoned = false
       pendingScrollAction = null
     }
@@ -528,6 +609,10 @@
         }
         if (deferred.action === 'scroll_first_unread' && targetFirstUnreadId) {
           scrolledFirstUnreadId = targetFirstUnreadId
+          scrolledFirstUnreadSeq =
+            entry?.firstUnread?.id === targetFirstUnreadId
+              ? entry.firstUnread.created_seq
+              : (view.messages.find((m) => m.id === targetFirstUnreadId)?.created_seq ?? null)
         }
         if (deferred.action === 'scroll_bottom' || deferred.action === 'scroll_first_unread') {
           // Opening at the bottom ends this visit's wait, so a boundary resolving later neither marks nor moves it (`docs/ui.md` §8).
@@ -587,6 +672,14 @@
     oncomposerdisabledchange?.(composerDisabled)
   })
 
+  export function canJumpFirstUnread(): boolean {
+    return firstUnreadJump.direction !== null
+  }
+
+  export function jumpToFirstUnread(): Promise<boolean> {
+    return firstUnreadJump.jump()
+  }
+
   export function quoteMessage(message: Message): boolean {
     if (composerDisabled || !formatQuote || message.deleted) return false
     const startChannelId = currentChannelId
@@ -638,6 +731,7 @@
     scroll: 'topic-view__scroll',
     scrollPositioning: 'topic-view__scroll--positioning',
     older: 'topic-view__older',
+    firstUnread: 'topic-view__first-unread',
     newBelow: 'topic-view__new-below',
     composer: 'topic-view__composer',
   }}
@@ -663,6 +757,8 @@
   pinned={pin.pinned}
   newerCount={Math.max(scrollView.belowCount, view.newerCount ?? 0)}
   onjumptobottom={() => void jumpToBottom().catch(console.error)}
+  firstUnreadDirection={firstUnreadJump.direction}
+  onjumpfirstunread={() => void firstUnreadJump.jump().catch(console.error)}
   {confirmReplaceId}
   returnFocusFallback={composerRef}
   onconfirmreplace={handleConfirmReplace}
@@ -706,7 +802,7 @@
         onfocuslost={() => focusTarget(composerRef)}
       >
         {#snippet children(m)}
-          {#if firstUnreadMessageId === m.id}
+          {#if displayFirstUnreadId === m.id}
             <ReadMarker />
           {/if}
           {@const rowReactions = reactions ? reactions.displayReactions(currentChannelId, m) : []}
