@@ -21,7 +21,7 @@ import { cTrial } from './c-trial.ts';
 import { reviewTimedPair, type CapturedTrial } from './c-timed-review.ts';
 import { nestedInitializer } from './c-nested-writer.ts';
 import { reviewPlan, reviewPlanSeries } from './c-match-review.ts';
-import { initializerMarginPoints, initializerMarginProblem, rehearsalBudget, rehearsalLabel, rehearsalPlan, rehearsalReads,
+import { initializerMarginPoints, initializerMarginProblem, rehearsalBudget, rehearsalLabel, rehearsalPlan, tinyLabel, rehearsalReads,
   runRehearsal, type InitializerMargins } from './c-rehearsal.ts';
 import { Database, docker, image } from './database.ts';
 import { grantsFile, resolveArm, sha256 } from './paired-arms.ts';
@@ -87,7 +87,7 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
     settings: [`lock_timeout=${cLimits.sql.ordinary.lock}`, `statement_timeout=${cLimits.sql.ordinary.statement}`],
     reportError: control.sqlFailure,
   }});
-  const label = cost ? costLabel : planOnly ? planLabel : diagnostic ? rehearsalLabel : 'HYBRID C PAIRED MEASUREMENT';
+  const label = cost ? costLabel : planOnly ? planLabel : rehearsal ? rehearsalLabel : args.tiny ? tinyLabel : 'HYBRID C PAIRED MEASUREMENT';
   const check = guard.check;
   if (extension) control.ceiling(cSessionCap(false, points, selected, extension.look.index));
   const results: CResults & { label?: string } = { complete: false, rehearsal, points, look, lookSchedule, readRepetitions: repetitions,

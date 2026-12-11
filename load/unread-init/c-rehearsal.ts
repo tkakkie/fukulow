@@ -6,6 +6,7 @@ import { cLimits, cPointCaps } from './c-limits.ts';
 import { pilotPairs } from './paired-rules.ts';
 
 export const rehearsalLabel = 'REHEARSAL / NOT EVIDENCE';
+export const tinyLabel = 'DIAGNOSTIC / NOT EVIDENCE';
 export const rehearsalReads = 3;
 export const rehearsalPlan = cMatrix(false);
 export const rehearsalSmall = cMatrix(true).map(point => ({ ...point, lifecycle: false }));
