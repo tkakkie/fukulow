@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { reportPilot } from './dms-formal-pilot.ts';
 import { waitEdges, occupancyEdges } from './dms-formal-pool.ts';
+import { poolLayoutManifest } from './dms-formal-pool-layout.ts';
 import { execute } from './dms-formal-exec.ts';
 import { scaledLoad } from './dms-formal-local.ts';
 import { retainedAssignment } from './dms-formal-mix.ts';
@@ -25,6 +26,7 @@ for(const fault of ['none','errors','dropped','log','metrics','restart','image',
   const core=rehearsal?30:10;
   const from=1800000000000,to=from+core*1000,epoch=from-30000;
   const save=(name:string,value:unknown)=>writeFileSync(dir+'/'+name,JSON.stringify(value));
+  if (!rehearsal) save(poolLayoutManifest,{poolLayout:'single'});
   const log=(name:string,manifest:string,content:string)=>{writeFileSync(dir+'/'+name,content);save(manifest,{bytes:Buffer.byteLength(content),complete:fault!=='log',startedAt:from-1000,endedAt:to+1000});};
   const load=scaledLoad(rehearsal?'1/25':'1/50');
   const generator={k6:'k6',...(rehearsal?{host}:{})};

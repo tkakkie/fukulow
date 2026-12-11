@@ -7,6 +7,7 @@ import { renderJudgment } from './dms-formal-judgment-markdown.ts';
 import { percentile } from './dms-workload.ts';
 import { concurrentBrowsingReasons } from './dms-formal-concurrency.ts';
 import { productionPoolEvidence } from './dms-formal-pool.ts';
+import { readExpectedPoolLayout } from './dms-formal-pool-layout.ts';
 import { heldCohorts, type MixedScenario } from './dms-formal-scenarios.ts';
 import { retainedAssignment } from './dms-formal-mix.ts';
 export type SendRow = LedgerRow & { started:number; completed:number; status:number; bodyBytes:number };
@@ -118,6 +119,7 @@ async function reduceAttempt(directory: string, mode: 'formal' | 'smoke', exec: 
   }
   evidence.sampleDeficit=latencyJudgment.rows.filter(row=>row.organization==='aggregate' && row.percentile==='p95').reduce((sum,row)=>sum+Math.max(0,row.minimum-row.samples),0);
   const pool=productionPoolEvidence(existsSync(`${directory}/app.log`)?readFileSync(`${directory}/app.log`,'utf8').split('\n'):[],from,to,
+    readExpectedPoolLayout(directory),
     existsSync(`${directory}/app-log-retention.json`)?JSON.parse(readFileSync(`${directory}/app-log-retention.json`,'utf8')):{complete:false,startedAt:0,endedAt:0,reason:'Missing app log retention manifest'});
   Object.assign(evidence,pool.evidence);
   evidence['connections.deficit']=combined.fullIntervals.some((interval:{start:number;end:number})=>interval.start<=from && interval.end>=to) ? 0 : 1;

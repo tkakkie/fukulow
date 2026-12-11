@@ -7,8 +7,9 @@ import { seedRehearsal } from './dms-formal-seed-diagnostic.ts';
 import { imageIdPattern } from './dms-formal-images.ts';
 import { rehearsalScale, requireFormalRehearsal } from './dms-formal-rehearsal.ts';
 import { rehearsalCoreSeconds } from './dms-formal-timing.ts';
+import { isPoolLayout, type PoolLayout } from './dms-formal-pool-layout.ts';
 
-export type Config = { app: string; db: string; generator: string; sha: string; output: string; scenario: Scenario; attempts: number; mode: 'formal' | 'smoke'; deadline?: number; reviewedPatchSha256?:string; downloadRaw?: boolean; target?: 'ssh'|'local'; loadScale?:string; limits?:LocalLimits; pilot?:boolean; formalRehearsal?:boolean; seedDiagnostic?:boolean; seedBaseline?:boolean; seedRehearsal?:boolean; pilotSeconds?:number;pilotImage?:string; imageId?:string; baselineImageId?:string; baselineSha?:string; prepareImage?:boolean; checkStartSpace?:boolean };
+export type Config = { app: string; db: string; generator: string; sha: string; output: string; scenario: Scenario; attempts: number; mode: 'formal' | 'smoke'; poolLayout?: PoolLayout; deadline?: number; reviewedPatchSha256?:string; downloadRaw?: boolean; target?: 'ssh'|'local'; loadScale?:string; limits?:LocalLimits; pilot?:boolean; formalRehearsal?:boolean; seedDiagnostic?:boolean; seedBaseline?:boolean; seedRehearsal?:boolean; pilotSeconds?:number;pilotImage?:string; imageId?:string; baselineImageId?:string; baselineSha?:string; prepareImage?:boolean; checkStartSpace?:boolean };
 export const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
 export function external(path: string, checkout: string): string {
   if (!isAbsolute(path)) throw new Error('Paths must be absolute');
@@ -47,7 +48,7 @@ export function readConfig(path: string, checkout: string, pilot=false, seedDiag
   const stat = statSync(path);
   if (!stat.isFile() || (stat.mode & 0o177) !== 0 || stat.uid !== process.getuid?.()) throw new Error('Private env must be an owned regular file, mode 0600 or narrower');
   const entries: Record<string, string> = {};
-  const allowed = ['DM_FORMAL_TARGET','DM_FORMAL_LOAD_SCALE','DM_FORMAL_APP_CPU','DM_FORMAL_APP_MEMORY','DM_FORMAL_DB_CPU','DM_FORMAL_DB_MEMORY','DM_FORMAL_GENERATOR_CPU','DM_FORMAL_GENERATOR_MEMORY','DM_FORMAL_PILOT_IMAGE','DM_FORMAL_PILOT_SECONDS','DM_FORMAL_APP','DM_FORMAL_DB','DM_FORMAL_GENERATOR','DM_FORMAL_SHA','DM_FORMAL_OUTPUT','DM_FORMAL_SCENARIO','DM_FORMAL_ATTEMPTS','DM_FORMAL_MODE','DM_FORMAL_DEADLINE','DM_FORMAL_DOWNLOAD_RAW','DM_FORMAL_REVIEWED_PATCH_SHA256','DM_FORMAL_IMAGE_ID','DM_FORMAL_BASELINE_IMAGE_ID','DM_FORMAL_BASELINE_SHA'];
+  const allowed = ['DM_FORMAL_TARGET','DM_FORMAL_LOAD_SCALE','DM_FORMAL_APP_CPU','DM_FORMAL_APP_MEMORY','DM_FORMAL_DB_CPU','DM_FORMAL_DB_MEMORY','DM_FORMAL_GENERATOR_CPU','DM_FORMAL_GENERATOR_MEMORY','DM_FORMAL_PILOT_IMAGE','DM_FORMAL_PILOT_SECONDS','DM_FORMAL_APP','DM_FORMAL_DB','DM_FORMAL_GENERATOR','DM_FORMAL_SHA','DM_FORMAL_OUTPUT','DM_FORMAL_SCENARIO','DM_FORMAL_ATTEMPTS','DM_FORMAL_MODE','DM_FORMAL_DEADLINE','DM_FORMAL_DOWNLOAD_RAW','DM_FORMAL_REVIEWED_PATCH_SHA256','DM_FORMAL_IMAGE_ID','DM_FORMAL_BASELINE_IMAGE_ID','DM_FORMAL_BASELINE_SHA','DM_FORMAL_POOL_LAYOUT'];
   for (const line of readFileSync(path, 'utf8').split('\n')) {
     if (!line.trim() || line.trimStart().startsWith('#')) continue;
     const match = /^([A-Z_][A-Z0-9_]*)=(.*)$/.exec(line);
@@ -100,6 +101,11 @@ export function readConfig(path: string, checkout: string, pilot=false, seedDiag
     if (baselineSha !== undefined && !/^[a-f0-9]{40}$/.test(baselineSha)) throw new Error('BASELINE_SHA requires a full source SHA');
   }
   const config: Config = { ...(formalRehearsal ? {formalRehearsal} : {}), ...(seedDiagnostic ? {seedDiagnostic} : {}), ...(imageId ? {imageId} : {}), ...(baselineImageId ? {baselineImageId} : {}), ...(baselineSha ? {baselineSha} : {}), pilotImage,target,loadScale:load.factor,limits,pilot,pilotSeconds, reviewedPatchSha256:entries.DM_FORMAL_REVIEWED_PATCH_SHA256, app, db, generator, sha, output, mode, scenario:scenario as Scenario, attempts, deadline, downloadRaw:entries.DM_FORMAL_DOWNLOAD_RAW==='1' };
+  const poolLayout = entries.DM_FORMAL_POOL_LAYOUT;
+  if (poolLayout !== undefined) {
+    if (!isPoolLayout(poolLayout)) throw new Error('DM_FORMAL_POOL_LAYOUT must be single or split');
+    config.poolLayout = poolLayout;
+  }
   if (formalRehearsal) requireFormalRehearsal(config);
   return config;
 }

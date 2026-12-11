@@ -84,7 +84,7 @@ for(const failSeed of [false,true])test(failSeed?'local executor retains timing 
   t.after(()=>{for(const root of roots)rmSync(root,{recursive:true,force:true});});
   const patch=createHash('sha256').update(readFileSync(import.meta.dirname+'/pool-overhead-baseline.patch')).digest('hex');
   const timing='{"kind":"organization","organization":0,"durationMs":123}\n';
-  const running=run({target:'local',pilot:true,pilotSeconds:30,loadScale:'1/50',app:'app',db:'db',generator:'generator',sha:testImage.revision,imageId:testImage.imageId,output,scenario:'pool-overhead',mode:'formal',attempts:3,reviewedPatchSha256:patch},{startSpace:{platform:'darwin',freeBytes:()=>0},vmLogDirectory:dir+'/vm',on:()=>{},off:()=>{},transfer:async()=>{throw new Error('No image transfer on shared daemon');},exec:async command=>{
+  const running=run({target:'local',pilot:true,pilotSeconds:30,loadScale:'1/50',app:'app',db:'db',generator:'generator',sha:testImage.revision,imageId:testImage.imageId,output,scenario:'pool-overhead',mode:'formal',attempts:3,reviewedPatchSha256:patch,poolLayout:'split'},{startSpace:{platform:'darwin',freeBytes:()=>0},vmLogDirectory:dir+'/vm',on:()=>{},off:()=>{},transfer:async()=>{throw new Error('No image transfer on shared daemon');},exec:async command=>{
     assert.ok(command.timeout);assert.ok(!['ssh','scp','timeout'].includes(command.program));
     events.push(command.program+' '+command.args.join(' '));
     if(command.program==='docker' && command.args[0]==='image') {
@@ -97,7 +97,10 @@ for(const failSeed of [false,true])test(failSeed?'local executor retains timing 
     if(!invocation)return execute(command);
     const [,root,op]=invocation;roots.add(root!.replace(/\/(app|db|generator)$/,''));
     const save=(name:string,value:unknown)=>writeFileSync(root+'/'+name,JSON.stringify(value));
-    if(op==='preflight')save('preflight.json',{machine:'same'});
+    if(op==='preflight'){
+      assert.equal(JSON.parse(readFileSync(root+'/state.json','utf8')).poolLayout,'split');
+      save('preflight.json',{machine:'same'});
+    }
     if(op==='stage-local-images')save('source-toolchains.json',{sha:testImage.revision});
     if(op==='database' || op==='app')save('image.json',inspectImage());
     if(op==='app')writeFileSync(root+'/ca.crt','ca');
@@ -125,6 +128,7 @@ for(const failSeed of [false,true])test(failSeed?'local executor retains timing 
     assert.equal(JSON.parse(readFileSync(output+'/pilot.json','utf8')).label,'MAC-RELATIVE');
   }
   assert.equal(JSON.parse(readFileSync(output+'/summary.json','utf8')).acceptance,false);
+  assert.equal(JSON.parse(readFileSync(output+'/metadata.json','utf8')).poolLayout,'split');
   assert.deepEqual(JSON.parse(readFileSync(output+'/metadata.json','utf8')).imageArms,[{attempt:1,arm:'C',...testImage}]);
   assert.ok(events.some(event=>event.includes("'stage-local-images'")));
   assert.ok(events.every(event=>!event.includes("'build'")));

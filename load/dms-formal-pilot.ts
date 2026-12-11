@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { retainedLog, overheadResources } from './dms-formal-overhead-results.ts';
 import { pilotPoolReasons, productionPoolEvidence } from './dms-formal-pool.ts';
+import { readExpectedPoolLayout } from './dms-formal-pool-layout.ts';
 import { macRelative, matchesUbuntuHost, ubuntuRelative } from './dms-formal-platform.ts';
 import { scaledLoad } from './dms-formal-local.ts';
 import { o5MaxGapMs, o5Reasons } from './dms-formal-concurrency.ts';
@@ -100,7 +101,7 @@ export async function reportPilot(directory:string,label=macRelative,rehearsal?:
       reasons.push(...overheadResources(resources,from,to).reasons);
       if(role==='app' && rehearsal?.arm!=='B') {
         const lines=readFileSync(directory+'/app.log','utf8').split('\n');
-        reasons.push(...(rehearsal?pilotPoolReasons(lines,from,to,manifest):productionPoolEvidence(lines,from,to,manifest).reasons));
+        reasons.push(...(rehearsal?pilotPoolReasons(lines,from,to,manifest):productionPoolEvidence(lines,from,to,readExpectedPoolLayout(directory),manifest).reasons));
       }
       const observation=read('overhead-observation-'+role+'.json');
       if(ubuntu) {

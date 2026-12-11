@@ -1,5 +1,6 @@
 import { splitPoolEvidence } from './dms-formal-pool-split.ts';
 import { poolWindow, rejectedPoolEvidence, type PoolEvidence } from './dms-formal-pool-window.ts';
+import { isPoolLayout, type PoolLayout } from './dms-formal-pool-layout.ts';
 import { parseProductionPoolLine, poolLabels, type PoolSample } from './pool-stats-schema.ts';
 
 export { occupancyEdges, parseProductionPoolLine, waitEdges, type PoolSample } from './pool-stats-schema.ts';
@@ -12,49 +13,43 @@ function poolLineReason(line: string, sample: PoolSample | undefined): string | 
   if (sample.fields.uncovered_paths !== 'startup_connect,migration_commands') return 'Unsupported uncovered_paths: '+sample.fields.uncovered_paths;
 }
 
-function poolSamples(lines: string[], from: number, to: number, retention: PoolRetention | undefined, formal: boolean): PoolSample[] | string {
+function poolSamples(lines: string[], from: number, to: number, retention: PoolRetention | undefined, namePools: boolean): PoolSample[] | string {
   if(!retention || retention.complete!==true)return 'Missing or incomplete app log retention manifest'+(retention?.reason?': '+retention.reason:'');
   if(retention.startedAt>from || retention.endedAt<to || !Number.isFinite(retention.startedAt) || !Number.isFinite(retention.endedAt))return 'App log capture does not cover measurement window';
   if(!Number.isFinite(from) || !Number.isFinite(to) || to<=from)return 'Invalid measurement window';
   const samples: PoolSample[] = [];
-  let firstFailure: { reason: string; pool: PoolSample['pool'] } | undefined;
   for (const line of lines) {
     const sample = parseProductionPoolLine(line);
-    if (!firstFailure) {
-      const reason = poolLineReason(line, sample);
-      if (reason) {
-        if (!formal || !sample) return reason;
-        // A general row's error needs its pool label only if the log is split.
-        firstFailure = { reason, pool: sample.pool };
-      }
-    }
+    const reason = poolLineReason(line, sample);
+    if (reason) return namePools && sample ? `${sample.pool}: ${reason}` : reason;
     if (sample) samples.push(sample);
-  }
-  if (firstFailure) {
-    return samples.some(row => row.pool !== 'general')
-      ? `${firstFailure.pool}: ${firstFailure.reason}` : firstFailure.reason;
   }
   return samples.length ? samples : 'Missing pool_stats lines';
 }
 
-export function productionPoolEvidence(lines:string[],from:number,to:number,retention?:PoolRetention): PoolEvidence {
-  const samples = poolSamples(lines, from, to, retention, true);
+export function productionPoolEvidence(lines: string[], from: number, to: number, expectedLayout: PoolLayout | undefined,
+  retention?: PoolRetention): PoolEvidence {
+  const samples = poolSamples(lines, from, to, retention, expectedLayout === 'split');
   if (typeof samples === 'string') return rejectedPoolEvidence(samples);
-  return samples.some(row => row.pool !== 'general')
-    ? splitPoolEvidence(samples, from, to)
-    : poolWindow(samples, from, to, true).result;
+  if (!isPoolLayout(expectedLayout)) return rejectedPoolEvidence('Missing or invalid expected pool layout');
+  if (expectedLayout === 'split') return splitPoolEvidence(samples, from, to);
+  const unexpected = samples.find(row => row.pool !== 'general');
+  if (unexpected) return rejectedPoolEvidence(`${unexpected.pool}: Unexpected stream for single pool layout`);
+  return poolWindow(samples, from, to, { requireAcquisitions: true, validateHistograms: true }).result;
 }
 
 export function pilotPoolReasons(lines: string[], from: number, to: number, retention?: PoolRetention): string[] {
   const samples = poolSamples(lines, from, to, retention, false);
   if (typeof samples === 'string') return [samples];
-  if (!samples.some(row => row.fields.version === 3)) return poolWindow(samples, from, to, true).result.reasons;
+  if (!samples.some(row => row.fields.version === 3))
+    return poolWindow(samples, from, to, { requireAcquisitions: true, validateHistograms: false }).result.reasons;
   if (samples.some(row => row.fields.version !== 3)) return ['Mixed pool_stats versions'];
   // The pilot checks evidence completeness. Apply the same collection checks
   // to each emitted stream; the acquisition minimum still covers the whole app.
   const results = poolLabels.map(pool => {
     const stream = samples.filter(row => row.pool === pool);
-    const result = stream.length ? poolWindow(stream, from, to, false).result : rejectedPoolEvidence('Missing pool_stats lines');
+    const result = stream.length ? poolWindow(stream, from, to, { requireAcquisitions: false, validateHistograms: false }).result
+      : rejectedPoolEvidence('Missing pool_stats lines');
     return { ...result, reasons: result.reasons.map(reason => `${pool}: ${reason}`) };
   });
   const reasons = results.flatMap(result => result.reasons);
