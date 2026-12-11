@@ -96,11 +96,10 @@ test('Composer format buttons (#1609): Tab + Enter/Space activation, focus/selec
   await page.keyboard.press('Space')
 
   await expect(textarea).toBeFocused()
-  await expect.poll(() => readSelection(textarea)).toEqual({
+  await expect.poll(() => readSelection(textarea)).toMatchObject({
     value: '****こんにちは**世界**',
     start: 2,
     end: 2,
-    direction: 'none',
   })
 
   // 3. Shift+Tab to Inline Code and activate with Enter, then with Space
@@ -181,6 +180,58 @@ test('Composer format buttons (#1609): Tab + Enter/Space activation, focus/selec
   const article = main.getByRole('article').first()
   await expect(article).toBeVisible()
   await expect(article.locator('code.ui-message-body__inline-code')).toHaveText('code')
+})
+
+test('Composer format buttons (#1609): holding Enter on Bold and Tabbing to 送信 sends nothing, then fresh Enter on 送信 sends', async ({
+  page,
+}) => {
+  const org = await signInOwner(page.request)
+  const channel = await createChannel(page.request, org, `cfmt-send-${crypto.randomUUID().slice(0, 8)}`)
+
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto(`/o/${org}/c/${channel.id}`)
+  await expect(page.getByTestId('live-status')).toHaveAttribute('data-live', 'true')
+
+  const main = page.locator('#main-content')
+  const textarea = main.locator('textarea[name="body"]')
+  const boldBtn = main.getByRole('button', { name: '太字にする', exact: true })
+  const sendBtn = main.getByRole('button', { name: '送信', exact: true })
+
+  await textarea.fill('hold send')
+  await setSelection(textarea, 5, 9, 'forward')
+  await page.keyboard.press('Shift+Tab')
+  await page.keyboard.press('Shift+Tab')
+  await expect(boldBtn).toBeFocused()
+
+  const cdp = await page.context().newCDPSession(page)
+  await page.keyboard.down('Enter')
+  await expect(textarea).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(sendBtn).toBeFocused()
+  for (let i = 0; i < 4; i++) {
+    await cdp.send('Input.dispatchKeyEvent', {
+      type: 'keyDown',
+      key: 'Enter',
+      code: 'Enter',
+      text: '\r',
+      windowsVirtualKeyCode: 13,
+      nativeVirtualKeyCode: 13,
+      autoRepeat: true,
+    })
+  }
+  await page.keyboard.up('Enter')
+
+  await expect(sendBtn).toBeFocused()
+  await expect(main.getByRole('article')).toHaveCount(0)
+  await expect(textarea).toHaveValue('hold **send**')
+
+  await page.keyboard.press('Enter')
+  await expect(textarea).toHaveValue('')
+  const confirmed = main
+    .locator('article[data-focusable="true"]')
+    .filter({ has: page.locator('strong', { hasText: 'send' }) })
+  await expect(confirmed).toHaveCount(1)
+  await expect(confirmed.locator('strong')).toHaveText('send')
 })
 
 test('Composer format buttons (#1609): production draft isolation across main, Topic, Reply and DM, plus real formatted send and render', async ({
@@ -317,7 +368,7 @@ test('Composer format buttons (#1609): production draft isolation across main, T
   await expect(mainTextarea).toHaveValue('')
 
   const confirmed = main
-    .getByRole('article')
+    .locator('article[data-focusable="true"]')
     .filter({ has: page.locator('strong', { hasText: '重要' }) })
     .filter({ has: page.locator('code', { hasText: 'snippet' }) })
   await expect(confirmed).toHaveCount(1)

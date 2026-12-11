@@ -226,12 +226,28 @@ describe('Composer bold and inline code buttons (#1609)', () => {
     expect(repeatedEnter.defaultPrevented).toBe(true)
     expect(submit).not.toHaveBeenCalled()
 
-    // Deliberate fresh Enter still submits
+    // Repeated Enter keydown on the submit button is cancelled before native activation; fresh Enter is allowed
+    const sendBtn = host.querySelectorAll('button').find((el) => el.getAttribute('type') === 'submit')!
+    sendBtn.focus()
+    const repeatedSendEnter = new MiniDomEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', repeat: true })
+    sendBtn.dispatchEvent(repeatedSendEnter)
+    await settle()
+    expect(repeatedSendEnter.defaultPrevented).toBe(true)
+    expect(submit).not.toHaveBeenCalled()
+
+    const freshSendEnter = new MiniDomEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', repeat: false })
+    sendBtn.dispatchEvent(freshSendEnter)
+    await settle()
+    expect(freshSendEnter.defaultPrevented).toBe(false)
+    expect(submit).toHaveBeenCalledTimes(1)
+
+    // Deliberate fresh Enter in the textarea still submits
+    textarea.focus()
     const freshEnter = new MiniDomEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', repeat: false })
     textarea.dispatchEvent(freshEnter)
     await settle()
     expect(freshEnter.defaultPrevented).toBe(true)
-    expect(submit).toHaveBeenCalledTimes(1)
+    expect(submit).toHaveBeenCalledTimes(2)
 
     await unmount(instance)
   })

@@ -260,6 +260,11 @@
       focusTarget(textareaRef)
     }
   }
+  function submitButtonKeydown(e: KeyboardEvent) {
+    if (isRepeatedSubmitEnter(e)) {
+      e.preventDefault()
+    }
+  }
 </script>
 
 <form class="composer" onsubmit={submit}>
@@ -358,7 +363,12 @@
     <StatusBanner tone="danger" role="alert" message={error} />
   {/if}
   <div class="composer__actions">
-    <Button variant="primary" type="submit" disabled={disabled || submitDisabled || !value.trim()}>送信</Button>
+    <Button
+      variant="primary"
+      type="submit"
+      disabled={disabled || submitDisabled || !value.trim()}
+      onkeydown={submitButtonKeydown}
+    >送信</Button>
   </div>
 </form>
 
