@@ -86,7 +86,8 @@ for (const abort of [false, true]) {
     t.mock.method(globalThis, 'fetch', async () => Response.json({}, { status: 201 }));
     const options = { ...fake, block, stack, owner: 'test', signal: stop.signal,
       chromium: { get browser(): never { throw new Error('Test stopped before browser setup'); }, affinity: undefined, async close() {} },
-      guard() {}, record() { throw new Error('Test stopped after writer placement'); } };
+      guard() {}, record() { throw new Error('Test stopped after writer placement'); },
+      recordSetupFailure() { assert.fail('Unexpected page setup failure'); } };
     const measured = measureBlock(options);
     const failed = assert.rejects(measured, abort ? reason :
       /Native writer placement|ENOENT.*\/proc\/|Test stopped after writer placement/);

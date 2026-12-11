@@ -32,13 +32,14 @@ type Context = {
     post(url: string, options: { data: object; timeout: number }): Promise<Response>;
     get(url: string, options: { timeout: number }): Promise<Response>;
   };
+  grantPermissions(permissions: string[], options: { origin: string }): Promise<void>;
   addInitScript<T>(script: (arg: T) => unknown, arg: T): Promise<void>;
   route(match: (url: URL) => boolean, handler: (route: Route) => Promise<void>): Promise<void>;
   newPage(): Promise<Page>;
   close(): Promise<void>;
 };
 export type Browser = {
-  newContext(options: { ignoreHTTPSErrors: boolean; permissions: string[]; viewport: { width: number; height: number } }): Promise<Context>;
+  newContext(options: { ignoreHTTPSErrors: boolean; viewport: { width: number; height: number } }): Promise<Context>;
   on(event: 'disconnected', listener: () => void): void;
   off(event: 'disconnected', listener: () => void): void;
   version(): string;
@@ -51,7 +52,8 @@ type LaunchOptions = {
   handleSIGHUP: boolean;
   env: NodeJS.ProcessEnv;
 };
-type StartupChromium = (output: string, ownership: { owner: string; directory: string }, invalidate: (error: unknown) => Promise<void>) => {
+type StartupChromium = (output: string, ownership: { owner: string; directory: string }, invalidate: (error: unknown) => Promise<void>,
+  host: { executable: () => string }) => {
   marker: string;
   options: LaunchOptions;
   verifyAffinity?: (boundary?: 'after-launch' | 'page-setup' | 'after-capture', run?: number) => Promise<void>;
@@ -64,10 +66,14 @@ export async function browserHost(output: string, owner: string, invalid: (error
   const { startupChromium } = await import(workerModule) as { startupChromium: StartupChromium };
   const webRequire = createRequire(join(root, 'web/package.json'));
   const { chromium } = webRequire('@playwright/test') as {
-    chromium: { launch(options: LaunchOptions & { args: string[] }): Promise<Browser> };
+    chromium: {
+      executablePath(): string;
+      launch(options: LaunchOptions & { channel: 'chromium'; args: string[] }): Promise<Browser>;
+    };
   };
-  const launcher = startupChromium(output, { owner, directory: output }, invalid);
-  const browser = await chromium.launch({ ...launcher.options, args: [launcher.marker] });
+  // Headless Shell reports Notification.permission as denied despite a Playwright grant.
+  const launcher = startupChromium(output, { owner, directory: output }, invalid, { executable: () => chromium.executablePath() });
+  const browser = await chromium.launch({ ...launcher.options, channel: 'chromium', args: [launcher.marker] });
   try { await launcher.verifyAffinity?.('after-launch'); }
   catch (error) { await browser.close(); throw error; }
   return { browser, affinity: launcher.verifyAffinity, close: () => launcher.close(browser) };

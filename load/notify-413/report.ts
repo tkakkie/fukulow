@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { readSealed, sha256 } from '../harness-core/sealed-jsonl.ts';
 import type { Session } from '../launcher/launcher.ts';
-import type { BlockEvidence } from './evidence.ts';
+import { readBlockEvidence, type BlockEvidence } from './evidence.ts';
 import { appCommit, label, seed, type Mode } from './plan.ts';
 import { artifactHashes } from './seal.ts';
 import { verdict } from './verdict.ts';
@@ -39,7 +39,7 @@ export function finalReport(mode: Mode, out: string, chain: string) {
         sha256(raw) !== seal.rawSha256 || !isDeepStrictEqual(artifactHashes(out), seal.artifacts)) {
       throw new Error('Provenance mismatch');
     }
-    blocks = raw ? readSealed(raw, seal.rawSha256) : [];
+    blocks = readBlockEvidence(raw, seal.rawSha256);
     problems.push(...last.problems);
   } catch { problems.push('Missing or mismatched harness evidence'); }
   const result = verdict(mode, blocks, problems);

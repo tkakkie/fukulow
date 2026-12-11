@@ -1,3 +1,4 @@
+import { readSealed } from '../harness-core/sealed-jsonl.ts';
 import type { Block } from './plan.ts';
 
 export type Create = { org: string; channel: string; id: string; seq: number; sender: string; eligible: string[]; burst?: number };
@@ -23,3 +24,13 @@ export type BlockEvidence = {
   pages: Page[]; crashes: number; gates: { cooldown: boolean; pinning: boolean; hostBusy: boolean };
   problems: string[]; server: Server;
 };
+export type PageSetupFailure = {
+  pageIndex: number;
+  flags: { ready: boolean; subscribed: boolean; granted: boolean; hidden: boolean; baselines: boolean };
+};
+type RawEvidence = BlockEvidence | { block: Block; pageSetupFailure: PageSetupFailure };
+
+export function readBlockEvidence(raw: string, digest: string): BlockEvidence[] {
+  const rows: RawEvidence[] = raw ? readSealed(raw, digest) : [];
+  return rows.filter((row): row is BlockEvidence => !('pageSetupFailure' in row));
+}
