@@ -7,7 +7,11 @@ test('release notes list the digests, new migrations, config changes and the rol
   const base = { tag: 'v1.2.3', version: '1.2.3', tags: ['1.2.3', '1.2', 'latest'], index,
     platforms: { amd64: `sha256:${'2'.repeat(64)}`, arm64: `sha256:${'3'.repeat(64)}` }, previous: 'v1.2.2', configChanges: [] }
   const withMigration = releaseNotes({ ...base, migrations: ['server/migrations/202612010000_x.sql'], configChanges: ['.env.example'] })
-  assert.match(withMigration, new RegExp(`FUKULOW_VERSION=1\\.2\\.3@${index}`))
+  assert.ok(withMigration.includes(`ghcr.io/tkakkie/fukulow:1.2.3@${index}`))
+  const deployment = 'https://github.com/tkakkie/fukulow/blob/v1.2.3/docs/spec/deployment.md'
+  assert.ok(withMigration.includes(`${deployment}#install-from-a-release`))
+  assert.ok(withMigration.includes(`${deployment}#upgrade-or-roll-back`))
+  assert.doesNotMatch(withMigration, /FUKULOW_VERSION/)
   for (const digest of Object.values(base.platforms)) assert.ok(withMigration.includes(digest))
   assert.match(withMigration, /`server\/migrations\/202612010000_x.sql`/)
   assert.match(withMigration, /`\.env\.example`/)
