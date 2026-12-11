@@ -104,8 +104,8 @@ export function requireOracles(p: CPoint, oracle: Record<string, unknown>) {
   if (missing.length) throw new Error(`missing oracle evidence: ${missing.join(', ')}`);
 }
 
-export function scorePoint(p: CPoint, index: number, pairs: CPair[], look: Look | null, repetitions: number) {
-  if (pairs.length !== (look?.cumulativePairs ?? pilotPairs) ||
+export function scorePoint(p: CPoint, index: number, pairs: CPair[], look: Look | null, repetitions: number, rehearsalPairs = pilotPairs) {
+  if (pairs.length !== (look?.cumulativePairs ?? rehearsalPairs) ||
       [...pairs].some((pair, i) => !pair || pair.repeat !== i || !isDeepStrictEqual(pair.order, cOrder(index, i)))) {
     throw new Error('point trials do not match the frozen order or pair count');
   }

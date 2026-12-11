@@ -7,6 +7,7 @@ import test, { type TestContext } from 'node:test';
 import { sqlCap } from './c-control.ts';
 import { cMatrix, pointId } from './c-fixture.ts';
 import { cLimitPins, cLimits, cSessionCap } from './c-limits.ts';
+import { rehearsalLabel } from './c-rehearsal.ts';
 import { superviseC, type Capture } from './c-supervisor.ts';
 
 const entry = new URL('./fixtures/bounded-worker.ts', import.meta.url);
@@ -68,8 +69,21 @@ test('signal cancellation follows the cap path and leaves the reserved cleanup a
 
 test('the session ceiling binds even with a larger arm allowance', async t => {
   const { capture, read } = sandbox(t);
-  assert.equal(await superviseC(capture, ['blocked', 'clone', '10000'], 8000, 7000, null, fakeCleanup([])), 1);
-  assert.equal(JSON.parse(read('manifest.json')).limit, 'session (cleanup reserve excluded)');
+  const events: string[] = [];
+  const started = performance.now() - 3000;
+  assert.equal(await superviseC({ ...capture, label: rehearsalLabel },
+    ['blocked', 'clone', '10000'], 11000, 7000, null, fakeCleanup(events), started), 1);
+  const manifest = JSON.parse(read('manifest.json'));
+  assert.equal(manifest.label, rehearsalLabel);
+  assert.equal(manifest.limit, 'session (cleanup reserve excluded)');
+  assert.equal(manifest.complete, false);
+  assert.equal(manifest.evaluation.status, 'INVALID');
+  assert.deepEqual(manifest.location, { phase: 'clone', point: 'point-25', arm: 'eager', repeat: 0 });
+  assert.ok(manifest.elapsedMs >= 4000);
+  assert.equal(manifest.sqlstate, null);
+  assert.equal(manifest.cleanup.verified, true, manifest.cleanup.error);
+  assert.deepEqual(events, ['cancel owned-container', 'remove owned-container']);
+  assert.equal(JSON.parse(read('results.json')).complete, false);
 });
 
 test('a long Look 4 ceiling arms within the Node timer limit before and after shorter windows', async t => {

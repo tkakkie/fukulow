@@ -1,5 +1,6 @@
 import { parseArgs } from 'node:util';
 import { cMatrix, pointId } from './c-fixture.ts';
+import { rehearsalFull, rehearsalSmall } from './c-rehearsal.ts';
 
 const defaultCapSeconds = 4 * 60 * 60;
 
@@ -11,9 +12,10 @@ export function cOptions(argv: string[]) {
     cost: { type: 'string', multiple: true }, 'cap-seconds': { type: 'string' },
   } });
   const planOnly = args['plan-only'] === true;
-  if ([args.full, args.rehearsal, args.estimate || planOnly, args.extend !== undefined, args.cost !== undefined].filter(Boolean).length !== 1
-      || args.tiny && !args.rehearsal || Boolean(args.extend) !== Boolean(args.points)) {
-    throw new Error('choose --estimate [--plan-only], --plan-only, --rehearsal [--tiny], --full, --extend DIR --points ID[,ID...], or --cost POINT');
+  const selectingPoints = args.extend !== undefined || args.points !== undefined;
+  if ([args.full, args.rehearsal, args.tiny, args.estimate || planOnly, args.extend !== undefined, args.cost !== undefined].filter(Boolean).length !== 1
+      || selectingPoints && (!args.extend?.trim() || !args.points?.trim())) {
+    throw new Error('choose --estimate [--plan-only], --plan-only, --rehearsal, --tiny, --full, --extend DIR --points ID[,ID...], or --cost POINT');
   }
   if (planOnly && (args.points !== undefined || args.estimate && (args.revision !== undefined || args.out !== undefined))) {
     throw new Error('--plan-only uses the complete matrix; --estimate --plan-only takes no run arguments');
@@ -23,7 +25,7 @@ export function cOptions(argv: string[]) {
   }
   const rehearsal = args.rehearsal === true;
   if (args['rehearsal-evidence'] !== undefined && !args.full) throw new Error('--rehearsal-evidence requires --full');
-  const points = cMatrix(rehearsal, args.tiny);
+  const points = rehearsal ? [...rehearsalSmall, ...rehearsalFull] : cMatrix(Boolean(args.tiny), args.tiny);
   const capArg = args['cap-seconds'];
   if (!args.cost) {
     if (capArg !== undefined) throw new Error('--cap-seconds requires --cost');
