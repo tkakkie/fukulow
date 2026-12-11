@@ -73,7 +73,14 @@ pub(super) struct PreparedSend {
 
 impl<T> Prepared<T> {
     pub(in crate::messages) async fn admit(self) -> Result<(SendPermit, T), MessageError> {
-        let permit = self.lane.admit().await?;
+        self.admit_with(None).await
+    }
+
+    pub(super) async fn admit_with(
+        self,
+        group: Option<&crate::messages::fifo::Ticket>,
+    ) -> Result<(SendPermit, T), MessageError> {
+        let permit = self.lane.admit_with(group).await?;
         // The global writer permit now bounds the term sets through persistence.
         drop(self.retained.memory);
         Ok((permit, self.payload))
@@ -279,8 +286,9 @@ impl Preparation {
 // Budget by normalized upper bound, including two windows per scalar, their
 // borrowed and encoded arrays, SQLx buffer growth, and Mention tuples.
 const GROUP_ENVELOPE: usize = 10 * 1024 * 1024;
+pub(in crate::messages) const GROUP_BYTE_CAP: usize = 2 * GROUP_ENVELOPE;
 
-pub(super) fn group_bytes(body: &str) -> usize {
+pub(in crate::messages) fn group_bytes(body: &str) -> usize {
     use super::super::search::extractor::MAX_DECOMPOSED_PER_SCALAR;
     let scalars = if body.is_ascii() {
         body.len()

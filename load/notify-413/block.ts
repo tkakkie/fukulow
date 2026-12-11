@@ -4,7 +4,7 @@ import type { browserHost } from './browser-driver.ts';
 import { setupPages } from './browser.ts';
 import { burstPathProblems } from './burst-path.ts';
 import { committedCreates } from './creates.ts';
-import type { BlockEvidence, Page, Width } from './evidence.ts';
+import type { BlockEvidence, Page, PageSetupFailure, Width } from './evidence.ts';
 import { fixture } from './fixture.ts';
 import { accessLogs, cpuSeconds, statementDelta, statements } from './server.ts';
 import type { Block } from './plan.ts';
@@ -33,8 +33,9 @@ export function networkWidths(page: Page): Width[] {
 }
 
 export async function measureBlock(options: { block: Block; stack: Stack; kit: string; owner: string; signal: AbortSignal;
-  chromium: Awaited<ReturnType<typeof browserHost>>; guard: () => void; record: (data: object) => void }): Promise<BlockEvidence> {
-  const { block, stack, kit, owner, signal, chromium, guard, record } = options;
+  chromium: Awaited<ReturnType<typeof browserHost>>; guard: () => void; record: (data: object) => void;
+  recordSetupFailure: (failure: PageSetupFailure) => void }): Promise<BlockEvidence> {
+  const { block, stack, kit, owner, signal, chromium, guard, record, recordSetupFailure } = options;
   const { origin, direct, cgroup } = stack.start();
   signal.throwIfAborted();
   const seeded = await fixture(stack, direct, block);
@@ -42,7 +43,7 @@ export async function measureBlock(options: { block: Block; stack: Stack; kit: s
   try {
     await bot.ready();
     record({ writerPlacement: bot.verify(owner) });
-    const browser = await setupPages(chromium.browser, kit, origin, seeded, block, signal);
+    const browser = await setupPages(chromium.browser, kit, origin, seeded, block, signal, recordSetupFailure);
     try {
       await chromium.affinity?.('page-setup', block.ordinal);
       guard();

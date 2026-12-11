@@ -18,14 +18,14 @@ use crate::{
     database::InternalError,
     messages::{
         Message, MessageError, SendMessageRequest,
-        admission::{SendPermit, SendWaiter, WORK_TIMEOUT},
+        admission::{SendPermit, WORK_TIMEOUT},
         commit, fifo,
         search::extractor::Terms,
     },
 };
 
 type Scope = (Uuid, Uuid);
-type Outcome = Result<Message, MessageError>;
+pub(super) type Outcome = Result<Message, MessageError>;
 
 pub(super) struct Send {
     pub sender: (Uuid, i64),
@@ -55,12 +55,15 @@ pub(super) fn main_timeline(input: &SendMessageRequest) -> bool {
     input.topic_name.is_none() && input.reply_to.is_none()
 }
 
-pub(super) async fn persist(
+#[cfg(test)]
+async fn persist(
     state: &AppState,
     sends: Vec<Send>,
-    waiter: SendWaiter,
+    waiter: crate::messages::admission::SendWaiter,
 ) -> Result<Vec<Outcome>, MessageError> {
-    if !(1..=8).contains(&sends.len()) || sends.iter().any(|send| !main_timeline(&send.input)) {
+    if !(1..=fifo::GROUP_CAP).contains(&sends.len())
+        || sends.iter().any(|send| !main_timeline(&send.input))
+    {
         return Err(InternalError::Invariant.into());
     }
     let delivery = &state.message_delivery;
@@ -78,6 +81,24 @@ pub(super) async fn persist(
         .await?;
     // Keep the logical turn while the original checkout and slots are released.
     let turn = permit.take_turn().ok_or(InternalError::Invariant)?;
+    let mut outcomes = std::iter::repeat_with(|| Err(InternalError::Invariant.into()))
+        .take(prepared.len())
+        .collect::<Vec<_>>();
+    persist_prepared(state, scope, prepared, permit, turn, |index, outcome| {
+        outcomes[index] = outcome;
+    })
+    .await;
+    Ok(outcomes)
+}
+
+pub(super) async fn persist_prepared(
+    state: &AppState,
+    scope: Scope,
+    prepared: Vec<((Uuid, i64), preparation::PreparedSend)>,
+    permit: SendPermit,
+    turn: fifo::Ticket,
+    respond: impl FnMut(usize, Outcome),
+) {
     let (sends, sidecars): (Vec<_>, Vec<_>) = prepared
         .into_iter()
         .map(
@@ -107,7 +128,21 @@ pub(super) async fn persist(
             Attempt::Failed(InternalError::Deadline.into())
         }
     };
-    Ok(settle(state, scope, sends, tickets, deadline, attempt, turn).await)
+    let fresh = match &attempt {
+        Attempt::Done(messages) => messages.len(),
+        _ => 0,
+    };
+    turn.record_group(fresh);
+    settle(
+        state,
+        scope,
+        sends.into_iter().zip(tickets),
+        deadline,
+        attempt,
+        turn,
+        respond,
+    )
+    .await;
 }
 
 async fn attempt(
@@ -136,11 +171,7 @@ async fn attempt(
         drop(sidecars);
         tx.rollback().await?;
         // The preflight hint only routes. A locked DM always uses its singleton path.
-        return if sends.len() == 1 {
-            Ok(Attempt::Retry)
-        } else {
-            Err(InternalError::Invariant.into())
-        };
+        return Ok(Attempt::Retry);
     };
     let mut authorized = Vec::new();
     for (index, access) in access.into_iter().enumerate() {
@@ -225,9 +256,8 @@ async fn attempt(
         }
     };
     let delivery = &state.message_delivery;
-    let first_seq = messages[0].created_seq;
     let notification = match delivery
-        .commit_for_publication(tx, key, organization, channel, first_seq)
+        .commit_for_publication(tx, key, organization, channel, messages[0].created_seq)
         .await
     {
         Ok(notification) => notification,
@@ -238,8 +268,6 @@ async fn attempt(
         }
         Err(error) => return Ok(Attempt::Failed(error)),
     };
-    // The dispatcher passes exactly one Send. Keep Slice 1's per-Message handoff.
-    let mut first = Some(notification);
     for message in &messages {
         delivery.channel_access.activity.message(
             state.pool.clone(),
@@ -248,11 +276,11 @@ async fn attempt(
             message.sender,
             message.created_seq,
         );
-        first
-            .take()
-            .unwrap_or_else(|| delivery.notification(organization, channel, message.created_seq))
-            .spawn(state.pool.clone(), message.clone());
     }
+    notification.spawn_range(
+        state.pool.clone(),
+        messages.iter().cloned().map(Into::into).collect(),
+    );
     Ok(Attempt::Done(messages))
 }
 
@@ -307,21 +335,16 @@ async fn write_set(
     Ok(messages)
 }
 
-enum Settlement {
-    Answered(Outcome),
-    Canonical(Send),
-}
-
 async fn settle(
     state: &AppState,
-    scope @ (organization, channel): Scope,
-    sends: Vec<Send>,
-    tickets: Vec<Ticket>,
+    scope: Scope,
+    sends: impl Iterator<Item = (Send, Ticket)>,
     deadline: Instant,
     attempt: Attempt,
     turn: fifo::Ticket,
-) -> Vec<Outcome> {
-    let mut pending = Vec::with_capacity(sends.len());
+    mut respond: impl FnMut(usize, Outcome),
+) {
+    let mut canonical = Vec::new();
     let (mut messages, mut failure, retry) = match attempt {
         Attempt::Done(messages) => (messages.into_iter(), None, false),
         Attempt::Retry => (Vec::new().into_iter(), None, true),
@@ -333,11 +356,11 @@ async fn settle(
         .filter(|error| !error.send_outcome_unknown())
         .map(MessageError::replay);
     let mut unknown_keys = HashSet::new();
-    for (send, ticket) in sends.into_iter().zip(tickets) {
+    for (index, (send, ticket)) in sends.enumerate() {
         let result = match (ticket, retry, failed) {
             (Ticket::Rejected(error), _, _) => Err(error),
             (Ticket::Existing, _, _) | (Ticket::Duplicate, false, false) => {
-                pending.push(Settlement::Canonical(send));
+                canonical.push((index, send));
                 continue;
             }
             (_, true, _) => {
@@ -345,9 +368,11 @@ async fn settle(
                 if unknown_keys.contains(&key) {
                     Err(MessageError::SendOutcomeUnknown)
                 } else {
-                    let result =
-                        within_deadline(deadline, retry_singleton(state, scope, send, deadline))
-                            .await;
+                    let result = within_deadline(
+                        deadline,
+                        retry_singleton(state, scope, send, deadline, &turn),
+                    )
+                    .await;
                     if result
                         .as_ref()
                         .is_err_and(MessageError::send_outcome_unknown)
@@ -365,37 +390,41 @@ async fn settle(
                 .next()
                 .ok_or_else(|| InternalError::Invariant.into()),
         };
-        pending.push(Settlement::Answered(result));
+        respond(index, result);
     }
     // Canonical reads take their own authorization snapshot after persistence.
     drop(turn);
-    let mut results = Vec::with_capacity(pending.len());
-    for settled in pending {
-        let result = match settled {
-            Settlement::Answered(result) => result,
-            Settlement::Canonical(send) => {
-                within_deadline(deadline, async {
-                    #[cfg(test)]
-                    crate::messages::tests::send_preflight::after_rollback(
-                        send.input.client_message_id,
-                    )
-                    .await;
-                    receipt::committed(
-                        &state.send_preflight_pool,
-                        organization,
-                        send.sender,
-                        channel,
-                        &send.input,
-                    )
-                    .await?
-                    .ok_or_else(|| InternalError::Invariant.into())
-                })
-                .await
-            }
+    let mut reads = tokio::task::JoinSet::new();
+    for (index, send) in canonical {
+        let state = state.clone();
+        let read = async move {
+            let result = within_deadline(deadline, resolve(&state, scope, send)).await;
+            (index, result)
         };
-        results.push(result);
+        #[cfg(test)]
+        let read = crate::database::test_inherit_acquisitions(read);
+        reads.spawn(read);
     }
-    results
+    while let Some(result) = reads.join_next().await {
+        match result {
+            Ok((index, result)) => respond(index, result),
+            Err(error) => crate::report_internal_failure(&InternalError::from(error)),
+        }
+    }
+}
+
+async fn resolve(state: &AppState, (organization, channel): Scope, send: Send) -> Outcome {
+    #[cfg(test)]
+    crate::messages::tests::send_preflight::after_rollback(send.input.client_message_id).await;
+    receipt::committed(
+        &state.send_preflight_pool,
+        organization,
+        send.sender,
+        channel,
+        &send.input,
+    )
+    .await?
+    .ok_or_else(|| InternalError::Invariant.into())
 }
 
 async fn within_deadline(deadline: Instant, future: impl Future<Output = Outcome>) -> Outcome {
@@ -407,8 +436,15 @@ async fn within_deadline(deadline: Instant, future: impl Future<Output = Outcome
         .map_err(|_| InternalError::Deadline)?
 }
 
-async fn retry_singleton(state: &AppState, scope: Scope, send: Send, deadline: Instant) -> Outcome {
+async fn retry_singleton(
+    state: &AppState,
+    scope: Scope,
+    send: Send,
+    deadline: Instant,
+    turn: &fifo::Ticket,
+) -> Outcome {
     let delivery = &state.message_delivery;
+    let idle = turn.idle();
     let (prepared, retained) = delivery
         .send_preparation
         .prepare_retry(&delivery.work, deadline, send.input)
@@ -417,10 +453,20 @@ async fn retry_singleton(state: &AppState, scope: Scope, send: Send, deadline: I
             MessageError::AdmissionRejected => InternalError::Deadline.into(),
             error => error,
         })?;
+    drop(idle);
     let permit = delivery
         .admission()
-        .retry_send_in_turn(scope, deadline)
+        .retry_send_in_turn(scope, deadline, turn)
         .await?;
     drop(retained);
-    admitted::persist_admitted(state, scope.0, send.sender, scope.1, prepared, permit).await
+    admitted::persist_admitted_with(
+        state,
+        Some(turn),
+        scope.0,
+        send.sender,
+        scope.1,
+        prepared,
+        permit,
+    )
+    .await
 }

@@ -1,6 +1,11 @@
-//! Dispatch one reserved writer at a time in enqueue order per Organization/Channel.
+//! Dispatch reserved writers in enqueue order per Organization/Channel.
 
+mod formation;
 mod metrics;
+
+#[cfg(test)]
+pub(super) use formation::FORMATION_GATES;
+pub(super) use formation::GROUP_CAP;
 
 use crate::{
     lock_ignoring_poison,
@@ -12,12 +17,12 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::oneshot,
+    sync::{Notify, oneshot},
     time::{Instant, timeout_at},
 };
 use uuid::Uuid;
 
-use super::{MessageError, admission::SEND_ADMISSION_WAIT};
+use super::{MessageError, admission::SEND_ADMISSION_WAIT, send::batch::Job};
 
 type Key = (Uuid, Uuid);
 
@@ -33,8 +38,26 @@ struct Queue {
 }
 
 struct Lane {
-    head: u64,
-    pending: VecDeque<(u64, oneshot::Sender<()>)>,
+    active: Option<u64>,
+    pending: VecDeque<Entry>,
+    arrivals: Arc<Notify>,
+}
+
+struct Entry {
+    id: u64,
+    enqueued: Instant,
+    wake: Option<oneshot::Sender<Instant>>,
+    job: Option<Job>,
+}
+
+impl Lane {
+    fn wake_head(&mut self) {
+        if self.active.is_none()
+            && let Some(wake) = self.pending.front_mut().and_then(|entry| entry.wake.take())
+        {
+            let _ = wake.send(Instant::now());
+        }
+    }
 }
 
 /// A ticket goes with the reservation until admission, then with the physical
@@ -44,8 +67,15 @@ pub(super) struct Ticket {
     key: Key,
     id: u64,
     enqueued: Instant,
-    ready: oneshot::Receiver<()>,
-    started: Option<Instant>,
+    ready: oneshot::Receiver<Instant>,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Group,
+    Move,
+    Singleton,
 }
 
 impl Dispatcher {
@@ -55,25 +85,39 @@ impl Dispatcher {
     }
 
     pub(super) fn enqueue(self: &Arc<Self>, key: Key) -> Ticket {
+        self.push(key, None)
+    }
+
+    pub(super) fn enqueue_send(self: &Arc<Self>, key: Key, job: Job) -> Ticket {
+        self.push(key, Some(job))
+    }
+
+    fn push(self: &Arc<Self>, key: Key, job: Option<Job>) -> Ticket {
         let (wake, ready) = oneshot::channel();
         let mut queue = lock_ignoring_poison(&self.0);
         let enqueued = Instant::now();
         let id = queue.next_ticket;
         queue.next_ticket = id.wrapping_add(1);
-        if let Some(lane) = queue.lanes.get_mut(&key) {
-            lane.pending.push_back((id, wake));
+        let lane = queue.lanes.entry(key).or_insert_with(|| Lane {
+            active: None,
+            pending: VecDeque::new(),
+            arrivals: Arc::new(Notify::new()),
+        });
+        let kind = if job.is_some() {
+            Kind::Group
         } else {
-            queue.lanes.insert(
-                key,
-                Lane {
-                    head: id,
-                    pending: VecDeque::new(),
-                },
-            );
-            let _ = wake.send(());
-        }
-        let depth = queue.depth + 1;
-        queue.depth = depth;
+            Kind::Singleton
+        };
+        lane.pending.push_back(Entry {
+            id,
+            enqueued,
+            wake: Some(wake),
+            job,
+        });
+        lane.wake_head();
+        lane.arrivals.notify_one();
+        queue.depth += 1;
+        let depth = queue.depth;
         queue.sample.observe_depth(depth);
         Ticket {
             dispatcher: self.clone(),
@@ -81,7 +125,7 @@ impl Dispatcher {
             id,
             enqueued,
             ready,
-            started: None,
+            kind,
         }
     }
 
@@ -117,37 +161,118 @@ impl Ticket {
         let deadline = self.deadline();
         let result = timeout_at(deadline, &mut self.ready).await;
         let now = Instant::now();
-        if !matches!(result, Ok(Ok(()))) || now >= deadline {
+        if !matches!(result, Ok(Ok(_))) || now >= deadline {
             observability::admission(Admission::SendChannel);
             return Err(MessageError::AdmissionRejected);
         }
-        self.started = Some(now);
-        let mut queue = lock_ignoring_poison(&self.dispatcher.0);
-        queue.depth -= 1;
-        queue.sample.record_wait(now - self.enqueued);
-        queue.sample.record_turn(self.key);
-        Ok(())
+        let dispatcher = self.dispatcher.clone();
+        let mut queue = lock_ignoring_poison(&dispatcher.0);
+        let lane = queue.lanes.get_mut(&self.key);
+        if let Some(lane) = lane
+            && lane.active.is_none()
+            && lane
+                .pending
+                .front()
+                .is_some_and(|entry| entry.id == self.id)
+        {
+            lane.pending.pop_front();
+            lane.active = Some(self.id);
+            queue.depth -= 1;
+            queue.sample.record_wait(now - self.enqueued);
+            queue.sample.record_turn(self.key);
+            Ok(())
+        } else {
+            Err(crate::database::InternalError::Invariant.into())
+        }
+    }
+
+    pub(super) fn record_group(&self, fresh: usize) {
+        lock_ignoring_poison(&self.dispatcher.0)
+            .sample
+            .record_group(fresh);
+    }
+
+    pub(super) fn idle(&self) -> Idle {
+        Idle {
+            dispatcher: self.dispatcher.clone(),
+            started: Instant::now(),
+        }
+    }
+
+    pub(super) fn mark_move(&mut self) {
+        self.kind = Kind::Move;
+    }
+
+    pub(super) fn record_fallback_commit(&self) {
+        lock_ignoring_poison(&self.dispatcher.0)
+            .sample
+            .record_fallback_commit();
+    }
+
+    pub(super) fn hold(&self) -> Hold {
+        Hold {
+            dispatcher: self.dispatcher.clone(),
+            started: Instant::now(),
+            kind: self.kind,
+        }
+    }
+}
+
+pub(super) struct Idle {
+    dispatcher: Arc<Dispatcher>,
+    started: Instant,
+}
+
+impl Drop for Idle {
+    fn drop(&mut self) {
+        lock_ignoring_poison(&self.dispatcher.0)
+            .sample
+            .record_idle(self.started.elapsed());
+    }
+}
+
+pub(super) struct Hold {
+    dispatcher: Arc<Dispatcher>,
+    started: Instant,
+    kind: Kind,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        lock_ignoring_poison(&self.dispatcher.0)
+            .sample
+            .record_hold(self.started.elapsed(), self.kind);
     }
 }
 
 impl Drop for Ticket {
     fn drop(&mut self) {
-        let mut queue = lock_ignoring_poison(&self.dispatcher.0);
-        if let Some(started) = self.started {
-            queue.sample.record_hold(started.elapsed());
-        } else {
-            queue.depth -= 1;
-            queue.sample.record_wait(self.enqueued.elapsed());
-        }
-        if let Some(lane) = queue.lanes.get_mut(&self.key) {
-            if lane.head != self.id {
-                lane.pending.retain(|(id, _)| *id != self.id);
-            } else if let Some((next, wake)) = lane.pending.pop_front() {
-                lane.head = next;
-                let _ = wake.send(());
+        let removed = {
+            let mut queue = lock_ignoring_poison(&self.dispatcher.0);
+            let Some(lane) = queue.lanes.get_mut(&self.key) else {
+                return;
+            };
+            let removed = if lane.active == Some(self.id) {
+                lane.active = None;
+                None
             } else {
+                lane.pending
+                    .iter()
+                    .position(|entry| entry.id == self.id)
+                    .and_then(|index| lane.pending.remove(index))
+            };
+            lane.wake_head();
+            if lane.active.is_none() && lane.pending.is_empty() {
                 queue.lanes.remove(&self.key);
             }
+            if removed.is_some() {
+                queue.depth -= 1;
+                queue.sample.record_wait(self.enqueued.elapsed());
+            }
+            removed
+        };
+        if let Some(job) = removed.and_then(|entry| entry.job) {
+            job.expire(Admission::SendChannel);
         }
     }
 }

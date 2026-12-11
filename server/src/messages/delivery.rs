@@ -69,8 +69,8 @@ impl Delivery {
         self.send_fifo.get_or_insert_with(Default::default);
     }
 
-    pub(super) fn send_fifo_enabled(&self) -> bool {
-        self.send_fifo.is_some()
+    pub(super) fn send_dispatcher(&self) -> Option<&Arc<Dispatcher>> {
+        self.send_fifo.as_ref()
     }
 
     pub fn spawn_send_fifo_sampler(&self) -> Option<tokio::task::JoinHandle<()>> {
@@ -88,7 +88,12 @@ impl Delivery {
     }
 
     #[cfg(test)]
-    pub(super) fn fifo_depth(&self) -> usize {
+    pub(crate) fn test_send_limiter(&self) -> &super::limiter::SendLimiter {
+        &self.send_limiter
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fifo_depth(&self) -> usize {
         self.send_fifo.as_ref().unwrap().depth()
     }
 

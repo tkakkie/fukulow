@@ -9,10 +9,12 @@ import { describe, it, type TestContext } from 'node:test'
 
 const launch = fileURLToPath(new URL('../launch.ts', import.meta.url))
 const supervisor = fileURLToPath(new URL('./startup-supervisor.ts', import.meta.url))
+const smokeMatrix = new URL('../../web/scripts/first-paint-startup-smoke-matrix.ts', import.meta.url).href
+const smokeCapture = new URL('../../web/scripts/first-paint-startup-smoke-capture.ts', import.meta.url).href
 const owner = '12345678-1234-1234-1234-123456789abc'
 const commit = '123456789abcdef'
 
-function fixture(t: TestContext, scenario: 'clean' | 'late' | 'stalled' | 'linux' | 'killed') {
+function fixture(t: TestContext, scenario: 'clean' | 'late' | 'stalled' | 'linux' | 'killed' | 'term') {
   const root = mkdtempSync(join(tmpdir(), 'fp1367-launch-'))
   const bin = join(root, 'bin')
   const chainDir = join(root, 'chain')
@@ -21,7 +23,8 @@ function fixture(t: TestContext, scenario: 'clean' | 'late' | 'stalled' | 'linux
   const teardown = join(chainDir, 'matrix-teardown')
   const status = join(teardown, 'status.json')
   const matrixProcess = join(root, 'matrix-process.json')
-  const argv = ['node', 'web/scripts/first-paint-startup-matrix.ts', 'config.json', '--rehearsal']
+  const argv = ['node', 'web/scripts/first-paint-startup-matrix.ts', 'config.json',
+    ...(scenario === 'term' ? ['--preflight-smoke', 'hold'] : ['--rehearsal'])]
   for (const directory of [bin, chainDir, join(root, 'web/scripts')]) mkdirSync(directory, { recursive: true })
   const put = (path: string, body: string) => writeFileSync(join(root, path), body)
   const script = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/sh\nset -eu\n${body}\n`, { mode: 0o700 })
@@ -32,7 +35,35 @@ function fixture(t: TestContext, scenario: 'clean' | 'late' | 'stalled' | 'linux
     import { readFileSync, writeFileSync } from 'node:fs'
     writeFileSync('gate-claim', readFileSync(process.env.FUKULOW_HOST_BUSY, 'utf8'))
   `)
-  put(argv[1], `
+  if (scenario === 'term') put('smoke-runner.mjs', `
+    import { mkdirSync, renameSync, writeFileSync } from 'node:fs'
+    import { join } from 'node:path'
+    import { runStartupSmokeCapture } from ${JSON.stringify(smokeCapture)}
+    export const startupHostGuard = () => ({ failures: () => [] })
+    export const recordStartupScope = () => {}
+    export const startupProjects = () => ({})
+    export const startupCellRunner = ({ attemptRoot }) => ({ async runSmoke(_cell, mode) {
+      writeFileSync('matrix-process.tmp', JSON.stringify({ matrix: process.pid }))
+      renameSync('matrix-process.tmp', 'matrix-process.json')
+      const capture = join(attemptRoot, 'capture')
+      mkdirSync(capture)
+      await runStartupSmokeCapture(mode, capture, [{ smoke: () => ({ reachedTimeline: true, fcpMs: 1, documentStatus: 200 }) }])
+    } })
+  `)
+  put(argv[1], scenario === 'term' ? `
+    import { registerHooks } from 'node:module'
+    const mocked = ['./first-paint-startup-host.ts', './first-paint-startup-scope-receipt.ts', './first-paint-startup-run-cell.ts']
+    registerHooks({ resolve(specifier, context, next) {
+      if (context.parentURL === ${JSON.stringify(smokeMatrix)} && mocked.includes(specifier)) {
+        return { url: new URL('../../smoke-runner.mjs', import.meta.url).href, shortCircuit: true }
+      }
+      return next(specifier, context)
+    } })
+    Object.defineProperty(process, 'platform', { value: 'linux' })
+    const { runStartupSmokeMatrix } = await import(${JSON.stringify(smokeMatrix)})
+    const out = process.env.FUKULOW_STARTUP_OUTPUT
+    await runStartupSmokeMatrix(out, 'hold', () => ({ hostGuard: 'linux', out, images: {} }), () => ({ id: 'fixture' }))
+  ` : `
     import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
     import { setTimeout as sleep } from 'node:timers/promises'
     const [config, mode] = process.argv.slice(2)
@@ -71,7 +102,8 @@ function fixture(t: TestContext, scenario: 'clean' | 'late' | 'stalled' | 'linux
       "ps -q"|"ps -a --format {{.ID}} {{.State}}") ;;
       "ps -aq --no-trunc --filter label=io.fukulow.first-paint-startup-owner="*)
         if [ ! -f cleanup-pid ]; then
-          echo "$PPID" > cleanup-pid
+          echo "$PPID" > cleanup-pid.tmp
+          mv cleanup-pid.tmp cleanup-pid
         fi;;
       "network ls -q --no-trunc --filter label=io.fukulow.first-paint-startup-owner="*) ;;
       "volume ls -q --filter label=io.fukulow.first-paint-startup-owner="*)
@@ -113,7 +145,11 @@ function fixture(t: TestContext, scenario: 'clean' | 'late' | 'stalled' | 'linux
     return { child, done }
   }
   return { root, chainDir, hostBusy, out, teardown, status, argv, put, start, matrixProcess,
-    stopSupervisor(pid: number) { process.kill(pid, 'SIGSTOP'); stoppedPid = pid },
+    stopSupervisor(pid: number) {
+      assert.ok(Number.isSafeInteger(pid) && pid > 1, 'Expected a supervisor PID')
+      process.kill(pid, 'SIGSTOP')
+      stoppedPid = pid
+    },
     supervisorExited() { stoppedPid = undefined },
     launch: () => start(launch, ['--queue', 'queue.json']) }
 }
@@ -170,6 +206,21 @@ describe('supervised startup CLI', { concurrency: true }, () => {
     assert.equal(existsSync(join(f.root, 'removed-volume')), true, result.stdout + result.stderr)
     assert.equal(JSON.parse(readFileSync(f.status, 'utf8')).confirmed, true)
     assert.equal(JSON.parse(readFileSync(matrix, 'utf8')).outcome, 'INVALID')
+    assert.equal(existsSync(f.hostBusy), false)
+  })
+
+  it('launcher SIGTERM invalidates the held smoke matrix with its teardown owner', { timeout: 85_000 }, async t => {
+    const f = fixture(t, 'term')
+    const { child, done } = f.launch()
+    await waitForFile(join(f.out, 'capture', 'smoke-capture.json'), () => readFileSync(join(f.chainDir, 'chain.log'), 'utf8'))
+    assert.equal(child.kill('SIGTERM'), true)
+    const result = await done
+    assert.equal(result.code, 3, result.stdout + result.stderr)
+    const status = JSON.parse(readFileSync(f.status, 'utf8'))
+    assert.equal(status.confirmed, true)
+    assert.deepEqual(JSON.parse(readFileSync(join(f.out, 'matrix.json'), 'utf8')), {
+      mode: '--preflight-smoke', smoke: 'hold', sampling: false, outcome: 'INVALID', failure: 'SIGTERM', owner: status.owner,
+    })
     assert.equal(existsSync(f.hostBusy), false)
   })
 

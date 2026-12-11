@@ -13,11 +13,13 @@ impl Delivery {
         &self,
         pool: &sqlx::PgPool,
         organization: Uuid,
-        event: messages::ChannelEvent,
+        events: &[messages::ChannelEvent],
         channel: &ChannelFanout,
     ) -> Result<(), InternalError> {
+        let first = events.first().ok_or(InternalError::Invariant)?;
+        let last = events.last().ok_or(InternalError::Invariant)?;
         #[cfg(test)]
-        publication_gate(match &event.payload {
+        publication_gate(match &first.payload {
             messages::log::Payload::State(state) => state.message.client_message_id,
             messages::log::Payload::Move(event) => event.operation_id,
             messages::log::Payload::Reaction(event) => event.operation_id,
@@ -37,25 +39,25 @@ impl Delivery {
                 InternalError::Saturated
             })?;
         let after =
-            cursor.get_or_insert_with(|| channel.first_seq.get().copied().unwrap_or(event.seq) - 1);
-        if event.seq <= *after {
+            cursor.get_or_insert_with(|| channel.first_seq.get().copied().unwrap_or(first.seq) - 1);
+        if last.seq <= *after {
             return Ok(());
         }
         // REPLAY_PAGE_SIZE (50) is the effective bound today; the queue-capacity cap only
         // matters if the page size is ever raised above LIVE_QUEUE_CAPACITY.
-        let gap = event.seq - *after - 1;
+        let gap = first.seq - *after - 1;
         if gap > messages::REPLAY_PAGE_SIZE || gap > LIVE_QUEUE_CAPACITY as i64 {
             // Latch before skipping: current subscribers reconnect; later subscribers
             // register before taking their committed replay watermark.
-            self.failures.signal((organization, event.channel_id));
-            *after = event.seq;
+            self.failures.signal((organization, first.channel_id));
+            *after = last.seq;
             return Ok(());
         }
         // Recover a committed gap once per Channel, never once per subscriber.
         // Each bounded page rechecks current Member revisions and private grants.
-        while *after < event.seq - 1 {
+        while *after < first.seq - 1 {
             let page =
-                messages::replay_page(pool, organization, event.channel_id, *after, event.seq - 1)
+                messages::replay_page(pool, organization, first.channel_id, *after, first.seq - 1)
                     .await?;
             if page.is_empty() {
                 return Err(InternalError::Invariant);
@@ -67,9 +69,10 @@ impl Delivery {
             self.fan_out(pool, organization, channel, &page).await;
             *after = last;
         }
-        let position = event.seq;
-        self.fan_out(pool, organization, channel, &[event]).await;
-        *after = position;
+        let delivered = events.partition_point(|event| event.seq <= *after);
+        self.fan_out(pool, organization, channel, &events[delivered..])
+            .await;
+        *after = last.seq;
         Ok(())
     }
 

@@ -23,6 +23,14 @@ function fixture(platform: NodeJS.Platform) {
 }
 afterEach(() => rmSync(directory, { recursive: true, force: true }))
 
+it('keeps the host placement settings when the caller overrides only the browser executable', () => {
+  directory = mkdtempSync(join(tmpdir(), 'fp1367-chromium-'))
+  const guard = startupChromium(directory, { owner: 'test', directory }, async () => {}, { executable: () => '/bin/echo' })
+  expect(guard.options.env.FP1367_BROWSER_EXE).toBe('/bin/echo')
+  expect(guard.options.env.FP1367_BROWSER_PLATFORM).toBe(process.platform)
+  expect(guard.options.env.FP1367_BROWSER_CPUS).toBe(process.platform === 'linux' ? '1,3,5,9,11,13' : '')
+})
+
 it('execs taskset with the client CPU list ahead of Chromium and preserves its arguments', () => {
   const { guard, receipt } = fixture('linux')
   writeFileSync(join(directory, 'taskset'), '#!/bin/bash\nprintf "%s\\n" "$@"\n', { mode: 0o700 })

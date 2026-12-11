@@ -1,12 +1,12 @@
 import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { outsideCheckout } from '../harness-core/checkout.ts';
-import { sha256, readSealed } from '../harness-core/sealed-jsonl.ts';
+import { sha256 } from '../harness-core/sealed-jsonl.ts';
 import { createBrowserOutput } from '../startup-1367-diag/browser-host.ts';
 import { bounded } from '../startup-1367-diag/browser-deadline.ts';
 import { browserHost } from './browser-driver.ts';
 import { measureBlock } from './block.ts';
-import type { BlockEvidence } from './evidence.ts';
+import { readBlockEvidence } from './evidence.ts';
 import { host } from './host.ts';
 import { readKit } from './kit.ts';
 import { args, readGo } from './options.ts';
@@ -66,7 +66,8 @@ if (import.meta.main) {
       projects.add(project);
       try {
         const evidence = await measureBlock({ block, stack: runtime, kit, owner, chromium,
-          signal: stop.signal, guard: boundary.guard, record: row => add(join(dir, 'writer.jsonl'), row) });
+          signal: stop.signal, guard: boundary.guard, record: row => add(join(dir, 'writer.jsonl'), row),
+          recordSetupFailure: pageSetupFailure => add(raw, { block, pageSetupFailure }) });
         add(raw, evidence);
         if (evidence.crashes || evidence.problems.length || evidence.onSchedule * 100 < evidence.planned * 99) {
           throw new Error('Block invalid');
@@ -97,7 +98,7 @@ if (import.meta.main) {
   }
   const data = readFileSync(raw, 'utf8');
   const rawSha256 = sha256(data);
-  const blocks: BlockEvidence[] = data ? readSealed(data, rawSha256) : [];
+  const blocks = readBlockEvidence(data, rawSha256);
   const result = verdict(mode, blocks, problems);
   record({ problems });
   const seal = { mode, designation, session: boundary?.claim.session, rawSha256,

@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { compactTraffic, k6Point, reconcileSends, requestRecord, sendRecorder } from './residual-traffic.ts';
+import { recording } from './residual-plan.ts';
+import { compactTraffic, k6Point, reconcileSends, requestRecord, sendRecorder, type K6Point } from './residual-traffic.ts';
 
 const at = Date.parse('2026-12-10T00:00:00Z');
 const raw = (metric: string, value: number, offset = 0) => JSON.stringify({type: 'Point', metric,
@@ -55,4 +56,33 @@ test('zero VU points cannot fill a gap between active VU points', () => {
   ], traffic, at, at + 4000, at + 4000);
   reconcile(4);
   assert.throws(() => reconcile(0), /missing timed active VUs/);
+});
+
+const baselineStart = at - recording.baselineMs;
+const recordedThrough = at + 1100;
+
+function reconcileWithPoint(point: K6Point, dropped = 0) {
+  const send = requestRecord(JSON.stringify([0, at, at + 5, 201, 0]));
+  const traffic = {attempted: 1, accepted: 1, dropped, timeouts: 0, interrupted: 0, refused: 0, transportFailures: 0};
+  reconcileSends([send], [{at, vus: 1}, point], traffic, at, at + 1000, recordedThrough);
+}
+
+test('accepts a paused zero VU point before the recording', () => {
+  reconcileWithPoint({at: baselineStart - 242, vus: 0});
+});
+
+test('rejects nonzero VU points outside either recording bound', () => {
+  for (const time of [baselineStart - 1, recordedThrough + 1]) {
+    assert.throws(() => reconcileWithPoint({at: time, vus: 1}), /k6 metric timestamp outside the recording/);
+  }
+});
+
+test('rejects dropped iterations outside either recording bound', () => {
+  for (const time of [baselineStart - 1, recordedThrough + 1]) {
+    assert.throws(() => reconcileWithPoint({at: time, drop: 1}, 1), /k6 metric timestamp outside the recording/);
+  }
+});
+
+test('rejects a zero VU point after the recording', () => {
+  assert.throws(() => reconcileWithPoint({at: recordedThrough + 1, vus: 0}), /k6 metric timestamp outside the recording/);
 });
