@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
-import { Database, Session } from './database.ts';
+import { noControl, type CControl } from './c-control.ts';
+import { cProbeTransactions } from './c-limits.ts';
+import type { Database, Session } from './database.ts';
 import { enableFrontierTracking } from './frontier-evidence.ts';
 import { accessChannelCount } from './paired-rules.ts';
 import { captureRuntimeRole } from './runtime-role.ts';
@@ -65,23 +67,31 @@ export function assertInitializer(p: CPoint, enabled: boolean, before: Counters,
   }
 }
 
-export async function proveInitializer(db: Database, name: string, seed: string, p: CPoint, enabled: boolean) {
+export async function proveInitializer(db: Database, name: string, seed: string, p: CPoint, enabled: boolean,
+    control: CControl = noControl) {
+  control.stage('initializer-clone');
   db.clone(name, seed);
   try {
-    return await proveInitializerOnClone(db, name, p, enabled);
+    return await proveInitializerOnClone(db, name, p, enabled, control);
   } finally {
+    control.stage('initializer-cleanup');
     db.drop(name);
   }
 }
 
-export async function proveInitializerOnClone(db: Database, name: string, p: CPoint, enabled: boolean) {
+export async function proveInitializerOnClone(db: Database, name: string, p: CPoint, enabled: boolean,
+    control: CControl = noControl) {
+  control.stage('initializer-setup');
   const state = switchState(db, name, enabled);
   enableFrontierTracking(db, name);
-  const session = new Session(db.name, name);
+  const session = db.open(name);
   try {
     const role = await captureRuntimeRole(session, 'untimedInitializer', 'pl');
     const before = JSON.parse(db.sql(initializerCounters, name)) as Counters;
-    await session.query(`${begin}${accessMutation(p)}; COMMIT; SELECT pg_stat_force_next_flush();`);
+    control.stage('initializer-access');
+    const tx = cProbeTransactions(p);
+    await session.query(`${tx.access}${accessMutation(p)}; ${tx.endAccess} COMMIT; SELECT pg_stat_force_next_flush();`);
+    control.stage('initializer-oracle');
     const after = JSON.parse(db.sql(initializerCounters, name)) as Counters;
     assertInitializer(p, enabled, before, after);
     const route = await captureRoute(session, p, enabled);

@@ -1,4 +1,6 @@
-import { Session, type Database } from './database.ts';
+import type { CControl } from './c-control.ts';
+import type { cProbeTransactions } from './c-limits.ts';
+import type { Session, Database } from './database.ts';
 import { begin, barrier, sender, stats, mutation, revoke } from './sql.ts';
 import type { Point } from './model.ts';
 import { documents, type Plan } from './plans.ts';
@@ -11,9 +13,10 @@ type BackendWal = { wal_bytes: number; wal_fpi: number; wal_records: number };
 const stamp = (name: string) => `SELECT extract(epoch FROM clock_timestamp())*1000 AS ${name} \\gset\n`;
 
 export async function measureAccess(db: Database, name: string, writer: Session, p: Point, paired: boolean,
-    tracking: FunctionTracking | null, tableStats = stats) {
-  const send = new Session(db.name, name);
-  const observer = new Session(db.name, name, 'postgres');
+    tracking: FunctionTracking | null, tableStats = stats,
+    bounds?: { tx: ReturnType<typeof cProbeTransactions>; control: CControl; accessPhase?: string }) {
+  const send = db.open(name);
+  const observer = db.open(name, 'postgres');
   try {
     await Promise.all([writer.query(`SET application_name='unread-grant';`),send.query(`SET application_name='unread-sender';`),observer.query(`SET application_name='unread-observer';`)]);
     const [role, senderRole] = await Promise.all([
@@ -36,7 +39,7 @@ export async function measureAccess(db: Database, name: string, writer: Session,
       ? JSON.parse(await writer.query(`${begin}\n${stamp('before_lock')}${barrier(true)}\nSELECT json_build_array(:before_lock,extract(epoch FROM clock_timestamp())*1000);`)) as number[]
       : undefined;
     if (!paired) await writer.query(`${begin}${barrier(true)}`);
-    const senderPromise=send.query(`${timedSender(sender)}\nSELECT pg_stat_force_next_flush();`);
+    const senderPromise=send.query(`${timedSender(sender, bounds?.tx.sender)}\nSELECT pg_stat_force_next_flush();`);
     void senderPromise.catch(()=>{}); // Keep early SQL failures handled until the paired await.
     // Observe the sender actually waiting before starting the grant. This is a
     // controlled worst-case overlap, not a random natural-contention estimate.
@@ -46,15 +49,23 @@ export async function measureAccess(db: Database, name: string, writer: Session,
       await new Promise(r=>setTimeout(r,2));
     }
     if(!observedWait)throw new Error('sender failed to reach grant barrier');
+    bounds?.control.stage(bounds.accessPhase ?? 'single-channel-access');
     let finished=false;
     const statements=p.operation==='regrant'?[revoke,mutation(p)]:[mutation(p)];
     const commitStart = paired ? stamp('before_commit') : '';
     const commitTimes = paired ? `SELECT json_build_object('commit',json_build_array(:before_commit,extract(epoch FROM clock_timestamp())*1000));` : '';
-    const grantPromise=writer.query(`${clockStart}\n${statements.map(s=>`EXPLAIN (ANALYZE,BUFFERS,WAL,FORMAT JSON) ${s.replace(/;$/,'')};`).join('\n')}\n${commitStart}COMMIT;\n${clockEnd}\n${commitTimes}\nSELECT pg_stat_force_next_flush();`).finally(()=>{finished=true;});
+    const accessTimeout = bounds?.tx.accessStatementSetting;
+    const restoreTimeout = bounds?.tx.endAccess;
+    const grantPromise=writer.query(`${accessTimeout ? accessTimeout + '\n' : ''}${clockStart}\n${statements.map(s=>`EXPLAIN (ANALYZE,BUFFERS,WAL,FORMAT JSON) ${s.replace(/;$/,'')};`).join('\n')}\n${restoreTimeout ? restoreTimeout + '\n' : ''}${commitStart}COMMIT;\n${clockEnd}\n${commitTimes}\nSELECT pg_stat_force_next_flush();`).finally(()=>{finished=true;});
     void grantPromise.catch(()=>{});
     const lockSamples:unknown[]=[];
+    let lastEvidence = -Infinity;
     do {
       lockSamples.push(JSON.parse(await observer.query(`SELECT json_build_object('at',clock_timestamp(),'activity',(SELECT json_agg(a) FROM (SELECT pid,application_name,state,wait_event_type,wait_event,pg_blocking_pids(pid) blockers FROM pg_stat_activity WHERE datname=current_database() AND application_name IN ('unread-grant','unread-sender')) a),'locks',(SELECT json_agg(l) FROM (SELECT pid,locktype,mode,granted,relation::regclass::text relation,classid,objid FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database())) l));`)));
+      if (bounds && performance.now() - lastEvidence >= 1000) {
+        bounds.control.evidence(lockSamples.at(-1));
+        lastEvidence = performance.now();
+      }
       if(!finished)await new Promise(r=>setTimeout(r,10));
     }while(!finished);
     const [grantText,senderText]=await Promise.all([grantPromise,senderPromise]);
@@ -85,6 +96,7 @@ export async function measureAccess(db: Database, name: string, writer: Session,
     return { latencyMs, senderMs, role, senderRole, frontier, deltas, rows, plans, bufferWindow, walBytes, observedWait,
       lockSamples, writerWal, holdMs };
   } catch (error) {
+    bounds?.control.abort(error);
     // Closing the writer releases the barrier if the sender is still waiting.
     await writer.close();
     throw error;
@@ -98,7 +110,7 @@ export async function measureWriterFrontier(db: Database, seed: string, point: P
   db.clone(name, seed);
   try {
     enableFrontierTracking(db, name);
-    const writer = new Session(db.name, name);
+    const writer = db.open(name);
     try {
       const { frontier, latencyMs } = await measureAccess(db, name, writer, point, true, 'pl');
       if (!frontier) throw new Error('missing frontier path evidence: writer');

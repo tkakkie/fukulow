@@ -1,3 +1,4 @@
+import { planGate } from './c-plans.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { cReadCells, readCases, readStages } from './c-reads.ts';
 import { assertRoute, historicalPairs, useSnapshot, type CPoint } from './c-fixture.ts';
@@ -10,6 +11,8 @@ import { accessChannelCount, channels, fullReadRepetitions, lookSchedule, pilotP
 import { requireRuntimeRole, timedRoleKeys } from './runtime-role.ts';
 import type { PlanFlag } from './plans.ts';
 import type { cTrial } from './c-trial.ts';
+
+export { planGate };
 
 export type Arm = 'eager' | 'c';
 type Trial = Awaited<ReturnType<typeof cTrial>>;
@@ -64,11 +67,6 @@ export function holdGate(lower: Pair[], upper: Pair[], alpha: number) {
   const gate = low.gate.verdict === 'fail' ? low.gate : high.gate.verdict === 'pass' ? high.gate
     : inconclusive('hold brackets allow an increase');
   return { lower: low, upper: high, gate };
-}
-
-export function planGate(flags: PlanFlag[]) {
-  return flags.some(f => f.kind !== 'temp-io') ? fail('read plan exceeded a structural limit')
-    : flags.length ? inconclusive('temporary I/O requires plan review') : pass('no plan flags');
 }
 
 export function floors(point: CPoint) {
