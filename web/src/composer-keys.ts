@@ -93,6 +93,11 @@ export function shouldQuoteFromRowKey(event: KeyEventLike): boolean {
   return matchMessageRowShortcut(event) === 'message-quote'
 }
 
+/** Plain `S` on a focused Message row saves or unsaves the Message (`docs/ui.md` §9). */
+export function shouldToggleSaveFromRowKey(event: KeyEventLike): boolean {
+  return matchMessageRowShortcut(event) === 'message-toggle-save'
+}
+
 /** Plain `E` on a focused Message row starts inline Edit when edit writes are enabled and allowed. */
 export function shouldEditFromRowKey(
   event: KeyEventLike,

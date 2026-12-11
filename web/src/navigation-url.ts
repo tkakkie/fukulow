@@ -10,6 +10,7 @@ export type NavigationTarget = {
   channelId: string | null
   topicId: string | null
   panel: PanelTarget | null
+  saved?: true
   messageLink?: MessageLinkTarget
 }
 
@@ -27,6 +28,18 @@ function parseCreatedSeq(raw: string | null): number | null {
 export function parseNavigation(url: string): NavigationTarget | null {
   try {
     const { pathname, searchParams } = new URL(url, 'https://navigation.invalid')
+    const savedMatch = /^\/o\/([^/]+)\/saved\/?$/.exec(pathname)
+    if (savedMatch) {
+      const orgId = decodeURIComponent(savedMatch[1]!)
+      if (!orgId || /[/\u0000-\u001f]/.test(orgId)) return null
+      return {
+        organizationId: orgId,
+        channelId: null,
+        topicId: null,
+        panel: null,
+        saved: true,
+      }
+    }
     const match = /^\/o\/([^/]+)(?:\/c\/([^/]+)(?:\/t\/([^/]+))?)?\/?$/.exec(pathname)
     if (!match) return null
     const ids = match.slice(1).map(id => id ? decodeURIComponent(id) : null)
@@ -69,6 +82,7 @@ export function parseInAppUrl(href: string, currentOrigin: string): NavigationTa
 
 export function serializeNavigation(target: NavigationTarget): string {
   let path = `/o/${encodeURIComponent(target.organizationId)}`
+  if (target.saved && !target.channelId) return `${path}/saved`
   if (!target.channelId) return path
   path += `/c/${encodeURIComponent(target.channelId)}`
   if (target.topicId) path += `/t/${encodeURIComponent(target.topicId)}`

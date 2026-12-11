@@ -13,6 +13,7 @@ export type SearchResultTarget = {
 
 export type NavigationIntent =
   | { type: 'channel'; organizationId: string; channelId: string }
+  | { type: 'saved'; organizationId: string }
   | { type: 'topic'; topicId: string; phone: boolean }
   | { type: 'topic-back' }
   | { type: 'tab'; tab: PanelTab }
@@ -54,7 +55,8 @@ export function createNavigation(browser: NavigationBrowser = window) {
     const next = parseNavigation(browser.location.href)
     const old = snapshot.target
     if (old?.topicId && !next?.topicId) returningTopicId = old.topicId
-    const focus: NavigationFocus = !next?.channelId ? 'list'
+    const focus: NavigationFocus = next?.saved ? 'heading'
+      : !next?.channelId ? 'list'
       : next.channelId === old?.channelId && old?.topicId && !next?.topicId ? 'topic-summary'
       : next?.channelId !== old?.channelId || next?.topicId !== old?.topicId ? 'composer'
       : !next.panel ? 'opener' : next.panel.startsWith('reply:') ? 'reply-composer'
@@ -107,7 +109,8 @@ export function createNavigation(browser: NavigationBrowser = window) {
       const old = snapshot.target
       opener = null
       if (old?.topicId && !target.topicId) returningTopicId = old.topicId
-      const focus: NavigationFocus = !target.channelId ? 'list'
+      const focus: NavigationFocus = target.saved ? 'heading'
+        : !target.channelId ? 'list'
         : target.panel?.startsWith('reply:') ? 'reply-composer'
         : target.panel ? 'heading'
         : 'composer'
@@ -125,28 +128,29 @@ export function createNavigation(browser: NavigationBrowser = window) {
       const old = snapshot.target
       if ((intent.type === 'tab' && !old?.panel) || (intent.type === 'reply' && !old?.panel?.startsWith('reply:'))) opener = invoker ?? null
       if (intent.type === 'topic-back') returningTopicId = old?.topicId ?? null
-      if (!old && intent.type !== 'channel') return
-      let target: NavigationTarget = old ? { organizationId: old.organizationId, channelId: old.channelId, topicId: old.topicId, panel: old.panel } : { organizationId: '', channelId: null, topicId: null, panel: null }
-      if (!target.channelId && intent.type !== 'channel' && intent.type !== 'list') return
+      if (!old && intent.type !== 'channel' && intent.type !== 'saved') return
+      let target: NavigationTarget = old ? { organizationId: old.organizationId, channelId: old.channelId, topicId: old.topicId, panel: old.panel, ...(old.saved ? { saved: true } : {}) } : { organizationId: '', channelId: null, topicId: null, panel: null }
+      if (!target.channelId && intent.type !== 'channel' && intent.type !== 'list' && intent.type !== 'saved') return
       let method: 'pushState' | 'replaceState' = 'replaceState'
       let focus: NavigationFocus = 'composer'
       let previousTab = snapshot.previousTab
       switch (intent.type) {
         case 'channel': target = { organizationId: intent.organizationId, channelId: intent.channelId, topicId: null, panel: old?.panel?.startsWith('reply:') ? null : old?.panel ?? null }; method = 'pushState'; previousTab = null; break
+        case 'saved': target = { organizationId: intent.organizationId, channelId: null, topicId: null, panel: null, saved: true }; method = 'pushState'; previousTab = null; focus = 'heading'; break
         case 'topic': target.topicId = intent.topicId; if (intent.phone) { target.panel = null; previousTab = null }; method = 'pushState'; break
         case 'topic-back': target.topicId = null; focus = 'topic-summary'; break
         case 'tab': method = target.panel ? 'replaceState' : 'pushState'; focus = target.panel ? 'tab' : 'heading'; target.panel = intent.tab; previousTab = null; break
         case 'reply': method = target.panel?.startsWith('reply:') ? 'replaceState' : 'pushState'; if (target.panel && !target.panel.startsWith('reply:')) previousTab = target.panel as PanelTab; target.panel = `reply:${intent.messageId}`; focus = 'reply-composer'; break
         case 'reply-back': target.panel = previousTab; previousTab = null; focus = target.panel ? 'tab' : 'opener'; break
         case 'close': target.panel = null; previousTab = null; focus = 'opener'; break
-        case 'list': target.channelId = null; target.topicId = null; target.panel = null; previousTab = null; focus = 'list'; break
+        case 'list': target = { organizationId: target.organizationId, channelId: null, topicId: null, panel: null }; previousTab = null; focus = 'list'; break
       }
       const priorResult = snapshot.searchResult
-      const searchResult = priorResult && intent.type !== 'channel' && intent.type !== 'topic' &&
+      const searchResult = priorResult && intent.type !== 'channel' && intent.type !== 'topic' && intent.type !== 'saved' &&
         old?.channelId === target.channelId && old?.topicId === target.topicId &&
         (!priorResult.replyRootId || target.panel === `reply:${priorResult.messageId}`) ? priorResult : undefined
-      if ((intent.type === 'channel' || intent.type === 'topic') && old?.organizationId === target.organizationId &&
-        old.channelId === target.channelId && old.topicId === target.topicId && old.panel === target.panel && !old.messageLink) {
+      if ((intent.type === 'channel' || intent.type === 'topic' || intent.type === 'saved') && old?.organizationId === target.organizationId &&
+        old.channelId === target.channelId && old.topicId === target.topicId && old.panel === target.panel && Boolean(old.saved) === Boolean(target.saved) && !old.messageLink) {
         if (priorResult) browser.history.replaceState({ navigationPreviousTab: previousTab }, '', serializeNavigation(target))
         publish(target, focus, previousTab)
         return false

@@ -10,7 +10,7 @@
   import { formatQuotedMessage } from './message-quote'
   import { matchesPaletteQuoteView, type PaletteQuoteView } from './message-quote-composer'
   import { senderName } from './authors'
-  import type { Channel, ChannelVisibility, DmDiscovery, Identity, Message, ReactionEmoji } from './api'
+  import type { Channel, ChannelVisibility, DmDiscovery, Identity, Message, ReactionEmoji, SavedMessage } from './api'
   import type { ChannelCreationBlocked } from './channel-creation'
   import Logo from './Logo.svelte'
   import type { Organization } from './api-schema.d.ts'
@@ -453,6 +453,7 @@
   let searchInputRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
   let channelListSearchInputRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
   let searchResultsHeadingRef = $state<HTMLElement | null>(null)
+  let savedHeadingRef = $state<HTMLElement | null>(null)
   let panelToggleBtn = $state<HTMLButtonElement | null>(null)
   let paletteBtnRef = $state<HTMLButtonElement | null>(null)
   let panelHeadingRef = $state<HTMLElement | null>(null)
@@ -463,6 +464,9 @@
 
   const searchState = $derived(workspaceSearch.state)
   const searchOpen = $derived(workspaceSearch.open)
+  const savedOpen = $derived(
+    Boolean(route?.organizationId === currentOrganizationId && route?.saved && !organizationUnavailable && !searchOpen),
+  )
   const effectiveMobileLevel = $derived(awaitingDmIdentity ? 'view' : resolveMobileLevel(route, () => searchOpen))
   const mainViewSelected = $derived(
     !isPhone || effectiveMobileLevel === 'view',
@@ -589,7 +593,7 @@
   )
   const firstDisplayReached = $derived.by(() => {
     if (organizationUnavailable) return false
-    if (searchOpen) return true
+    if (searchOpen || savedOpen) return true
     if (selected && currentChannel) {
       if (route?.topicId && currentTopics) {
         const topicStatus = session.navigationTargets?.state.topic.status ?? 'idle'
@@ -621,8 +625,83 @@
     }
   })
   $effect(() => {
-    if (firstDisplayReached) members?.scheduleActivate()
+    if (firstDisplayReached) {
+      members?.scheduleActivate()
+      session.savedMessages?.loadAfterFirstPaint()
+    }
   })
+
+  let lastSavedOpenSession: SessionModel | null = null
+  let lastSavedOpenState = false
+  $effect(() => {
+    const currentSession = session
+    const isOpen = savedOpen
+    if (lastSavedOpenSession !== currentSession) {
+      lastSavedOpenSession = currentSession
+      lastSavedOpenState = false
+    }
+    if (isOpen === lastSavedOpenState) return
+    lastSavedOpenState = isOpen
+    if (isOpen) {
+      currentSession.savedMessages?.openView()
+      onannounce?.('保存済み')
+    } else {
+      currentSession.savedMessages?.closeView()
+    }
+  })
+
+  $effect(() => {
+    const saved = session.savedMessages
+    if (!savedOpen || !saved) return
+    const items = saved.state.items
+    if (items.length === 0) return
+    const missingChannels: string[] = []
+    const missingTopics: Array<{ channelId: string; topicId: string }> = []
+    const listSettled = channelListStatus === 'ready' || channelListStatus === 'error'
+    for (const item of items) {
+      if (item.channel_kind === 'dm') continue
+      const channelId = item.message.channel_id
+      if (listSettled) {
+        const knownChannel =
+          s.channels.some((c) => c.id === channelId) ||
+          s.archivedList?.channels.some((c) => c.id === channelId) ||
+          s.openChannel?.id === channelId
+        if (!knownChannel) missingChannels.push(channelId)
+      }
+      const topicId = item.message.topic_id
+      if (topicId) {
+        const knownTopic = session.topics(channelId).state.topics.some(
+          (t) => t.topicId === topicId && Boolean(t.baseline?.summary.name),
+        )
+        if (!knownTopic) missingTopics.push({ channelId, topicId })
+      }
+    }
+    if (missingChannels.length > 0 || missingTopics.length > 0) {
+      saved.resolveMissingContext(missingChannels, missingTopics)
+    }
+  })
+
+  function resolveSavedContext(item: SavedMessage): string {
+    const channelId = item.message.channel_id
+    if (item.channel_kind === 'dm') {
+      const peer = dmState?.rows.find((row) => row.identity.id === channelId)?.identity.peer
+      if (!peer) return 'ダイレクトメッセージ'
+      return `ダイレクトメッセージ: ${peer.name}${peer.active ? '' : '（無効）'}`
+    }
+    const channelName =
+      s.channels.find((c) => c.id === channelId)?.name ??
+      s.archivedList?.channels.find((c) => c.id === channelId)?.name ??
+      (s.openChannel?.id === channelId ? s.openChannel.name : undefined) ??
+      session.savedMessages?.state.resolvedChannelNames.get(channelId)
+    const base = channelName ? `# ${channelName}` : 'チャンネル'
+    const topicId = item.message.topic_id
+    if (!topicId) return base
+    const topicName =
+      session.topics(channelId).state.topics
+        .find((t) => t.topicId === topicId)?.baseline?.summary.name ??
+      session.savedMessages?.state.resolvedTopicNames.get(`${channelId}:${topicId}`)
+    return topicName ? `${base} › ${topicName}` : base
+  }
 
   function resolveSender(senderId: string): string {
     if (resolveSenderName) return resolveSenderName(senderId)
@@ -758,7 +837,7 @@
         return
       }
       if (state.focus === 'list') focusIfVisible(channelListHeadingRef)
-      else if (state.focus === 'heading') focusTarget(panelHeadingRef)
+      else if (state.focus === 'heading') focusTarget(savedOpen ? savedHeadingRef : panelHeadingRef)
       else if (state.focus === 'reply-composer') {
         if (!focusTarget(replyComposerRef ?? document.querySelector<HTMLElement>('#panel-content textarea'))) {
           focusTarget(panelHeadingRef)
@@ -1162,6 +1241,8 @@
       if (focusIfVisible(searchInputRef) || focusIfVisible(searchResultsHeadingRef)) {
         return true
       }
+    } else if (savedOpen) {
+      if (focusIfVisible(savedHeadingRef)) return true
     } else if (focusIfVisible(mainComposerRef) || focusIfVisible(mainHeadingRef)) {
       return true
     }
@@ -1270,6 +1351,33 @@
     nav.openUrl(target)
   }
 
+  function handleOpenSaved() {
+    if (!currentOrganizationId || organizationUnavailable) return
+    drawerOpen = false
+    workspaceSearch.model?.close()
+    const pushed = nav.navigate({ type: 'saved', organizationId: currentOrganizationId })
+    if (pushed === false && savedOpen) {
+      session.savedMessages?.openView()
+      void tick().then(() => { focusTarget(savedHeadingRef) })
+    }
+  }
+
+  function handleOpenSavedItem(item: SavedMessage) {
+    if (!currentOrganizationId || organizationUnavailable) return
+    drawerOpen = false
+    workspaceSearch.model?.close()
+    nav.openUrl({
+      organizationId: currentOrganizationId,
+      channelId: item.message.channel_id,
+      topicId: item.message.topic_id ?? null,
+      panel: null,
+      messageLink: {
+        messageId: item.message.id,
+        createdSeq: item.message.created_seq,
+      },
+    })
+  }
+
   function openPalette(opener: FocusableTarget | null) {
     let focused: PaletteFocusedMessage | null = null
     if (selected && currentOrganizationId && typeof document !== 'undefined') {
@@ -1354,6 +1462,7 @@
       dmRows: dmState?.rows,
       channelUnreadCounts: captureChannelUnreadCounts(),
       topicUnreadCounts: selectedChannelUnreadState?.topics,
+      canOpenSaved: Boolean(currentOrganizationId && !organizationUnavailable && session.savedMessages),
       canTogglePanel: canTogglePanel(),
       canCopyMessageLink: Boolean(paletteFocusedMessage && currentOrganizationId && !organizationUnavailable),
       canQuoteMessage: canQuotePaletteTarget(paletteFocusedMessage),
@@ -1366,6 +1475,7 @@
   const commandActions: WorkspaceCommandActions = {
     openPalette: () => openPalette(null),
     closePalette,
+    openSaved: handleOpenSaved,
     openShortcuts: () => { shortcutListOpen = true },
     copyMessageLink: () => {
       const target = paletteFocusedMessage
@@ -1489,6 +1599,17 @@
       >
         ⌕
       </Button>
+      {#if session.savedMessages}
+        <Button
+          variant="icon"
+          ariaLabel="保存済み"
+          ariaCurrent={savedOpen ? 'page' : undefined}
+          disabled={organizationUnavailable || !currentOrganizationId}
+          onclick={handleOpenSaved}
+        >
+          ★
+        </Button>
+      {/if}
     </div>
 
     <div class="rail__bottom">
@@ -1583,6 +1704,8 @@
       {currentUnread}
       reactions={session.reactions ?? null}
       messageEdit={session.messageEdit ?? null}
+      savedMessages={session.savedMessages ?? null}
+      {savedOpen}
       {canDeleteAny}
       {dmSendDisabled}
       activeTopicId={route?.topicId ?? null}
@@ -1609,9 +1732,11 @@
       members={members?.state.members ?? []}
       resolveSenderName={resolveSender}
       resolveSearchContext={workspaceSearch.resolveContext}
+      resolveSavedContext={resolveSavedContext}
       {resolveMentionName}
       bind:searchInputRef={searchInputRef}
       bind:searchResultsHeadingRef={searchResultsHeadingRef}
+      bind:savedHeadingRef={savedHeadingRef}
       bind:mainHeadingRef={mainHeadingRef}
       bind:panelToggleBtn={panelToggleBtn}
       bind:composerRef={mainComposerRef}
@@ -1621,6 +1746,7 @@
       onsearchsubmit={(value) => handleSubmitSearch(value, 'main')}
       onclosesearch={handleCloseSearch}
       onopensearchresult={(target) => workspaceSearch.openSearchResult(target)}
+      onopensaveditem={handleOpenSavedItem}
       onloadmoresearch={() => workspaceSearch.loadMore()}
       onretrysearch={() => workspaceSearch.retry()}
       onbacktochannels={() => {
@@ -1686,6 +1812,7 @@
           {currentUnread}
           reactions={session.reactions ?? null}
           messageEdit={session.messageEdit ?? null}
+          savedMessages={session.savedMessages ?? null}
           {canDeleteAny}
           {dmSendDisabled}
           {channelMemberModel}

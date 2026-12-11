@@ -183,6 +183,15 @@ const BASE_SHORTCUTS = [
     allowInNonEmptyTextField: false,
   },
   {
+    id: 'message-toggle-save',
+    category: 'messages',
+    scopes: ['message-row'],
+    label: 'メッセージを保存 / 保存を解除',
+    where: 'メッセージ行にフォーカス中',
+    chords: [{ key: 's' }],
+    allowInNonEmptyTextField: false,
+  },
+  {
     id: 'composer-focus-latest',
     category: 'composer',
     scopes: ['composer'],

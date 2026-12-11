@@ -27,6 +27,7 @@ import { clearMessageFormatCache } from './message-format'
 import { syncAdapter, type SyncAdapter } from './sync.svelte'
 import { reactionsAdapter, reactorListAdapter, type ReactionsAdapter, type ReactorListAdapter } from './reactions.svelte'
 import { repliesAdapter, type RepliesAdapter } from './replies.svelte'
+import { savedMessagesAdapter, type SavedMessagesAdapter } from './saved-messages.svelte'
 import { sectionsAdapter, type SectionsAdapter } from './sections.svelte'
 import type { MoveDestination, MoveResult } from './move-chain'
 import { topicsAdapter, type TopicsAdapter } from './topics.svelte'
@@ -52,6 +53,7 @@ export type SessionModel = {
   reactorList?: ReactorListAdapter
   messageEdit?: MessageEditAdapter
   messageDelete?: MessageDeleteAdapter
+  savedMessages?: SavedMessagesAdapter
   moveChain?(channel: string, anchor: string, destination: MoveDestination): Promise<MoveResult>
   unread?(id: string): UnreadAdapter
   channelMembers?(id: string): ReturnType<typeof createChannelMembers>
@@ -117,6 +119,7 @@ const defaults: AuthDeps = {
       reactorList: reactorListAdapter(session.reactorList),
       messageEdit: messageEditAdapter(session.messageEdit),
       messageDelete: messageDeleteAdapter(session.messageDelete),
+      savedMessages: savedMessagesAdapter(session.savedMessages),
       unread(id: string) {
         let adapter = unreadAdapters.get(id)
         if (!adapter) unreadAdapters.set(id, (adapter = unreadAdapter(session.unread, id)))

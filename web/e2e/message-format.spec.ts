@@ -188,7 +188,7 @@ test('Message body formatting (#628): multi-row roving tabindex keeps only the a
   await expect(sender2).toHaveAttribute('tabindex', '-1')
   await expect(link2).toHaveAttribute('tabindex', '-1')
 
-  // Tab from row1 reaches sender1, link1, then row1's quote and copy-link actions; another Tab skips row2, sender2, and link2
+  // Tab from row1 reaches sender1, link1, then row1's quote, copy-link, and save actions; another Tab skips row2, sender2, and link2
   await page.keyboard.press('Tab')
   await expect(sender1).toBeFocused()
   await page.keyboard.press('Tab')
@@ -197,6 +197,8 @@ test('Message body formatting (#628): multi-row roving tabindex keeps only the a
   await expect(row1.getByRole('button', { name: '引用', exact: true })).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(row1.getByRole('button', { name: 'リンクをコピー', exact: true })).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(row1.getByRole('button', { name: '保存', exact: true })).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(row2).not.toBeFocused()
   await expect(sender2).not.toBeFocused()
@@ -238,13 +240,15 @@ test('Message body formatting (#628): multi-row roving tabindex keeps only the a
   await expect(failedLink).toBeVisible()
   await expect(failedLink).toHaveAttribute('tabindex', '0')
 
-  // Tab from row2's link crosses row2's quote and copy-link actions, then reaches the failed pending row's link
+  // Tab from row2's link crosses row2's quote, copy-link, and save actions, then reaches the failed pending row's link
   await link2.focus()
   await expect(link2).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(row2.getByRole('button', { name: '引用', exact: true })).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(row2.getByRole('button', { name: 'リンクをコピー', exact: true })).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(row2.getByRole('button', { name: '保存', exact: true })).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(failedLink).toBeFocused()
 })

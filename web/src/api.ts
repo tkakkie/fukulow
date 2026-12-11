@@ -463,3 +463,78 @@ export const listReactionMembers = (
     true,
     200,
   )
+
+export type SavedMessage = components['schemas']['SavedMessage']
+export type SavedMessagePage = components['schemas']['SavedMessagePage']
+export type SavedMessageIds = components['schemas']['SavedMessageIds']
+export type SavedMessagesRemoved = components['schemas']['SavedMessagesRemoved']
+
+export const saveMessage = (
+  organizationId: string,
+  channelId: string,
+  messageId: string,
+  f: typeof fetch = fetch,
+  signal?: AbortSignal,
+) =>
+  call<undefined>(
+    f,
+    `${channelPath(organizationId, channelId)}/messages/${encodeURIComponent(messageId)}/saved`,
+    { method: 'PUT', ...(signal ? { signal } : {}) },
+    false,
+    204,
+  )
+
+export const unsaveMessage = (
+  organizationId: string,
+  channelId: string,
+  messageId: string,
+  f: typeof fetch = fetch,
+  signal?: AbortSignal,
+) =>
+  call<undefined>(
+    f,
+    `${channelPath(organizationId, channelId)}/messages/${encodeURIComponent(messageId)}/saved`,
+    { method: 'DELETE', ...(signal ? { signal } : {}) },
+    false,
+    204,
+  )
+
+export const listSavedMessages = (
+  organizationId: string,
+  cursor?: string,
+  f: typeof fetch = fetch,
+  signal?: AbortSignal,
+) =>
+  call<SavedMessagePage>(
+    f,
+    `${orgPath(organizationId)}/me/saved-messages${querySuffix({ cursor })}`,
+    { cache: 'no-store', ...(signal ? { signal } : {}) },
+    true,
+    200,
+  )
+
+export const listSavedMessageIds = (
+  organizationId: string,
+  f: typeof fetch = fetch,
+  signal?: AbortSignal,
+) =>
+  call<SavedMessageIds>(
+    f,
+    `${orgPath(organizationId)}/me/saved-messages/ids`,
+    { cache: 'no-store', ...(signal ? { signal } : {}) },
+    true,
+    200,
+  )
+
+export const clearUnavailableSavedMessages = (
+  organizationId: string,
+  f: typeof fetch = fetch,
+  signal?: AbortSignal,
+) =>
+  call<SavedMessagesRemoved>(
+    f,
+    `${orgPath(organizationId)}/me/saved-messages/unavailable`,
+    { method: 'DELETE', ...(signal ? { signal } : {}) },
+    true,
+    200,
+  )

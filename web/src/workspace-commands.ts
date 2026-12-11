@@ -41,6 +41,7 @@ export type WorkspaceLayerState = {
 export type WorkspaceCommandSnapshot = WorkspaceColumnNavContext & {
   readonly channels: readonly PaletteChannelInput[]
   readonly topics: readonly PaletteTopicInput[]
+  readonly canOpenSaved?: boolean
   readonly canTogglePanel: boolean
   readonly canCopyMessageLink?: boolean
   readonly canQuoteMessage?: boolean
@@ -59,6 +60,7 @@ export type WorkspaceShortcutContext = {
 export type WorkspaceCommandActions = {
   readonly openPalette: () => void
   readonly closePalette: () => void
+  readonly openSaved?: () => void
   readonly openShortcuts: () => void
   readonly copyMessageLink?: () => void
   readonly quoteMessage?: () => void
@@ -129,6 +131,7 @@ export type WorkspaceCommandSnapshotInput = Omit<
   readonly selected?: WorkspaceCommandSelectedInput
   readonly currentTopics?: readonly WorkspaceCommandTopicInput[]
   readonly channelUnreadCounts?: Readonly<Record<string, number | null>>
+  readonly canOpenSaved?: boolean
   readonly canTogglePanel: boolean
   readonly canCopyMessageLink?: boolean
   readonly canQuoteMessage?: boolean
@@ -220,6 +223,7 @@ export function buildCommandSnapshot(input: WorkspaceCommandSnapshotInput): Work
     ...navContext,
     channels: loadedChannels,
     topics: loadedTopics,
+    canOpenSaved: input.canOpenSaved,
     canTogglePanel: input.canTogglePanel,
     canCopyMessageLink: input.canCopyMessageLink,
     canQuoteMessage: input.canQuoteMessage,
@@ -239,6 +243,7 @@ export function resolveWorkspaceCommandPlan(snapshot: WorkspaceCommandSnapshot):
 
   return {
     availability: {
+      openSaved: Boolean(snapshot.canOpenSaved && !snapshot.organizationUnavailable),
       togglePanel: snapshot.canTogglePanel,
       copyMessageLink: Boolean(snapshot.canCopyMessageLink),
       quoteMessage: Boolean(snapshot.canQuoteMessage),
@@ -290,6 +295,10 @@ export function dispatchWorkspacePaletteCommand(
     case 'select-topic':
       if (snapshot.organizationUnavailable) return false
       actions.selectTopic(command.topicId)
+      return true
+    case 'open-saved':
+      if (!plan.availability.openSaved || !actions.openSaved) return false
+      actions.openSaved()
       return true
     case 'toggle-panel':
       if (!plan.availability.togglePanel) return false

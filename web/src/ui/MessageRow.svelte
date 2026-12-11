@@ -30,6 +30,7 @@
     shouldEditFromRowKey,
     shouldOpenRepliesFromRowKey,
     shouldQuoteFromRowKey,
+    shouldToggleSaveFromRowKey,
   } from '../composer-keys'
   import type { NavigationTarget } from '../navigation-url'
   import Button from './Button.svelte'
@@ -72,6 +73,8 @@
     reactionAddDisabled = false,
     reactionRemoveDisabled = false,
     reactionError = null,
+    saved = false,
+    saveDisabled = false,
     focusable = false,
     rovingTabindex = -1,
     rowRef = $bindable(null),
@@ -81,6 +84,7 @@
     onopenreplies,
     onquote,
     oncopylink,
+    ontogglesave,
     onnavigate,
     onopenprofile,
     onopenreactors,
@@ -123,6 +127,8 @@
     reactionAddDisabled?: boolean
     reactionRemoveDisabled?: boolean
     reactionError?: string | null
+    saved?: boolean
+    saveDisabled?: boolean
     focusable?: boolean
     rovingTabindex?: 0 | -1
     rowRef?: HTMLElement | null
@@ -132,6 +138,7 @@
     onopenreplies?: (opener?: HTMLElement | null) => void
     onquote?: () => void
     oncopylink?: (opener?: HTMLElement | null) => void
+    ontogglesave?: () => void
     onnavigate?: (target: NavigationTarget) => void
     onopenprofile?: (memberId: string, fallbackName: string | undefined, opener: HTMLElement | null) => void
     onopenreactors?: (emoji: ReactionEmoji, opener?: HTMLElement | null) => void
@@ -208,6 +215,11 @@
     if (onquote && shouldQuoteFromRowKey(e)) {
       e.preventDefault()
       onquote()
+      return
+    }
+    if (ontogglesave && !saveDisabled && shouldToggleSaveFromRowKey(e)) {
+      e.preventDefault()
+      ontogglesave()
       return
     }
     if (onedit && shouldEditFromRowKey(e, true)) {
@@ -359,7 +371,7 @@
           </div>
         {/if}
       </footer>
-    {:else if !editing && (onopenreplies || onquote || oncopylink || onedit || ondelete)}
+    {:else if !editing && (onopenreplies || onquote || oncopylink || ontogglesave || onedit || ondelete)}
       <footer class="ui-message-row__footer">
         {#if onopenreplies}
           <Button
@@ -371,7 +383,7 @@
             {replyCount !== null && replyCount > 0 ? `返信 ${replyCount}件›` : '返信'}
           </Button>
         {/if}
-        {#if onquote || oncopylink || onedit || ondelete}
+        {#if onquote || oncopylink || ontogglesave || onedit || ondelete}
           <div class="ui-message-row__actions">
             {#if onquote}
               <Button variant="quiet" tabindex={linkTabindex} onclick={onquote}>引用</Button>
@@ -384,6 +396,17 @@
                 onclick={() => oncopylink(copyLinkBtnRef)}
               >
                 リンクをコピー
+              </Button>
+            {/if}
+            {#if ontogglesave}
+              <Button
+                variant="quiet"
+                tabindex={linkTabindex}
+                ariaPressed={saved}
+                disabled={saveDisabled}
+                onclick={ontogglesave}
+              >
+                {saved ? '保存を解除' : '保存'}
               </Button>
             {/if}
             {#if onedit}

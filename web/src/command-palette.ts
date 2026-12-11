@@ -11,6 +11,7 @@ export type PaletteGroupKind = 'channel' | 'topic' | 'action'
 export type PaletteCommand =
   | { readonly kind: 'select-channel'; readonly channelId: string }
   | { readonly kind: 'select-topic'; readonly topicId: string }
+  | { readonly kind: 'open-saved' }
   | { readonly kind: 'toggle-panel' }
   | { readonly kind: 'open-shortcuts' }
   | { readonly kind: 'copy-message-link' }
@@ -53,6 +54,7 @@ export type PaletteTopicInput = {
 }
 
 export type PaletteActionAvailability = {
+  readonly openSaved?: boolean
   readonly togglePanel: boolean
   readonly copyMessageLink?: boolean
   readonly quoteMessage?: boolean
@@ -106,6 +108,16 @@ export function buildPaletteItems(input: PaletteSourceInput): PaletteItem[] {
       unread: topic.unread,
       keywords: [label, topic.channelName ?? '', 'トピック'],
       command: { kind: 'select-topic', topicId: topic.topicId },
+    })
+  }
+
+  if (input.availability.openSaved) {
+    items.push({
+      id: 'action:open-saved',
+      group: 'action',
+      label: '保存済みを開く',
+      keywords: ['保存済み', '保存', 'saved'],
+      command: { kind: 'open-saved' },
     })
   }
 

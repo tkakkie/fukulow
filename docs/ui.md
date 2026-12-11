@@ -14,7 +14,7 @@ Write shared web UI rules beyond code and tests (#200), including layout, naviga
 ## 2. Navigation: トピック and 返信のつながり
 - Open a トピック view from a トピック in the チャンネル column, a トピック summary line, the panel's トピック tab or the command palette. It replaces the main timeline. Its header shows `# チャンネル ›` and a back button to the main timeline.
 - A Message's `返信 n件›` or reply action opens its 返信のつながり in the right panel over the current tab. Header `‹` appears only if a tab was open and returns to it. `×` closes the panel. No deeper stack.
-- URL: `/o/{organization_id}/c/{channel_id}`, optional `/t/{topic_id}`, `?panel=topics|overview|members|reply:{message_id}` and `?m={message_id}&s={created_seq}` (Message link, resolved via history API; `aria-current="true"` highlight). URLs are hints only; API decides access (C9/C10); unavailable targets show §5's state.
+- URL: `/o/{organization_id}/c/{channel_id}`, optional `/t/{topic_id}`, `?panel=topics|overview|members|reply:{message_id}`, `?m={message_id}&s={created_seq}` (Message link, resolved via history API; `aria-current="true"` highlight) and `/o/{organization_id}/saved` (`保存済み`; an item pushes its Message link). URLs are hints only; API decides access (C9/C10); unavailable targets show §5's state.
 
 | Action | History | Main | Panel | Focus |
 |---|---|---|---|---|
@@ -25,11 +25,11 @@ Write shared web UI rules beyond code and tests (#200), including layout, naviga
 | Switch tab | replace | unchanged | other tab | the tab |
 | Open a 返信のつながり | push; replace if one is already open | unchanged | 返信のつながり | its reply Composer |
 | `‹` in a 返信のつながり | replace with the current main URL plus the previous tab | unchanged | the tab | the tab |
-| `×`, `Esc` | replace with the current main URL without `panel` (never pops, so main cannot change); older entries stay, so Browser Back may reopen a panel | unchanged | closed | the control that opened the panel; if gone, the main Composer |
+| `×`, `Esc` | replace without `panel` (never pops; older entries stay, so Back may reopen a panel) | unchanged | closed | the control that opened the panel; if gone, the main Composer |
 | Browser/OS Back | the browser pops | from the URL | from the URL | as for the matching row above |
 | Direct link or reload | one entry, no synthetic parents | from the URL | from the URL | Composer; in-app `‹` replaces with the parent level (panel -> view -> チャンネル list), so it never leaves the app |
 - Desktop notification click ([N6](spec/realtime.md#desktop-notifications-413-approved-not-implemented-p3)): focus the page. If `data` differs from the current Session or Organization, open nothing; else do an authorized read fenced like N6 and open the scope by the URL rules or follow C6/C9/C10. Never navigate from `data` alone.
-- Every view change is announced once through the page live region (§6): `# チャンネル名` or `トピック名`.
+- Every view change is announced once through the page live region (§6): `# チャンネル名`, `トピック名` or `保存済み`.
 
 ## 3. Responsive
 | Width | Rail | チャンネル column | Main | Right panel |
@@ -86,6 +86,7 @@ Compose screens from the shared components (one per kind) in `web/src/ui/`: Butt
 - `MessageRow` gives each timeline one confirmed row `tabindex={0}` (active, else latest, §9); `Tab` enters without clearing drafts, and active-row links, Reaction chips and actions share `tabindex={0}`. Row `Enter`/`R` passes `rowRef`; reply click (`tabindex={-1}`) passes `buttonRef`.
 - Reactions (#629): `ReactionBar` shows count chips (`aria-current="true"` read-only; `aria-pressed="true"` writable) in `--tint`/`--on-tint`, opening paged `ReactorListDialog` (`名前（無効）`). `reactionWritesEnabled` gates writes and `ReactionPickerDialog` (300 ms settle, one in flight per (Message, emoji), 20-distinct limit allowing joins).
 - Edit/Delete (#287): edited Messages show muted `(編集済み)` without re-announcing; deleted roots show `このメッセージは削除されました` without meta/actions; `messageWritesEnabled` gates `編集`/`削除`, `E`/`Delete`, inline edit (`Esc` -> row focus) and delete `<dialog>` (cancel focused).
+- Saved Messages (#1578): row action `保存`/`保存を解除` (`aria-pressed`); `保存済み` view (rail, palette `保存済みを開く`) lists newest first, roving `↑`/`↓`, `Enter` open, unsave focus (next/previous/heading), `unavailable_count` notice with confirm `<dialog>` (`表示できない保存をまとめて解除`, also on the 1,000-cap error).
 - Composer emoji: `:query` opens the emoji listbox; `Enter`/`Tab` accepts while open (local exception to §9 `Tab`).
 - `Timeline`, `TopicView` and `ReplyPanel` share the Timeline and Viewport Controllers (§8).
 - Sender labels: show authorized Messages once positioned after a short bounded wait for first-page author names, rendering `メンバー` for pending or unknown authors and updating labels in place when names arrive without remounting rows or re-announcing; see §10 for deactivated authors.
@@ -99,12 +100,12 @@ Render states consistently everywhere (A2-2). Each state with fixed copy is one 
 | Error, retryable | message + `再試行` | network/5xx/1011; keeps what is already shown |
 | Error, not retryable | message + where to go | no retry button |
 | チャンネル unavailable (C9) | `このチャンネルは利用できません` + `チャンネル一覧へ` | Disable Composer. No retry loop. Reselect to try again. The action shows the チャンネル list (desktop column, tablet drawer, full screen on phone), then focuses its visible heading (`tabindex="-1"` if needed). Never focus a hidden element |
-| 組織 unavailable (C10) | `この組織は利用できません` + `メンバー資格を再確認` / `組織を切り替える`; no チャンネル retry/list action | Terminal until explicit re-selection. No automatic reconnect, resubscribe or send retry for this 組織. Keep loaded Messages and drafts visible until re-selection. Other 組織 unaffected. Say access was lost and pending Messages could not be confirmed, never that they were unsent |
+| 組織 unavailable (C10) | `この組織は利用できません` + `メンバー資格を再確認` / `組織を切り替える`; no チャンネル retry/list action | Terminal until explicit re-selection. No auto reconnect, resubscribe or send retry for this 組織; other 組織 unaffected. Keep loaded Messages and drafts visible. Say access was lost and pending Messages could not be confirmed, never unsent |
 | Reconnecting | StatusBanner `再接続しています…` (visual only, announcement in §6) | Keep content and send behaviour. Show banner only after 2 s offline |
 | Sending | Message with `送信中…` in `--text2` | resolved by C5 |
 | Send throttled | `送信が混み合っています。しばらくしてから自動で再送します。` in `--text2` + `破棄` | C6 automatic retry; no manual resend or edit; readable status text without a live role (§6) |
 | Send outcome unknown | `送信を確認できませんでした。` + `再送する` / `破棄` | network error, timeout, lost ack, retryable 503: `再送する` resends with the same `client_message_id` (C6); no `編集` (a new key could duplicate a committed Message) |
-| Send refused | reason + `編集して送り直す` / `破棄` | 400/403/404/409/413/415: never resent (C6); `編集して送り直す` moves the text into the Composer as a new send and removes the failed one; if that Composer already has a draft, it first asks `入力中の下書きを置き換えますか？` (`置き換える` / `キャンセル`), and `キャンセル` keeps both; offered only while that チャンネル still accepts sends |
+| Send refused | reason + `編集して送り直す` / `破棄` | 400/403/404/409/413/415: never resent (C6); `編集して送り直す` moves text into the Composer and removes the failed one; if a draft exists, asks `入力中の下書きを置き換えますか？` (`置き換える` / `キャンセル`, keeping both on cancel); offered only while the チャンネル accepts sends |
 | Send failed, target unavailable | text stays visible and selectable on the failed Message + `破棄` | C9/C10 terminal state wins over both rows above: no `再送する` or `編集して送り直す`, not hidden behind a disabled button; C6 unchanged; only that チャンネル or 組織 is affected |
 | After `破棄` | the Message is removed | focus goes to the Composer |
 | New Messages below | `新着 n件 ↓` button | only when not pinned (§8) |
@@ -150,22 +151,20 @@ Keyboard first: every action has a keyboard path; frequent ones have shortcuts a
 | `Esc` | close the topmost layer: menu, palette or dialog, then the panel; from a Message row, back to the Composer | not while the IME is composing |
 | `↑` / `↓`, `Home` / `End` | move between Messages (roving `tabindex`) | a focused Message row |
 | `Enter` or `R` | open 返信のつながり of focused Message | a focused Message row |
-| `L` / `Q` | copy link / quote into Composer, of focused Message | a focused Message row |
+| `L` / `Q` / `S` | copy link / quote into Composer / save or unsave, of focused Message | a focused Message row |
 | `↑` | focus the latest Message | an empty Composer, no IME |
 | `Enter` / `Shift+Enter` | send / new line | Composer |
 - Conflicts: browser, OS and screen-reader shortcuts are not overridden (`⌘W/T/N/L/R/F`, `⌘[ ]`, `Alt+←/→`, `Tab`, `F6`). One deliberate exception: `Ctrl+K`/`⌘K`, which Chrome on Windows uses for address-bar search; a chat convention, always paired with the visible 検索 button. Regions are reached by landmarks and the skip link, not by a shortcut.
 - Matching: exact modifiers only; ignore events with `defaultPrevented`; the IME wins while composing (`isComposing`, `keyCode 229`); in text fields text editing wins for every key without `⌘`, except `↑` in an empty Composer. Row keys act only when the row itself is the event target, never a control inside it.
 - One keymap module drives handlers, shortcut list, palette hints and labels. No remapping yet.
-- Palette (board A2-1, Tweaks): modal `dialog` with `combobox`/`listbox` (`aria-activedescendant`), grouped as チャンネル, トピック (loaded lists; server Search is separate) and 操作 with shortcuts. Traps focus; `Esc` restores invoker focus; moves apply §2 focus rules.
-- Additional commands come in follow-up Issues.
+- Palette (board A2-1, Tweaks): modal `dialog` with `combobox`/`listbox` (`aria-activedescendant`), grouped as チャンネル, トピック (loaded lists; server Search is separate) and 操作 (incl. `保存済みを開く`) with shortcuts. Traps focus; `Esc` restores invoker focus; moves apply §2 focus rules.
 
 ## 10. Japanese copy
-- Every Message view and announcement retains `名前（無効）` for deactivated authors (full-width parentheses, no space). Long names truncate on one line with an ellipsis while keeping `（無効）` visible outside the ellipsis, revealing the full name on hover, row focus and tap; keep the full name and state as ordinary accessible text for screen readers. Never use colour alone.
+- Every Message view and announcement retains `名前（無効）` for deactivated authors (full-width parentheses, no space). Long names truncate with an ellipsis keeping `（無効）` visible, revealing the full name on hover, row focus and tap, and as ordinary accessible text. Never use colour alone.
 - Polite plain tone (です・ます), short; no exclamation marks; no blame.
 - Errors: what happened + what to do, for example `メッセージを読み込めませんでした。通信状況を確認して、もう一度お試しください。` Never show raw codes, HTTP status or English error values.
 - Desktop notifications (#413): `新しいダイレクトメッセージがあります` for DMs, else `新しいメンションがあります`; no body, sender, names or count.
-- Buttons are verbs: `送信`, `再試行`, `再送する`, `破棄`, `チャンネル一覧へ`.
+- Buttons are verbs: `送信`, `再試行`, `再送する`, `破棄`, `チャンネル一覧へ`, `保存`, `保存を解除`, `表示できない保存をまとめて解除`.
 - Unread badges use `未読 n件` as their accessible label (`Badge`); timeline read marker uses `未読` (`ReadMarker`); Reaction chips announce `<label> n件` (plus `（リアクション済み）` when own), picker trigger `リアクションを追加`.
 - Terms only from `docs/spec.md`; no synonyms (not スレッド for 返信のつながり, not ワークスペース for 組織).
-- Channel creation: `公開範囲` groups the native radio choices `公開` (default) / `非公開`. The form uses `can_create_channels`; Guests see neither the form nor the choices. Successful creation resets the choices to `公開`; a refusal preserves the selection.
-  Capability revalidation keeps an already allowed form and its input focus mounted; drafting stays usable, submission waits for current permission. A confirmed denial removes the form.
+- Channel creation: `公開範囲` groups native radios `公開` (default) / `非公開`. `can_create_channels` gates the form (hidden for Guests). Success resets to `公開`; refusal keeps selection. Capability revalidation keeps an allowed form and input focus mounted while submission waits; a confirmed denial removes it.

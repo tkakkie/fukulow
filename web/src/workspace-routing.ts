@@ -49,11 +49,11 @@ export function resolveReplyAnchor({
 }
 
 export function resolveMobileLevel(
-  route: Pick<NavigationTarget, 'channelId' | 'panel'> | null | undefined,
+  route: Pick<NavigationTarget, 'channelId' | 'panel' | 'saved'> | null | undefined,
   isSearchOpen: () => boolean,
 ): MobileLevel {
   const level: MobileLevel = !route?.channelId ? 'channels' : route.panel ? 'panel' : 'view'
-  return level === 'channels' && isSearchOpen() ? 'view' : level
+  return level === 'channels' && (isSearchOpen() || Boolean(route?.saved)) ? 'view' : level
 }
 
 export function parseReplyMessageId(panel: PanelTarget | null | undefined): string | null {
