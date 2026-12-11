@@ -66,7 +66,7 @@ async function startWithPlacement<T>(name: string, docker: PlacementDocker, star
   } catch (error) {
     // The Docker CLI can exit while the daemon still owns the container.
     try {
-      await docker(['rm', '-f', name]);
+      await docker(['rm', '-fv', name]);
       await running?.catch(() => {});
     } catch { /* Keep the startup error for the caller's cleanup path. */ }
     throw error;

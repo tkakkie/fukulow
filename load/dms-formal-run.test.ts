@@ -81,6 +81,7 @@ test('Ubuntu logs preflight and placement failures as infrastructure failures be
         const ok=(stdout='')=>({code:0,stdout});
         if(program==='git')return ok(path+'/.git');
         if(program==='docker' && args[0]==='context')return ok('unix:///run/docker.sock');
+        if(program==='docker' && args[0]==='volume')return ok();
         if(program==='docker' && args[0]==='image') {
           const [image]=inspectImage(args.at(-1)===baseline.imageId?baseline:testImage);
           Object.assign(image.Config.Labels,{[ubuntuHostLabel]:machine});

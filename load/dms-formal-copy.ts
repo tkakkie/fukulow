@@ -6,9 +6,12 @@ import type { Placement } from './slice5/ubuntu-placement.ts';
 export async function removeCopy(exec:Executor,name:string) {
   const found=await checked(exec,{program:'docker',args:['ps','-aq','--filter',`name=^/${name}$`],timeout:10000});
   if(!found)return;
-  await checked(exec,{program:'docker',args:['stop','--time','1',name],timeout:15000});
-  await checked(exec,{program:'docker',args:['wait',name],timeout:15000});
-  await checked(exec,{program:'docker',args:['rm','-f',name],timeout:15000});
+  try {
+    await checked(exec,{program:'docker',args:['stop','--time','1',name],timeout:15000});
+    await checked(exec,{program:'docker',args:['wait',name],timeout:15000});
+  } finally {
+    await checked(exec,{program:'docker',args:['rm','-fv',name],timeout:15000});
+  }
 }
 export type CopyPlacement = { directory:string; save:(entry:Placement)=>void; read?:(path:string)=>string };
 export async function copyVolume(exec:Executor,id:string,attempt:number,from:string,to:string,image:string,reset:boolean,pullNever=false,onFailure?:(error:unknown)=>void,ubuntu?:CopyPlacement) {
