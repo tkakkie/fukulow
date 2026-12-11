@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { applyComposerFormat, type ComposerFormatKind } from './composer-format'
   import {
     emojiKey,
     isImeComposing,
@@ -163,6 +164,29 @@
     if (!liveQuery) return
     await applyInsertion(insertEmojiShortcode(value, liveQuery, item))
   }
+  function preserveSelection(event: PointerEvent) {
+    if (!disabled) event.preventDefault()
+  }
+  async function applyFormat(kind: ComposerFormatKind) {
+    const result = applyComposerFormat({
+      value,
+      selectionStart: textareaRef?.selectionStart,
+      selectionEnd: textareaRef?.selectionEnd,
+      kind,
+      disabled,
+      composing,
+    })
+    if (!result.ok) return
+    oninput(result.value)
+    mentionDismissed = true
+    emojiDismissed = true
+    dismissedEmojiKey = null
+    await tick()
+    textareaRef?.focus()
+    textareaRef?.setSelectionRange(result.selectionStart, result.selectionEnd)
+    caret = result.selectionStart
+    selectionCollapsed = result.selectionStart === result.selectionEnd
+  }
 
   function submit(e: Event) {
     e.preventDefault()
@@ -300,6 +324,26 @@
     <StatusBanner tone="danger" role="alert" message={error} />
   {/if}
   <div class="composer__actions">
+    <div class="composer__format" role="group" aria-label="書式">
+      <Button
+        variant="icon"
+        type="button"
+        {disabled}
+        ariaLabel="太字にする"
+        title="太字にする"
+        onpointerdown={preserveSelection}
+        onclick={() => void applyFormat('bold')}
+      ><span class="composer__format-bold" aria-hidden="true">B</span></Button>
+      <Button
+        variant="icon"
+        type="button"
+        {disabled}
+        ariaLabel="インラインコードにする"
+        title="インラインコードにする"
+        onpointerdown={preserveSelection}
+        onclick={() => void applyFormat('code')}
+      ><code class="composer__format-code" aria-hidden="true">&lt;/&gt;</code></Button>
+    </div>
     <Button variant="primary" type="submit" disabled={disabled || submitDisabled || !value.trim()}>送信</Button>
   </div>
 </form>
@@ -335,7 +379,20 @@
   .composer__mentions button[aria-selected='true'] { background: var(--tint); color: var(--on-tint); }
   .composer__actions {
     display: flex;
-    justify-content: flex-end;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
     gap: var(--space-8);
+  }
+  .composer__format {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-4);
+  }
+  .composer__format-bold {
+    font-weight: var(--font-weight-semibold);
+  }
+  .composer__format-code {
+    font-size: var(--font-size-13);
   }
 </style>
