@@ -13,7 +13,7 @@ Related: [Setup token](accounts.md#setup).
 
 ### External proxy (#810)
 
-Set `COMPOSE_PROFILES=none` and `FUKULOW_DOMAIN` to the public Host with any nondefault port. Run `docker compose -f compose.yml -f compose.external-proxy.yml up -d`. The overlay publishes `FUKULOW_PUBLISH_ADDR:FUKULOW_PUBLISH_PORT` (default `127.0.0.1:8080`). Restrict wider addresses to the proxy. The app binds `0.0.0.0:FUKULOW_CONTAINER_PORT` (default 8080), ignoring `FUKULOW_ADDR`.
+Use profile `none` with `compose.external-proxy.yml`. Set `FUKULOW_DOMAIN` to the public Host with any nondefault port. The overlay publishes loopback by default. Restrict any wider `FUKULOW_PUBLISH_ADDR` to the proxy. See [configuration](../../.env.example).
 
 Terminate verified HTTPS at the proxy, redirect HTTP, enable HSTS and preserve Host and WebSocket Origin. The overlay pins Secure cookies and `FUKULOW_ALLOWED_HOST`. The app rejects foreign Hosts and keeps readiness on container loopback. Cookie WebSockets default to the public HTTPS Origin. Trust only socket peers exclusive to your proxy. A shared Docker gateway may carry other clients.
 
@@ -21,21 +21,19 @@ Examples: [nginx](../../deploy/external-nginx.conf), [Traefik](../../deploy/exte
 
 ### Local HTTP trial (#809)
 
-Local evaluation only. Run [init](#releases-808) with `--proxy trial`, then `docker compose -p fukulow-trial -f compose.yml -f compose.trial.yml up -d` without proxy overlays. Open `http://127.0.0.1:8080`.
+For the bundle's loopback-only trial, see [install](#install-from-a-release).
 
 Standalone: set `FUKULOW_ADDR=127.0.0.1:8080`, `FUKULOW_HTTP_TRIAL=true` and `FUKULOW_COOKIE_SECURE=false`. Unset proxy trust and `FUKULOW_WS_ALLOWED_ORIGINS`. Host must be `localhost`, `127.0.0.1` or `[::1]` with an optional port. Cookie WebSockets require same Origin.
 
 ### Startup errors (#809)
 
-Errors name the setting and fix, with secrets and raw DB diagnostics suppressed. Use [init](#releases-808) or set a private random `FUKULOW_SETUP_TOKEN` before upgrading. Compose refuses a missing or empty token. Set `DATABASE_URL` for standalone and `POSTGRES_APP_PASSWORD` for `migrate roles`. Check syntax, credentials and reachability for the named URL. Unset `FUKULOW_RECEIPT_PURGE_DATABASE_URL` to reuse the app pool.
-
-Follow your mode's bind, Host, cookie, Origin and proxy settings. Trial overlay sets `FUKULOW_HTTP_TRIAL_LOOPBACK_PUBLISH`. Pool, limiter, Search, `TOKIO_WORKER_THREADS` and `FUKULOW_MEASUREMENT_SNDBUF` errors give ranges or choices. Use 0 or 1 for `FUKULOW_REVOCATION_MEASUREMENT`, `FUKULOW_REVOCATION_TRACE_EVENTS` and `FUKULOW_RECEIPT_PURGE_MEASUREMENT`. Use a new file in a writable directory for `FUKULOW_REVOCATION_TRACE_PATH`.
+Startup errors name the setting and fix and suppress secrets and raw DB diagnostics. Use [init](#install-from-a-release) for a fresh `.env` or supply a private random `FUKULOW_SETUP_TOKEN` for an existing install. Check syntax, credentials and reachability for the named URL.
 
 ## Database deployment and upgrade (#194 B)
 - Require UTF-8 PostgreSQL 18.6–18.x, Unicode 16.0 and Search writer parity. Compose migrates as owner `fukulow` before app starts as `fukulow_app`.
 - Startup checks role, migrations, `statement_timeout=10s` and `jit=off`. Connection parameters take precedence. Migrations disable statement/transaction timeouts with 5 s lock waits.
 - `fukulow_app` is LOGIN without superuser, CREATEDB, CREATEROLE, INHERIT, REPLICATION or BYPASSRLS. It owns nothing and has no memberships. It gets CONNECT, schema USAGE, table DML and sequence USAGE. Exceptions are SELECT/INSERT on the mutation log, SELECT/INSERT and mutable-column UPDATE on Messages, SELECT on migration history and no Organization epoch writes. No CREATE, TEMP, TRUNCATE or trigger changes. Other databases keep PUBLIC privileges. Setup has app-only EXECUTE. RLS scopes runtime to its Organization or read-only Account Membership lookup. Owner handles migrations, backup and generation rotation.
-- New volumes run `deploy/init-db-roles.sh`. Set distinct passwords and URL-safe `POSTGRES_APP_PASSWORD`. Stop writers, then run `docker compose run --rm migrate roles` as superuser to reapply password and grants. Missing role blocks DDL. Upgrade with the [release](#releases-808) and `docker compose up -d`. Recreate app after password rotation and keep the volume.
+- New volumes run `deploy/init-db-roles.sh`. Set distinct passwords and URL-safe `POSTGRES_APP_PASSWORD`. Stop writers, then run `docker compose run --rm migrate roles` as superuser to reapply password and grants. Missing role blocks DDL. Recreate app after password rotation and keep the volume. [Release upgrade](#upgrade-or-roll-back)
 - [Populated-volume upgrade check](../../scripts/check-db-upgrade.ts) · [Restore](#production-recovery-maintainer-operated)
 
 ### Shared Unread positions (#1330)
@@ -74,19 +72,15 @@ To leave bundled: stop writers, back up, restore externally, stop the bundled DB
 
 ## Deployment (#194 C)
 - All Compose proxy/DB combinations support `FUKULOW_SEARCH_ENGINE=disabled` (default) or `d3r` (dev/test via `services.app.environment` pending #689). Stack applicable overlays.
-- UID/GID 10001 runs the root-owned binary. Pin images by tag and registry-verified multi-platform SHA-256. Review weekly Dockerfile/Compose Dependabot updates.
-- App/migrate use read-only roots, no writable mounts/tmpfs, drop ALL capabilities and forbid new privileges in deployment/load, on fresh installs and upgrades. DB/proxy keep separate state. [Invariants](../invariants/deployment.md)
-- App and bundled proxies send COOP `same-origin` and the same `Permissions-Policy` allowlists (empty but `clipboard-write=(self)`) on success, 404 and upstream errors. Unlisted features keep browser defaults (no wildcard); editing/paste works. Proxies replace app copies via Caddy's shared normal/error policy and nginx’s http-scope `add_header ... always` without child overrides.
+- Pin images by tag and registry-verified multi-platform SHA-256. [Container and proxy invariants](../invariants/deployment.md)
+- App and bundled proxies apply the same COOP and `Permissions-Policy` across success and error responses. Unlisted features keep browser defaults. Editing and paste still work.
 - #401 requires maintainer/orchestrator production-equivalent browser acceptance per deployed TLS profile, covering setup, Sign in/out, WebSocket send/reconnect, Channel/Topic/Reply, DM, Mention, Search and any external-window/file flow; HTTP/container checks alone cannot pass. Regressions require a decision before weakening headers.
 - For a host MTU below 1500, match Docker daemon `mtu` and bridge `default-network-opts` MTU, restart Docker and recreate networks to avoid stalls.
-- All deployment/load services bound Docker-local `json-file` logs to `max-size: 10m`, `max-file: 3` per container. Recreate to apply and arrange separate retention if needed.
-- Set `FUKULOW_DOMAIN`, persist `caddy_data` and verify HTTPS before setup/sign-in. Trust a local certificate only for local checks. Production Compose pins Secure cookies.
-- Bundled profiles share domain, edge and trusted peer. Public TLS needs public DNS to the VPS and reachable TCP 80/443 (see restricted procedure). nginx uses the official image’s ACME package, main-context config and HTTP-01 by default. Only challenge paths avoid configured-domain redirects. Both deny foreign Host, unknown/missing SNI and Host/SNI mismatches. nginx checks raw Host on absolute-form requests; Caddy forwards canonical authority. TLS alone gets HSTS. WSS preserves Host/client IP. API responses, including proxy readiness 404s/upstream errors, are no-store and uncompressed.
-- nginx master/workers run as nginx and reuse `nginx_acme` keys across restarts/recreation. State belongs to nginx (0700 dirs, 0600 files). Keep contents out of inspection, exports, logs and artifacts. Binding 80/443 needs Docker’s per-network-namespace `net.ipv4.ip_unprivileged_port_start` ≤80 (normally 0). Otherwise startup fails clearly. nginx lacks DNS-01, so closed 80/443 preclude unattended renewal. TLS-ALPN-01 is optional and outside the tests.
-- For public assets, serve embedded sidecars with `Content-Encoding: br` only when Brotli has a positive negotiated q-value. Explicit `br` overrides `*`. Missing/empty `Accept-Encoding` and `br;q=0` use identity. Assets always vary on `Accept-Encoding`. Proxies preserve both representations uncompressed. Apply MIME/cache on the original path (`application/wasm` for wasm). Only Vite manifest outputs are immutable for one year. HTML/SPA fallback/unhashed files use `no-cache`. Sidecar URLs/private Vite metadata return 404.
+- Keep proxy state volumes across recreation. Keep ACME keys out of inspection, exports, logs and artifacts. nginx needs Docker’s per-network-namespace `net.ipv4.ip_unprivileged_port_start` ≤80. Its bundled ACME config uses HTTP-01 and needs public access for unattended renewal.
+- Both proxies deny foreign Host, unknown or missing SNI and Host/SNI mismatches. WSS preserves Host and client IP. API responses, including proxy errors, are no-store and uncompressed. Proxies pass through negotiated Brotli and identity assets.
 - Update the nginx tag+digest and exact `NGINX_ACME_PACKAGE_VERSION` in one reviewed PR, manually checking `dpkg-query` on the proposed image. `check-versions.ts` rejects ABI drift and startup verifies the package and loads it with `nginx -t`. Neither module builds nor a custom image are needed. Update Pebble’s tag+digest in `scripts/compose-acme.ts` with `PEBBLE_COMMIT` in its Dockerfile, then rerun the checks.
-- The full browser/TLS lifecycle gate (`CHECK_COMPOSE_ACCEPTANCE=1 node scripts/check-compose-security.ts`) runs on main pushes/manual dispatch; PRs run the shorter check. `CHECK_COMPOSE_PROFILE` narrows and `CHECK_COMPOSE_WORK_DIR` relocates a local run. Pinned Pebble, rebuilt so it never reuses authorizations (#939), uses real HTTP-01 and ten-minute certificates; a test-only directory omits ARI for lifetime renewal. After restart/recreation, observe reuse from directory health and the first persisted serial: 15 s with unchanged serial, order and account counts, rejecting new orders before nginx’s earliest renewal at 48% of validity, truncated to seconds (nginx 0.4.1 varies half-life by 2%). Caddy scans every 5 s at half life. Count only a later new order and serial before original expiry without restart.
-- **Switching the proxy.** Set `COMPOSE_PROFILES` to the target, then from the checkout run `deploy/switch-proxy.sh caddy|nginx|none` with the same Compose options used elsewhere, including any ports override. Requires bash, Docker and host curl.
+- Main pushes and manual runs gate on the [full browser/TLS lifecycle](../../scripts/check-compose-security.ts). PRs run the shorter check. The full gate checks real HTTP-01, reuse across restart/recreation and later renewal before expiry without restart.
+- **Switching the proxy.** Set `COMPOSE_PROFILES` to the target, then run `deploy/switch-proxy.sh caddy|nginx|none` from the Compose directory with the stack's Compose options.
   0. If the active profiles (`COMPOSE_PROFILES` or `--profile`) do not select exactly the target, exit 2 without changes, so a later plain `up -d` cannot restart the old proxy. `none` also requires `SWITCH_PROXY_URL=https://<domain>` (optional `SWITCH_PROXY_CONNECT_TO=host:port`).
   1. Record which other proxy is running. Except for `none`, create the target without starting it. If its published ports differ from the running proxy’s, exit 2 without changing live bindings. Use `SWITCH_PROXY_ALLOW_PORT_CHANGE=1` only for deliberate changes.
   2. Stop every other bundled proxy. Except for `none`, start the target with `up --wait`; container port 80 must answer HTTP for `FUKULOW_DOMAIN` (redirect).
@@ -95,16 +89,75 @@ To leave bundled: stop writers, back up, restore externally, stop the bundled DB
   - For `none` pass `-f compose.yml -f compose.external-proxy.yml` plus any other stack overlays. The script stops bundled proxies, starts the published app and verifies your proxy. Bundled rollback omits the external overlay. Stop your proxy before switching back and omit that overlay on future `up` commands.
   - Shared edge IP `<prefix>.2` (and production ports 80/443) prevents simultaneous proxies. Never `up` both profiles. Switching preserves both state volumes (`caddy_data`, `nginx_acme`). Each first start issues a certificate against CA rate limits. Returning reuses cert/account without a new order. `unless-stopped` keeps the other proxy stopped across Docker restarts.
   - Main pushes and manual e2e-compose dispatch check switching in every direction (caddy, nginx, none) against Pebble, including running services, published ports, rollbacks and refusal paths. [Switch check](../../scripts/check-compose-switch.ts); script decisions: [stub tests](../../scripts/switch-proxy.test.ts)
-- The binary is PID 1, with Docker’s default SIGTERM and a 75 s stop grace (#195). It starts no children and needs no init wrapper.
 
 ### Releases (#808)
 - After `ci`, `e2e-compose`, `gitleaks` and `security` pass on the `main` push, the maintainer tags `vX.Y.Z` or `vX.Y.Z-pre`. The `v*` ruleset limits writes. Retry after CI. Never move version tags.
 - Uncached native amd64/arm64 builds check platform, UID, OCI labels, license and Compose security. Only publish pushes by digest and attests platform/index SBOM and provenance. A fresh runner verifies attestations and runs the Compose smoke before release.
 - Publish `X.Y.Z` plus `X.Y` and `latest` if newest in the line and overall, respectively (`0.x` until 1.0). Pre-releases publish only `X.Y.Z-pre`.
-- The release bundle (#809) is `fukulow-vX.Y.Z[-pre].tar.gz` with a `.sha256` file. It holds `compose.yml`, overlays, proxy and DB role files, `.env.example` and a docs link. App and migrate pin the GHCR tag and index digest.
-- Upgrade: check out the tag, set `FUKULOW_VERSION=X.Y.Z@sha256:<index>`, then follow the database upgrade above. Rollback limits: [workflow §15](../workflow.md#15-releases).
-- For a new bundled DB, run `docker run --rm --read-only --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work <image> init --version <release-pin>` in the Compose directory. `caddy` (default), `nginx` and `none` require `--domain HOST` and refuse `localhost` and its subdomains regardless of case. `--proxy trial` defaults to `localhost`. The setup token and both DB passwords each use 32 OS-random bytes in lowercase hex.
-- Init publishes a new 0600 `.env` via unnamed Linux staging or 0600 `.env.init`. If interrupted, wait for init to stop, remove `.env.init` if present and retry only if `.env` is absent.
+
+#### Install from a release
+
+Use Docker with Compose ≥2.24.4, curl and Bash. From a writable parent directory, choose a tag from [GitHub Releases](https://github.com/tkakkie/fukulow/releases) and copy its image pin (the tag without `v` plus the index digest). The image supplies the checksum and archive tools.
+
+```bash
+tag=vX.Y.Z
+pin='X.Y.Z@sha256:<index digest>'
+image="ghcr.io/tkakkie/fukulow:$pin"
+archive="fukulow-$tag.tar.gz"
+url="https://github.com/tkakkie/fukulow/releases/download/$tag"
+owner="$UID:${GROUPS[0]}"
+(
+  set -e
+  [[ ! -e "${archive%.tar.gz}" && ! -L "${archive%.tar.gz}" ]]
+  curl -fsSL "$url/$archive" -o "$archive"
+  curl -fsSL "$url/$archive.sha256" -o "$archive.sha256"
+  docker run --rm --read-only --network none --user "$owner" \
+    -v "$PWD:/work" -w /work --entrypoint bash "$image" -ec \
+    'sha256sum --check --strict "$1.sha256"; tar -xzf "$1" --one-top-level' bash "$archive"
+)
+```
+
+After successful verification and extraction, initialize the bundled database settings. For Caddy (default) or nginx, point public DNS at the host, open TCP 80/443 and use your DNS name.
+
+```bash
+cd "${archive%.tar.gz}"
+docker run --rm --read-only --network none --user "$owner" \
+  -v "$PWD:/work" -w /work "$image" init --version "$pin" --proxy caddy --domain chat.example.com
+env_file="$PWD/.env"
+compose=(docker compose -p fukulow --env-file "$env_file" -f compose.yml)
+```
+
+`init` atomically creates a private `0600` `.env` owned by the caller and refuses to overwrite it or print secrets. Each DB password and the setup token use 32 OS-random bytes encoded as lowercase hex.
+
+- For nginx, pass `--proxy nginx` to `init`.
+- For your own TLS proxy, pass `--proxy none` with your hostname, then append `-f compose.external-proxy.yml` to the `compose` array. Follow [external proxy setup](#external-proxy-810).
+- For local evaluation, pass `--proxy trial` and omit `--domain`. Use project `fukulow-trial` and append `-f compose.trial.yml` to the array. It serves only `http://127.0.0.1:8080`. Keep this project separate from production.
+
+Run `"${compose[@]}" up -d --wait`. Open the configured HTTPS URL (or the trial URL) and complete `初期セットアップ` with the Organization name, Owner details and `FUKULOW_SETUP_TOKEN` from the private `.env`. [Setup contract](accounts.md#setup)
+
+#### Upgrade or roll back
+
+Verify and extract the new bundle beside the current one. Keep the Compose project name, existing `.env` (absolute `--env-file` path), profile and overlays. The new bundle pins app and migrate directly, so changing `FUKULOW_VERSION` does not select its image. Keep the old bundle for rollback.
+
+1. From the new bundle directory, run `"${compose[@]}" pull` with those same options.
+2. Close ingress, stop all writers (`"${compose[@]}" stop app`) and take and drill a [pre-upgrade backup](#self-hoster-backup-and-restore).
+3. Run `"${compose[@]}" up -d --wait` from the new bundle. The one-shot `migrate` service applies migrations before `app` starts. Verify Sign in and existing data, then reopen ingress.
+
+If the schema is unchanged, restart with the previous bundle and the same settings. Once a migration has applied, recover the pre-upgrade backup with the matching old release before reopening. [Rollback limits](../workflow.md#15-releases)
+
+#### Uninstall
+
+With the deployment's Compose options, run `"${compose[@]}" down` to stop and remove the stack while keeping its volumes. Only to permanently delete the bundled database and proxy state, choose `"${compose[@]}" down --volumes` after securing a backup. External data is managed separately.
+
+#### Self-hoster backup and restore
+
+Follow [backup and custody](#backup-and-custody), [restore drill](#disposable-restore-drill) and [recovery](#production-recovery-maintainer-operated). Run checkout-based tools from a matching tag on the operator machine, targeting the deployment's Docker context, Compose project and settings. Production automation remains subject to the [#316 activation gate](#operator-runbook-and-production-hold-316).
+
+#### Release note for the local HTTP change (#1548)
+
+Include this text in the first release after `80044d5b`.
+
+> `compose.yml` now pins `FUKULOW_COOKIE_SECURE=true`. Setting `FUKULOW_COOKIE_SECURE=false` in `.env` no longer enables local HTTP. For a separate loopback-only trial, use `docker compose -p fukulow-trial -f compose.yml -f compose.trial.yml --profile trial up -d`. Use HTTPS for production.
 
 ### Restricted access through SSH (#392; preparation for #285)
 
@@ -172,7 +225,7 @@ curl --noproxy '*' --resolve '<app-domain>:8443:127.0.0.1' --connect-timeout 5 -
 
 Use a valid signed-in Member’s cookie jar (0600, outside checkout) and a base64-encoded 16-byte nonce. Keep credentials out of commands/logs. Require the actual TLS `101` even if curl later times out. Allowed Origin without credentials returns 401 before upgrade. Missing/disallowed cookie Origin returns 403 `origin_not_allowed`.
 
-**Image and operator.** The VPS never builds: it runs the `ghcr.io/tkakkie/fukulow` [release](#releases-808) pinned by `FUKULOW_VERSION` from the matching tag checkout (record both). Only development, CI and load harnesses build, with `-f compose.yml -f compose.dev.yml`. Keep deployment `.env` as `root:fukulow-backup` 0640 ([backup runbook](#operator-runbook-and-production-hold-316)). A non-root operator runs `sudo docker compose ...` instead of widening `.env` or joining `fukulow-backup`; Docker access is root-equivalent either way.
+**Image and operator.** Run the [pinned release bundle](#install-from-a-release) and record its tag and digest. Keep deployment `.env` as `root:fukulow-backup` 0640 ([backup runbook](#operator-runbook-and-production-hold-316)). A non-root operator runs `sudo docker compose ...` instead of widening `.env` or joining `fukulow-backup`; Docker access is root-equivalent either way.
 
 **Client IP through SSH.** The VPS/Docker loopback peer (typically the bridge gateway) is shared. One operator can exhaust the shared per-IP sign-in budget (20 per IPv4 address or IPv6 /64 per 60 s). Identify operators by Account, since IP logs/metrics cannot distinguish them. Never add forwarded headers or widen `FUKULOW_TRUSTED_PROXIES` to recover original IPs. Only clients connecting directly to public Caddy regain per-client IPs after lifting the restriction.
 

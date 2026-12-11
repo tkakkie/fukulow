@@ -11,6 +11,7 @@ const configPaths = ['compose.yml', '.env.example', 'deploy']
 
 export function releaseNotes(notes: Notes): string {
   const pinned = `${notes.version}@${notes.index}`
+  const deployment = `https://github.com/tkakkie/fukulow/blob/${notes.tag}/docs/spec/deployment.md`
   const since = notes.previous ? `since ${notes.previous}` : 'in this first release'
   const list = (items: string[], none: string) => items.length ? items.map(item => `- \`${item}\``).join('\n') : `- ${none}`
   return `## Image
@@ -19,7 +20,7 @@ export function releaseNotes(notes: Notes): string {
 
 - Index digest: \`${notes.index}\` (tags: ${notes.tags.map(tag => `\`${tag}\``).join(', ')})
 ${Object.entries(notes.platforms).map(([architecture, digest]) => `- linux/${architecture}: \`${digest}\``).join('\n')}
-- Set \`FUKULOW_VERSION=${pinned}\` in \`.env\`, then \`docker compose pull\` and \`docker compose up -d\` (the proxy comes from \`COMPOSE_PROFILES\`).
+- [Install from the release bundle](${deployment}#install-from-a-release) or [upgrade an existing deployment](${deployment}#upgrade-or-roll-back).
 - Verify: \`gh attestation verify oci://${imageRepository}@${notes.index} --repo tkakkie/fukulow\` (build provenance; add \`--predicate-type https://spdx.dev/Document/v2.3\` for the SBOM).
 
 ## Upgrade notes
@@ -35,8 +36,8 @@ ${list(notes.configChanges, 'none')}
 Migrations are append-only and forward-only, and the app refuses to start on a schema with migrations it does not know. ${
   notes.migrations.length
     ? 'This release adds migrations, so an older image cannot run on the upgraded database: rolling back needs a restore of the pre-upgrade backup.'
-    : 'This release adds no migration, so setting `FUKULOW_VERSION` back to the previous release is enough.'
-} See docs/workflow.md "Releases".
+    : 'This release adds no migration. If the schema is unchanged, use the previous release bundle.'
+} [Rollback procedure](${deployment}#upgrade-or-roll-back).
 `
 }
 
