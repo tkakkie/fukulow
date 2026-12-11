@@ -59,7 +59,7 @@ impl ToSchema for FileBytes {}
         ("channel_id" = Uuid, Path, description = "Target Channel UUID"),
         ("client_upload_id" = Uuid, Path, description = "Stable client upload UUID"),
         ("Content-Length" = i64, Header, description = "Exact byte length of the file"),
-        ("X-Attachment-Filename" = String, Header, description = "File name as percent-encoded UTF-8, at most 255 decoded bytes"),
+        ("X-Attachment-Filename" = String, Header, description = "File name as percent-encoded UTF-8, at most 255 decoded bytes. Path separators and bidirectional controls are replaced with underscores."),
     ),
     request_body(content = inline(FileBytes), content_type = "application/octet-stream", description = "Raw file bytes. Declared MIME is ignored."),
     responses(
@@ -149,7 +149,16 @@ fn file_name(headers: &HeaderMap) -> Result<String, ApiError> {
     if name.len() > MAX_NAME_BYTES || name.chars().any(char::is_control) {
         return Err(ApiError::bad_request());
     }
-    Ok(name)
+    Ok(name.replace(
+        |character| {
+            matches!(
+                character,
+                '/' | '\\' | '\u{061c}' | '\u{200e}'..='\u{200f}'
+                    | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+            )
+        },
+        "_",
+    ))
 }
 
 fn hex(byte: u8) -> Option<u8> {

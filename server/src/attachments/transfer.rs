@@ -1,7 +1,5 @@
 use super::{
-    Intent, Removal, Uploads,
-    admission::Permit,
-    content, storage_failure,
+    Intent, Removal, Uploads, content, storage_failure,
     stream::UploadReader,
     sweep,
     uploads::{self, Start, UploadedAttachment},
@@ -23,13 +21,11 @@ impl Uploads {
         intent: Intent,
         body: Body,
     ) -> Result<UploadedAttachment, ApiError> {
-        let permit = Permit::acquire(&self.admission, (intent.org, intent.uploader), self.limits)?;
         let work = self.work.enter();
         // Keep DB outcomes and an in-flight filesystem publication owned even
         // when HTTP cancels the handler. The stream still observes that cancellation.
         let (_client, cancelled) = oneshot::channel();
         tokio::spawn(async move {
-            let _permit = permit;
             let _work = work;
             self.transfer(&pool, &auth, &intent, body, cancelled).await
         })
@@ -44,10 +40,9 @@ impl Uploads {
         body: Body,
         cancelled: oneshot::Receiver<()>,
     ) -> Result<UploadedAttachment, ApiError> {
-        let (id, _lock) = match uploads::begin(pool, auth, intent, &self.store, self.limits).await?
-        {
+        let (id, _lock, _permit) = match uploads::begin(pool, auth, intent, self).await? {
             Start::Replay(stored) => return Ok(stored),
-            Start::Write(id, lock) => (id, lock),
+            Start::Write(id, lock, permit) => (id, lock, permit),
         };
         let key = intent.key(id);
         let mut reader = UploadReader::new(body, intent.length as u64, cancelled);

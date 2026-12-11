@@ -1,6 +1,6 @@
 use super::{
-    Intent, Removal, UploadLimits, access, content::Image, durable, quota, storage_failure,
-    unavailable, upload_rows,
+    Intent, Removal, Uploads, access, admission::Permit, content::Image, durable, quota,
+    storage_failure, unavailable, upload_rows,
 };
 use crate::{
     auth::{ApiError, ApiErrorDetail, Auth},
@@ -77,7 +77,7 @@ impl UploadedAttachment {
 }
 
 pub(super) enum Start {
-    Write(Uuid, std::fs::File),
+    Write(Uuid, std::fs::File, Permit),
     Replay(UploadedAttachment),
 }
 
@@ -85,8 +85,7 @@ pub(super) async fn begin(
     pool: &PgPool,
     auth: &Auth,
     intent: &Intent,
-    store: &FsBlobStore,
-    limits: UploadLimits,
+    uploads: &Uploads,
 ) -> Result<Start, ApiError> {
     durable(pool, intent.org, async |conn| {
         access::authorize(conn, auth, intent).await?;
@@ -94,10 +93,10 @@ pub(super) async fn begin(
         if let Some(result) = retry(conn, intent).await? {
             return Ok(result);
         }
-        if intent.length > limits.file_bytes {
+        if intent.length > uploads.limits.file_bytes {
             return Err(super::too_large());
         }
-        let (id, lock) = locked_candidate(store).await?;
+        let (id, lock) = locked_candidate(&uploads.store).await?;
         let inserted = upload_rows::insert_pending(conn, intent, id).await?;
         // If cleanup removed a competing row while INSERT waited, its receipt
         // is visible now. An error also rolls back any new pending row.
@@ -106,11 +105,17 @@ pub(super) async fn begin(
             return retry(conn, intent).await?.ok_or_else(unavailable);
         }
 
-        quota::reserve(conn, intent, limits).await?;
+        quota::reserve(conn, intent, uploads.limits).await?;
         if !upload_rows::mark_uploading(conn, intent.org, id).await? {
             return Err(ApiError::internal());
         }
-        Ok(Start::Write(id, lock))
+        // An admission refusal rolls back the pending upload and its reservation.
+        let permit = Permit::acquire(
+            &uploads.admission,
+            (intent.org, intent.uploader),
+            uploads.limits,
+        )?;
+        Ok(Start::Write(id, lock, permit))
     })
     .await
 }

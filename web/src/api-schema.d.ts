@@ -2750,7 +2750,7 @@ export interface operations {
             header: {
                 /** @description Exact byte length of the file */
                 "Content-Length": number;
-                /** @description File name as percent-encoded UTF-8, at most 255 decoded bytes */
+                /** @description File name as percent-encoded UTF-8, at most 255 decoded bytes. Path separators and bidirectional controls are replaced with underscores. */
                 "X-Attachment-Filename": string;
             };
             path: {

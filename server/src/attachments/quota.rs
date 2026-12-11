@@ -49,11 +49,14 @@ pub(super) async fn reserve(
     // Local fs spends no provider operations. The same durable ledger caps local storage.
     let storage = Limits::new(limits.storage_bytes, limits.storage_bytes, 4 * 1024 * 1024)
         .ok_or_else(unavailable)?;
-    if intent.length != 0
-        && ledger::reserve_in_transaction(conn, Counter::Storage, intent.length, storage)
+    let allowed = if intent.length == 0 {
+        ledger::allows_empty_upload(conn, limits.storage_bytes).await?
+    } else {
+        ledger::reserve_in_transaction(conn, Counter::Storage, intent.length, storage)
             .await?
-            .is_none()
-    {
+            .is_some()
+    };
+    if !allowed {
         return Err(unavailable());
     }
     Ok(())

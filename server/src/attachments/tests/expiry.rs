@@ -1,5 +1,9 @@
 use super::*;
-use crate::{attachments::sweep, blobs::BlobStore};
+use crate::{
+    attachments::sweep,
+    blobs::BlobStore,
+    test_support::{Blocked, Count, wait_blocked},
+};
 use axum::body::Bytes;
 use futures_util::stream;
 use std::io;
@@ -50,6 +54,45 @@ async fn upload_expiry_fences_a_live_writer_and_spends_the_key(pool: PgPool) {
         "attachment_not_found",
     )
     .await;
+}
+
+#[fukulow_test::test]
+async fn upload_replay_waits_for_concurrent_expiry(pool: PgPool) {
+    let f = Fixture::new(pool, UploadLimits::default()).await;
+    let client = Uuid::new_v4();
+    let first = f.call(f.request(client, 1, Body::from("x"))).await;
+    assert_eq!(first.status(), StatusCode::CREATED);
+    let id = body(first).await["id"].as_str().unwrap().parse().unwrap();
+
+    // The replay starts while the previous, unexpired version is still visible.
+    let mut expiry = f.pools.admin.begin().await.unwrap();
+    sqlx::query("UPDATE attachments SET expires_at_ms=1 WHERE organization_id=$1 AND id=$2")
+        .bind(f.org)
+        .bind(id)
+        .execute(&mut *expiry)
+        .await
+        .unwrap();
+    let retry = tokio::spawn(f.app.clone().oneshot(f.request(client, 1, Body::empty())));
+    wait_blocked(
+        &f.pools.admin,
+        Blocked::LockQuery("SELECT id, channel_id, content_length%FOR SHARE%"),
+        Count::Exactly(1),
+        Duration::from_secs(5),
+    )
+    .await;
+    expiry.commit().await.unwrap();
+    sweep::sweep(&f.uploads, &f.pools.app, &mut sweep::Cursor::default())
+        .await
+        .unwrap();
+    denial(
+        retry.await.unwrap().unwrap(),
+        StatusCode::NOT_FOUND,
+        "attachment_not_found",
+    )
+    .await;
+    assert_eq!(f.attachment_count().await, 0);
+    assert_eq!(f.balance().await, (0, 0, 0));
+    assert!(!f.object(id).exists());
 }
 
 #[fukulow_test::test]

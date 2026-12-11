@@ -68,6 +68,20 @@ pub(super) async fn reserve_in_transaction(
     Ok(Some(lifetime))
 }
 
+// Empty local uploads spend no bytes but still require known usage below the cap.
+pub(super) async fn allows_empty_upload(
+    conn: &mut PgConnection,
+    cap: i64,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT NOT resync_required AND spent < $1
+           FROM public.attachment_usage WHERE counter = 'storage' FOR SHARE",
+    )
+    .bind(cap)
+    .fetch_one(conn)
+    .await
+}
+
 /// The fs backend proves deletion or absence under its publication fence.
 pub(super) async fn release_local_storage(
     conn: &mut PgConnection,

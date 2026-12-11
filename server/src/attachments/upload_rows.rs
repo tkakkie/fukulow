@@ -27,8 +27,13 @@ pub(super) async fn find(
     sqlx::query_as(
         "SELECT id, channel_id, content_length, file_name, inline_type, width, height, state, cleanup_result,
                 expires_at_ms <= (extract(epoch FROM clock_timestamp()) * 1000)::bigint AS expired
-           FROM public.attachments
-          WHERE organization_id = $1 AND uploader = $2 AND client_upload_id = $3",
+           FROM (
+               SELECT id, channel_id, content_length, file_name, inline_type, width, height,
+                      state, cleanup_result, expires_at_ms
+                 FROM public.attachments
+                WHERE organization_id = $1 AND uploader = $2 AND client_upload_id = $3
+                  FOR SHARE
+           ) AS locked_attempt",
     )
     .bind(intent.org)
     .bind(intent.uploader)
