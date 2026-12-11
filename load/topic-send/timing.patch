@@ -339,9 +339,10 @@ diff --git a/server/src/messages/send/preparation.rs b/server/src/messages/send/
 +            drop(phase);
              let targets = mentions::extract(&input.body);
              #[cfg(test)]
-@@ -176,5 +179,7 @@
+@@ -176,6 +179,8 @@
      ) -> Result<Prepared<T>, MessageError> {
          let deadline = lane.deadline();
+         let records_expiry = lane.records_expiry();
 +        let phase = crate::topic_send_timing::phase("preparation_wait");
          let result = timeout_at(deadline, self.run(lane, work, sets, prepare)).await;
 +        drop(phase);

@@ -111,14 +111,14 @@ index 09fcdfb8..98fe079e 100644
          Ok(())
      }
  
-@@ -373,6 +383,7 @@ impl Permit {
+@@ -368,6 +378,7 @@ impl Permit {
          } else {
-             Rejection::WatermarkGlobal
+             &self.admission.watermark
          };
 +        let mut phase = send_breakdown::phase("global_wait");
-         let acquired = acquire(global, deadline, rejection, caller, Scope::Global).await;
-         #[cfg(test)]
-         if !send && acquired.is_err() {
+         let rejection = if send {
+             Rejection::SendGlobal
+         } else {
 @@ -380,7 +391,11 @@ impl Permit {
              self.admission
                  .record_watermark_event(self.key.0, self.key.1, "global_rejection");
