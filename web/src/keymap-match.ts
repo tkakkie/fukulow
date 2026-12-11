@@ -36,6 +36,7 @@ export type KeyEventLike = {
   readonly altKey?: boolean
   readonly ctrlKey?: boolean
   readonly metaKey?: boolean
+  readonly repeat?: boolean
   readonly isComposing?: boolean
   readonly keyCode?: number
   readonly which?: number

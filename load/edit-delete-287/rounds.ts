@@ -1,12 +1,13 @@
 import { snapshot } from '../slice5/stack.ts';
 import { verifyWrites, writeCheck } from './correctness.ts';
-import { databaseWindow, exactFullPageImages, elapsedWall, logs, transactionTimes, watchedRelations } from './diagnostics.ts';
+import { collectDiagnosticArm, runDiagnosticArms } from './diagnostic-arms.ts';
+import { databaseWindow, elapsedWall, watchedRelations } from './diagnostics.ts';
 import { databaseQuery, searchOutcome, searchVerification } from './database-io.ts';
 import type { Fixture } from './fixture.ts';
 import { cpuChange, impactArm } from './impact.ts';
 import type { Round } from './judge.ts';
 import { peakArm, steadyArm } from './memory-arms.ts';
-import { rotate, schedule, writeArms, type Mode, type Operation } from './plan.ts';
+import { schedule, writeArms, type Mode, type Operation } from './plan.ts';
 import { peakSampleMs, processSampleMs } from './process-series.ts';
 import { replayArm } from './replay-arm.ts';
 import type { Restore, RunStack } from './stack.ts';
@@ -113,23 +114,8 @@ export async function runRounds(options: Options) {
         await check(block, context, result.accepted, result.raw.preparation, result.editedAtMismatch);
       }
       // Statement logging perturbs latency and WAL. Collect it on separately restored, report-only arms.
-      for (const [block, size] of [['G1', 'typical'], ['G2', 'maximum']] as const) {
-        for (const operation of rotate(['edit', 'delete'] as const, row.round - 1)) {
-          const context = await begin(block, true, operation);
-          const watched = watchedRelations(stack);
-          const slots = blockSlots(profile, size, operation, true);
-          const rate = profile.writes[size].rate;
-          const before = snapshot(stack, watched), start = elapsedWall();
-          const result = await fixed(context, sender(context), slots, size, {[operation]: rate}, slots.length * 1000 / rate);
-          const after = snapshot(stack, watched), end = elapsedWall();
-          const database = databaseWindow(stack, before, after, start, end);
-          const transactions = transactionTimes(logs(stack.db, start), operation);
-          record({round: row.round, label: 'DIAGNOSTIC', block, operation, requests: result.requests, database,
-            transactions, fullPageImages: exactFullPageImages(stack, before, after),
-            complete: transactions.times.length === result.accepted.length});
-          await endSwap();
-        }
-      }
+      await runDiagnosticArms(row.round, signal, record, async (block, size, operation) =>
+        collectDiagnosticArm(await begin(block, true, operation), profile, size, operation), endSwap);
     } finally {
       await endSwap();
       options.save(row);

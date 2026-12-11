@@ -1,6 +1,6 @@
 # UI rules
 
-Write shared web UI rules beyond code and tests (#200), including layout, navigation, tokens, components, states, accessibility, keyboard and copy. The maintainer chose Layout A2 (boards A2 to A2-4). This doc takes precedence if it conflicts with the [mockups](https://claude.ai/artifact/DsU9pFNvLgGfBkimjCSZm5). Sync/send here is UI only; follow `docs/spec/realtime.md` (C1–C10, P1–P8). Keep one home per fact and update by replacement or merge. [Writing rules](workflow.md#13-splitting-a-doc)
+Shared web UI rules beyond code and tests (#200): layout, navigation, tokens, components, states, a11y, keyboard, copy. Layout A2 (boards A2 to A2-4); this doc wins over [mockups](https://claude.ai/artifact/DsU9pFNvLgGfBkimjCSZm5). UI-only sync/send; follow `docs/spec/realtime.md` (C1–C10, P1–P8). One home per fact; update by replacement or merge. [Writing rules](workflow.md#13-splitting-a-doc)
 
 ## 1. Layout
 - Left to right (§4 tokens): **rail** (`--rail-width`: logo, navigation, presence, settings, self), rounded **チャンネル column** (`--channel-col-width`, `--navbox`), fluid rounded **main** card (minimum `--main-min-width` only at widths >= 960px), rounded **right panel** card (`--panel-width`, opens/closes).
@@ -87,11 +87,11 @@ Compose screens from the shared components (one per kind) in `web/src/ui/`: Butt
 - Reactions (#629): `ReactionBar` shows count chips (`aria-current="true"` read-only; `aria-pressed="true"` writable) in `--tint`/`--on-tint`, opening paged `ReactorListDialog` (`名前（無効）`). `reactionWritesEnabled` gates writes and `ReactionPickerDialog` (300 ms settle, one in flight per (Message, emoji), 20-distinct limit allowing joins).
 - Edit/Delete (#287): edited Messages show muted `(編集済み)` without re-announcing; deleted roots show `このメッセージは削除されました` without meta/actions; `messageWritesEnabled` gates `編集`/`削除`, `E`/`Delete`, inline edit (`Esc` -> row focus) and delete `<dialog>` (cancel focused).
 - Saved Messages (#1578): row action `保存`/`保存を解除` (`aria-pressed`); `保存済み` view (rail, palette `保存済みを開く`) lists newest first, roving `↑`/`↓`, `Enter` open, unsave focus (next/previous/heading), `unavailable_count` notice with confirm `<dialog>` (`表示できない保存をまとめて解除`, also on the 1,000-cap error).
-- Composer emoji: `:query` opens the emoji listbox; `Enter`/`Tab` accepts while open (local exception to §9 `Tab`).
+- Composer: `:query` opens the emoji listbox (`Enter`/`Tab` accepts, §9 `Tab` exception); `太字にする`/`インラインコードにする` wrap single-line selections or insert pairs, return focus, and refuse disabled/composing/multiline/delimiter/Mention-split ranges.
 - `Timeline`, `TopicView` and `ReplyPanel` share the Timeline and Viewport Controllers (§8).
 - Sender labels: show authorized Messages once positioned after a short bounded wait for first-page author names, rendering `メンバー` for pending or unknown authors and updating labels in place when names arrive without remounting rows or re-announcing; see §10 for deactivated authors.
 
-Render states consistently everywhere (A2-2). Each state with fixed copy is one component, and views pass only its actions.
+Render states consistently (A2-2); each fixed-copy state is one component and views pass only its actions.
 
 | State | Shows | Rules |
 |---|---|---|
@@ -116,7 +116,7 @@ Render states consistently everywhere (A2-2). Each state with fixed copy is one 
 | Invite sign-out failure | `ログアウトできませんでした。通信状況を確認して、もう一度お試しください。` | keeps Invite and the action; no acceptance request |
 
 ## 6. Accessibility baseline
-- WCAG 2.2 AA. Use labelled `nav` elements for the rail and チャンネル column, a labelled `aside` for the panel, and `main` for main. Use one `h1` per view. Put the skip link `メッセージへ移動` first on the page.
+- WCAG 2.2 AA. Labelled `nav` for rail and チャンネル column, labelled `aside` for panel, `main` for main; one `h1` per view; skip link `メッセージへ移動` first.
 - Use labelled lists of `article` Messages without live roles (no `role="log"`: older pages, gap fills, reordering and トピック summary moves change earlier rows).
 - One polite `role="status"` per page is the sole live region for these events. Banners have no live role. Announce each live Message from someone else in the current view once after its 2 s window closes (`田中 美咲: 本文の先頭 80 文字`, or `新着メッセージ n件` for several in that window). The up-to-2 s delay for a single Message avoids duplicates.
 - While sender lookup is pending, hold that Message and later Messages in the view until the ready prefix can enter the 2 s window. Settled omission or failure uses `メンバー`. View change or teardown drops deferred Messages.
