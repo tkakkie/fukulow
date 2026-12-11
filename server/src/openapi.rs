@@ -17,10 +17,13 @@ use utoipa::{
         crate::channels::sections::write::create, crate::channels::sections::write::rename, crate::channels::sections::write::delete,
         crate::channels::sections::write::section_order, crate::channels::sections::write::move_channel, crate::channels::sections::write::channel_order,
         crate::messages::search::search,
+        crate::messages::saved::handlers::save, crate::messages::saved::handlers::unsave,
+        crate::messages::saved::handlers::list, crate::messages::saved::handlers::ids, crate::messages::saved::handlers::clear_unavailable,
         crate::messages::dms::open, crate::messages::dms::list, crate::channels::dms::discovery::changes, crate::health::health, crate::health::ready, crate::auth::setup_status, crate::auth::setup, crate::auth::sign_in, crate::auth::native_sign_in, crate::auth::sign_out, crate::auth::security::change_password, crate::auth::security::revoke_others, crate::auth::me, crate::auth::organization_me, crate::auth::members::list_members, crate::auth::members::change_role, crate::auth::members::deactivate, crate::auth::invites::management::list_invites, crate::auth::invites::management::revoke_invite, crate::auth::invites::create_invite, crate::auth::invites::accept_invite,
         crate::messages::unread::handlers::list_channels, crate::messages::unread::handlers::mark_channel_read, crate::messages::unread::handlers::mark_topic_read, crate::channels::create_channel, crate::channels::archive::get_channel, crate::channels::archive::update_channel, crate::channels::members::list, crate::channels::members::add, crate::channels::members::remove, crate::channels::members::change_manager,
         crate::messages::authors::lookup_authors, crate::messages::startup::get_startup, crate::messages::startup::get_initial_timeline, crate::messages::log::handlers::list_channel_events, crate::messages::list::list_messages, crate::messages::send::send_message, crate::messages::move_topic::move_chain, crate::messages::mutation_handlers::edit_message, crate::messages::mutation_handlers::delete_message, crate::messages::reactions::handlers::set_reaction, crate::messages::reactions::member_handlers::list_reactors, crate::messages::replies::reply_chain, crate::messages::replies::counts::reply_counts, crate::messages::topics::projection::list_timeline, crate::messages::topics::projection::list_topics, crate::messages::topics::projection::topic_summary, crate::messages::topics::topic_history, crate::realtime::upgrade),
     components(schemas(
+        crate::messages::saved::SavedMessage, crate::messages::saved::SavedMessagePage, crate::messages::saved::SavedMessageIds, crate::messages::saved::SavedMessagesRemoved,
         crate::channels::ChannelKind, crate::messages::search::SearchPage, crate::messages::search::SearchHit,
         crate::channels::sections::Section, crate::channels::sections::SectionLayout, crate::channels::sections::SectionSnapshot,
         crate::channels::sections::ChannelPlacement, crate::channels::sections::CreateSection, crate::channels::sections::RenameSection,
@@ -29,7 +32,7 @@ use utoipa::{
         crate::channels::members::AddChannelMemberRequest, crate::channels::members::ChangeChannelManagerRequest, crate::channels::members::ChannelMember, crate::channels::members::ChannelMemberList, crate::channels::Channel, crate::channels::ChannelCapabilities, crate::channels::ChannelVisibility, crate::channels::CreateChannelRequest, crate::channels::archive::UpdateChannelRequest, crate::messages::ChannelList, crate::messages::UnreadChannel, crate::messages::MarkReadRequest, crate::messages::ReadPosition,
         crate::auth::members::DisplayIdentity, crate::messages::authors::AuthorLookupRequest, crate::messages::authors::AuthorIdentities, crate::messages::startup::StartupResponse, crate::messages::startup::StartupTimeline, crate::channels::InitialTimelineChannel, crate::messages::startup::InitialTimeline, crate::messages::startup::InitialTimelineResponse, crate::messages::Message, crate::messages::SendMessageRequest, crate::messages::ListMessagesQuery, crate::messages::MessagePage, crate::messages::ReplyChainPage, crate::messages::ReplyChainQuery, crate::messages::ReplyCountRequest, crate::messages::ReplyCount, crate::messages::ReplyCountPage, crate::messages::ListProjectionQuery, crate::messages::TimelineItem, crate::messages::TimelinePage, crate::messages::TopicPage, crate::messages::TopicSummary, crate::messages::TopicSummaryResponse,
         crate::realtime::ClientMessage, crate::realtime::ServerEvent)),
-    modifiers(&Security, &MoveDestination, &WebSocketDiscriminators, &ReactionEmoji, &ShutdownResponses, &SectionResponseHeaders, &DOMAIN_TAGS)
+    modifiers(&Security, &MoveDestination, &WebSocketDiscriminators, &ReactionEmoji, &ShutdownResponses, &PersonalResponseHeaders, &DOMAIN_TAGS)
 )]
 pub struct ApiDoc;
 
@@ -129,6 +132,10 @@ const PATH_DOMAINS: &[(&str, &str)] = &[
         crate::messages::reactions::member_handlers::PATH,
         "messages",
     ),
+    (
+        "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/saved",
+        "messages",
+    ),
     ("/api/v1/orgs/{org}/channels/{id}/read", "messages"),
     ("/api/v1/orgs/{org}/channels/{id}/reply-counts", "messages"),
     ("/api/v1/orgs/{org}/channels/{id}/timeline", "messages"),
@@ -154,6 +161,12 @@ const PATH_DOMAINS: &[(&str, &str)] = &[
     (
         "/api/v1/orgs/{org}/me/channel-sections/{channel_id}",
         "channels",
+    ),
+    ("/api/v1/orgs/{org}/me/saved-messages", "messages"),
+    ("/api/v1/orgs/{org}/me/saved-messages/ids", "messages"),
+    (
+        "/api/v1/orgs/{org}/me/saved-messages/unavailable",
+        "messages",
     ),
     ("/api/v1/orgs/{org}/me/section-channel-order", "channels"),
     ("/api/v1/orgs/{org}/me/sections", "channels"),
@@ -216,19 +229,21 @@ fn operations_mut(item: &mut PathItem) -> impl Iterator<Item = &mut Operation> {
     .chain(item.additional_operations.values_mut())
 }
 
-struct SectionResponseHeaders;
-impl Modify for SectionResponseHeaders {
+struct PersonalResponseHeaders;
+impl Modify for PersonalResponseHeaders {
     fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
         use utoipa::openapi::Header;
 
         for (path, item) in &mut openapi.paths.paths {
             if ![
+                "/me/saved-messages",
                 "/me/sections",
                 "/me/channel-sections/",
                 "/me/section-channel-order",
             ]
             .iter()
             .any(|suffix| path.starts_with(&format!("/api/v1/orgs/{{org}}{suffix}")))
+                && path != "/api/v1/orgs/{org}/channels/{id}/messages/{message_id}/saved"
             {
                 continue;
             }

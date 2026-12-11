@@ -35,6 +35,7 @@ export const BUDGETS_KIB = new Map<string, number>([
   ['docs/spec/deployment.md', 58],
   ['docs/spec/dms.md', 58],
   ['docs/spec/realtime.md', 75],
+  ['docs/spec/saved.md', 3],
   ['docs/spec/sections.md', 21],
   ['docs/ui.md', 24],
   ['docs/workflow.md', 28],
