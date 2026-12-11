@@ -7,7 +7,7 @@ import { ownerCounts } from './c-reads.ts';
 import { documents, type Plan } from './plans.ts';
 import { senderStatement, begin, channel, org } from './sql.ts';
 import { cPlanFlags } from './c-plans.ts';
-import { collectLocks, type LockSample } from './c-lock-review.ts';
+import { observeLocks, type LockSample } from './c-lock-review.ts';
 
 export interface Backlog {
   headers: number;
@@ -81,9 +81,8 @@ ${wall('before_lock')}
 SELECT pg_try_advisory_xact_lock(${gcLock});
 ${wall('after_lock')}`);
       if (locked !== 't') throw new Error('GC probe did not acquire #142');
-      lockSamples.push(await collectLocks(observer));
       const suffix = visit === 0 ? 'first' : 'last';
-      const readers = [
+      const [readText, sendText, markText, result] = await observeLocks(observer, lockSamples, () => Promise.all([
         reader.query(`${wall('before')} ${begin} SET LOCAL plan_cache_mode=force_custom_plan;
 EXPLAIN (ANALYZE,TIMING OFF,BUFFERS,SETTINGS,FORMAT JSON) EXECUTE ${ownerCounts}; COMMIT; ${timeWindow}`),
         sender.query(`${wall('before')} ${begin}${senderStatement(channel, `gc-probe-${suffix}`)} COMMIT; ${timeWindow}`),
@@ -92,9 +91,8 @@ EXPLAIN (ANALYZE,BUFFERS,WAL,TIMING OFF,FORMAT JSON)
 UPDATE channel_read_positions SET read_seq=GREATEST(read_seq,initial_seq+1)
 WHERE organization_id=${org} AND channel_id=${channel} AND member_id=${memberId(0)};
 ROLLBACK; ${timeWindow}`),
-      ];
-      const sample = async () => { lockSamples.push(await collectLocks(observer)); };
-      const [result, readText, sendText, markText] = await Promise.all([gcTransaction(writer, fail, true, sample), ...readers]);
+        gcTransaction(writer, fail, true),
+      ]));
       const parse = (value: string) => {
         const data = documents(value);
         const window = data.at(-1) as Window;
@@ -123,19 +121,14 @@ ROLLBACK; ${timeWindow}`),
   return { initial, steps, issues, budget, lockSamples };
 }
 
-async function gcTransaction(writer: Session, fail: RecordFailure, started = false, sample?: () => Promise<void>) {
+async function gcTransaction(writer: Session, fail: RecordFailure, started = false) {
   const start = started ? '' : `${setScope} SET LOCAL statement_timeout='${gcHoldLimit}ms';
 ${wall('before_lock')}`;
   const commit = `
 ${wall('before_commit')} COMMIT;
 SELECT json_build_object('before',:before_lock,'after',${started ? ':after_lock' : ':before_lock'},
   'commit',:before_commit,'committed',${clockMs});`;
-  let raw: string;
-  if (sample) {
-    const rows = await writer.query(`${start}${cursorSql}`);
-    await sample();
-    raw = rows + '\n' + await writer.query(commit);
-  } else raw = await writer.query(`${start}${cursorSql}${commit}`);
+  const raw = await writer.query(`${start}${cursorSql}${commit}`);
   const [rows, bracket] = documents(raw) as [{ channel_id: string; frontier: number; snapshot_id: string }[],
     { before: number; after: number; commit: number; committed: number }];
   if (!Array.isArray(rows) || !bracket || ![bracket.before, bracket.after, bracket.commit, bracket.committed].every(Number.isFinite)
@@ -153,16 +146,10 @@ SELECT json_build_object('before',:before_lock,'after',${started ? ':after_lock'
   // Issue a terminal cursor transaction on both arms, including the switched-off control.
   const key = cursor ? `'${cursor.channel_id}'::uuid,${cursor.frontier}::bigint,'${cursor.snapshot_id}'::uuid`
     : "'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid,0::bigint,NULL::uuid";
-  const terminal = `${setScope} SET LOCAL statement_timeout='${gcHoldLimit}ms';
+  const terminalRaw = await writer.query(`${setScope} SET LOCAL statement_timeout='${gcHoldLimit}ms';
 ${wall('before_cursor')}
-SELECT coalesce(json_agg(q),'[]') FROM (${gcCall(key)}) q;`;
-  const terminalCommit = `COMMIT; SELECT json_build_object('upper',${clockMs}-:before_cursor);`;
-  let terminalRaw: string;
-  if (sample) {
-    const rows = await writer.query(terminal);
-    await sample();
-    terminalRaw = rows + '\n' + await writer.query(terminalCommit);
-  } else terminalRaw = await writer.query(terminal + terminalCommit);
+SELECT coalesce(json_agg(q),'[]') FROM (${gcCall(key)}) q;
+COMMIT; SELECT json_build_object('upper',${clockMs}-:before_cursor);`);
   const [cursorEnd, cursorHold] = documents(terminalRaw) as [unknown[], { upper: number }];
   if (!Array.isArray(cursorEnd) || !cursorHold) throw new Error('missing or invalid GC terminal transaction evidence');
   checkGcHold(cursorHold.upper, fail, { transaction: 'GC terminal cursor', cursor, cursorHold });

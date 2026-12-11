@@ -6,7 +6,7 @@ import type { Point } from './model.ts';
 import { multiSender, multiWriter, probeChannelsSql, probeLocksSql, seedControls } from './multi-channel-sql.ts';
 import { accessChannelCount, channels } from './paired-rules.ts';
 import { documents, type Plan } from './plans.ts';
-import { collectLocks, lockReviewSql, type LockSample as ReviewSample } from './c-lock-review.ts';
+import { observeLocks, lockReviewSql, type LockSample as ReviewSample } from './c-lock-review.ts';
 import { timedSender, warmSenderBaseline } from './sender-timing.ts';
 import { begin, mutation, revoke, senderStatement } from './sql.ts';
 import { captureRuntimeRole, multiSenderRoleKey, type FunctionTracking, type RuntimeRole } from './runtime-role.ts';
@@ -160,15 +160,19 @@ export async function measureMultiChannel<Evidence>(db: Database, seed: string, 
       if (!changed || !sent) throw new Error('missing ten-Channel probe queries');
       bounds?.control.stage('ten-channel-access');
       if (!waiting.has(first.fixtureIndex)) throw new Error('first sender did not overlap the access change');
-      const output = await changed;
+      const mutationFinished = changed;
+      const commit = async () => {
+        const output = await mutationFinished;
+        await writer.query('COMMIT;');
+        return output;
+      };
+      const output = await (bounds ? observeLocks(observer, reviewSamples, commit) : commit());
       const raw = bounds ? documents(output) : [JSON.parse(output)];
       const acquired = (raw.at(-1) as LockSample[]).filter(l => l.application === multiWriter && l.granted);
       if (targets.some(c => acquired.some(l => l.fixtureIndex === c.fixtureIndex) !== (c.acquisitionIndex !== null))) {
         proof?.fail?.('access change acquired an unexpected set of #135 locks', { acquired, targets, reviewSamples });
         throw new Error('access change acquired an unexpected set of #135 locks');
       }
-      if (bounds) reviewSamples.push(await collectLocks(observer));
-      await writer.query('COMMIT;');
       const latencies = await sent;
       let frontier;
       if (frontierBefore) {

@@ -27,13 +27,26 @@ const captureFile = (point: CPoint, repeat: number, side: 'a' | 'b') => `aa-${po
 
 export function requireAARehearsal(manifest: { complete: boolean; revision: string; limitsSha256: string },
     pins: { host: { platform: string }; node: string; sourceHashes: Record<string, string> },
-    metadata: { dirty: string; look: unknown }, expected: { revision: string; limitsSha256: string; node: string;
+    metadata: { dirty: string; look: unknown }, results: { complete?: unknown; rehearsal?: unknown; rehearsalGate?: unknown } | null,
+    expected: { revision: string; limitsSha256: string; node: string;
       sourceHashes: Record<string, string> }) {
   if (manifest?.complete !== true || manifest.revision !== expected.revision || manifest.limitsSha256 !== expected.limitsSha256 ||
       metadata?.dirty !== '' || metadata.look !== null || pins?.host?.platform !== 'linux' ||
       pins.node !== expected.node || !isDeepStrictEqual(pins.sourceHashes, expected.sourceHashes)) {
     throw new Error('A/A requires a complete clean Ubuntu rehearsal with matching revision, Node, limits and source pins');
   }
+  if (results?.complete !== true || results.rehearsal !== true || results.rehearsalGate !== 'pass') {
+    throw new Error('A/A requires complete rehearsal results with a passing rehearsal gate');
+  }
+}
+
+export function requireAAEvidence(evidence: unknown, revision: string) {
+  const pin = evidence as { revision?: unknown; hash?: unknown } | null | undefined;
+  if (!pin || typeof pin !== 'object' || Array.isArray(pin) || pin.revision !== revision ||
+      typeof pin.hash !== 'string' || !/^[a-f0-9]{64}$/i.test(pin.hash)) {
+    throw new Error('parent formal run requires a pinned A/A proof with matching revision and a SHA-256 hash');
+  }
+  return { revision, hash: pin.hash };
 }
 
 export function aaReadiness(report: { complete: boolean; pass: boolean; points: AARecord[] },
@@ -117,20 +130,23 @@ export async function collectAA<T>(control: CControl, io: {
     const index = matrix.findIndex(p => pointId(p) === pointId(point));
     const id = pointId(point);
     const setup = point.stratum === 'at-cutoff' ? cLimits.aa.point25Template : cPointCaps(point).setup;
-    await control.within('A/A template', setup, { phase: 'aa-template', point: id, arm: 'eager' }, () => io.build(point));
-    const pairs = [];
-    for (let repeat = 0; repeat < aaPairs; repeat++) {
-      const order = aaOrder(index, repeat);
-      const captures = new Map<'a' | 'b', T>();
-      for (const side of order) {
-        const value = await control.within('A/A read arm', cLimits.aa.readArm,
-          { phase: `aa-read-${side}`, point: id, arm: 'eager', repeat }, () => io.read(point, repeat, side));
-        captures.set(side, value);
+    try {
+      await control.within('A/A template', setup, { phase: 'aa-template', point: id, arm: 'eager' }, () => io.build(point));
+      const pairs = [];
+      for (let repeat = 0; repeat < aaPairs; repeat++) {
+        const order = aaOrder(index, repeat);
+        const captures = new Map<'a' | 'b', T>();
+        for (const side of order) {
+          const value = await control.within('A/A read arm', cLimits.aa.readArm,
+            { phase: `aa-read-${side}`, point: id, arm: 'eager', repeat }, () => io.read(point, repeat, side));
+          captures.set(side, value);
+        }
+        pairs.push({ repeat, order, a: captures.get('a')!, b: captures.get('b')! });
       }
-      pairs.push({ repeat, order, a: captures.get('a')!, b: captures.get('b')! });
+      io.finish(point, index, pairs);
+    } finally {
+      io.drop();
     }
-    io.finish(point, index, pairs);
-    io.drop();
   }
 }
 
@@ -139,10 +155,12 @@ export async function runAA(db: Database, sql: CReadSql, control: CControl,
   const template = 'c_aa_template';
   const clone = 'c_aa_read';
   const results: AARecord[] = [];
+  let templateCreated = false;
   await collectAA(control, {
     async build(point) {
       check();
       db.clone(template, 'c_base');
+      templateCreated = true;
       db.sql(cFixture(point), template);
       const writer = db.open(template);
       try {
@@ -187,7 +205,10 @@ export async function runAA(db: Database, sql: CReadSql, control: CControl,
       save('aa.json', { complete: results.length === aaPoints.length, points: results,
         pass: results.length === aaPoints.length && results.every(result => result.score.pass) });
     },
-    drop: () => db.drop(template),
+    drop() {
+      if (templateCreated) db.drop(template);
+      templateCreated = false;
+    },
   });
   return results.map(record => record.score);
 }

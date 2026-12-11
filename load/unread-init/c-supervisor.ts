@@ -151,8 +151,8 @@ export async function superviseC(capture: Capture, argv: string[], sessionMs: nu
         }
       });
       void exit.then(() => {
-        if (check()) stop(exitCode !== undefined && code === 0 ? { outcome: 'completed' }
-          : { outcome: 'error', error: `capture worker exited with status ${code}` });
+        if (check()) stop(exitCode === 0 && code === 0 ? { outcome: 'completed' }
+          : { outcome: 'error', error: `capture worker exited with status ${code} (reported ${exitCode ?? 'no status'})` });
       });
       arm();
       if (check()) send({ capture });
@@ -224,7 +224,7 @@ export async function superviseC(capture: Capture, argv: string[], sessionMs: nu
     await save('manifest.json', { ...manifest(), ...result, complete, outcome, validFailure, cleanup,
       evaluation: evaluation(outcome, result?.error ?? cleanup.error),
       ...(complete ? { disposition: undefined } : outcome === 'fail' ? { disposition: 'reject' } : {}) });
-    return complete ? exitCode ?? 0 : 1;
+    return complete ? 0 : 1;
   } finally {
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', interrupt);

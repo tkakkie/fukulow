@@ -49,6 +49,7 @@ export async function measureLifecycle(db: Database, seed: string, p: CPoint, en
   let writer = db.open(name);
   let observer = db.open(name, 'postgres');
   const gcPlanClone = 'c_gc_nested_plans';
+  let gcPlanCloned = false;
   const maintenanceSessions: Session[] = [];
   try {
     const state = switchState(db, name, enabled);
@@ -109,6 +110,7 @@ COMMIT;`));
     await Promise.allSettled([writer.close(), observer.close()]);
     control.stage('gc-nested-plan-clone');
     db.clone(gcPlanClone, name);
+    gcPlanCloned = true;
     writer = db.open(name);
     observer = db.open(name, 'postgres');
     const vacuum = db.open(name, 'postgres');
@@ -158,6 +160,10 @@ COMMIT;`));
     control.stage('lifecycle-cleanup');
     await writer.close();
     await Promise.allSettled([observer, ...maintenanceSessions].map(s => s.close()));
-    db.drop(name);
+    try {
+      if (gcPlanCloned) db.drop(gcPlanClone);
+    } finally {
+      db.drop(name);
+    }
   }
 }

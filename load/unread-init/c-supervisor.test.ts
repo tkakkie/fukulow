@@ -143,6 +143,23 @@ test('a worker completion IPC cannot promote missing output to complete', async 
   assert.match(report.evaluation.reason, /cannot finalize results/);
 });
 
+for (const [mode, childEntry, exit] of [
+  ['collector-exit', new URL('./fixtures/failed-c-worker.ts', import.meta.url), 1],
+  ['failed-report', entry, 0],
+] as const) {
+  test(`a nonzero collection status leaves the run incomplete (${mode})`, async t => {
+    const { capture, read } = sandbox(t);
+    const events: string[] = [];
+    assert.equal(await superviseC(capture, [mode, 'writer', '3000'], 20_000, 7000, null,
+      { ...fakeCleanup(events), entry: childEntry }), 1);
+    const report = JSON.parse(read('manifest.json'));
+    assert.equal(report.complete, false);
+    assert.equal(report.error, `capture worker exited with status ${exit} (reported 1)`);
+    assert.equal(JSON.parse(read('results.json')).complete, false);
+    assert.deepEqual(events, ['cancel owned-container', 'remove owned-container']);
+  });
+}
+
 test('a completed rendezvous leaves the measured wait within the arm cap', async t => {
   const { capture, read } = sandbox(t);
   const events: string[] = [];

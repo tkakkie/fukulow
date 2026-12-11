@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { aaPairs, aaPoints, aaReadiness, aaScore, collectAA, requireAARehearsal } from './c-aa.ts';
+import { aaPairs, aaPoints, aaReadiness, aaScore, collectAA, requireAAEvidence, requireAARehearsal } from './c-aa.ts';
 import { noControl } from './c-control.ts';
 import { cMatrix, pointId } from './c-fixture.ts';
 import { cLimits } from './c-limits.ts';
@@ -73,6 +73,17 @@ test('A/A readiness requires the strict absolute median order delta for both med
   assert.equal(aaScore(point, index, tail).cells[0].p95.pass, false);
 });
 
+test('A/A drops its template if a read fails', async () => {
+  const events: string[] = [];
+  await assert.rejects(collectAA(noControl, {
+    async build() { events.push('build'); },
+    async read() { events.push('read'); throw new Error('read failed'); },
+    finish() { assert.fail('incomplete A/A finished'); },
+    drop() { events.push('drop'); },
+  }), /read failed/);
+  assert.deepEqual(events, ['build', 'read', 'drop']);
+});
+
 test('A/A admission refuses incomplete, reordered, failed, or altered control evidence', () => {
   const points = aaPoints.map(point => {
     const pairs = pairsFor(point);
@@ -104,9 +115,24 @@ test('formal A/A admission checks exact evidence pins and requires a clean Ubunt
   const manifest = { complete: true, revision: 'fixture-sha', limitsSha256: 'limits' };
   const pins = { host: { platform: 'linux' }, node: 'v26.13.1', sourceHashes: { 'c-aa.ts': 'runner' } };
   const metadata = { dirty: '', look: null };
+  const results = { complete: true, rehearsal: true, rehearsalGate: 'pass' };
   const expected = { ...manifest, ...pins };
-  requireAARehearsal(manifest, pins, metadata, expected);
-  assert.throws(() => requireAARehearsal(manifest, { ...pins, host: { platform: 'darwin' } }, metadata, expected), /Ubuntu rehearsal/);
-  assert.throws(() => requireAARehearsal({ ...manifest, revision: 'other' }, pins, metadata, expected), /matching revision/);
-  assert.throws(() => requireAARehearsal(manifest, pins, { ...metadata, dirty: ' M runner.ts' }, expected), /clean Ubuntu/);
+  requireAARehearsal(manifest, pins, metadata, results, expected);
+  assert.throws(() => requireAARehearsal(manifest, { ...pins, host: { platform: 'darwin' } }, metadata, results, expected), /Ubuntu rehearsal/);
+  assert.throws(() => requireAARehearsal({ ...manifest, revision: 'other' }, pins, metadata, results, expected), /matching revision/);
+  assert.throws(() => requireAARehearsal(manifest, pins, { ...metadata, dirty: ' M runner.ts' }, results, expected), /clean Ubuntu/);
+  for (const invalid of [null, {}, { ...results, complete: false }, { ...results, complete: 1 },
+    { ...results, rehearsal: false }, { ...results, rehearsal: 'true' }, { ...results, rehearsalGate: undefined },
+    { ...results, rehearsalGate: 'inconclusive' }, { ...results, rehearsalGate: 'fail' }]) {
+    assert.throws(() => requireAARehearsal(manifest, pins, metadata, invalid, expected), /passing rehearsal gate/);
+  }
+});
+
+test('extension A/A admission requires a SHA-256 pin for the current revision', () => {
+  const valid = { revision: 'fixture-sha', hash: 'a1'.repeat(32) };
+  assert.deepEqual(requireAAEvidence(valid, valid.revision), valid);
+  for (const invalid of [undefined, null, true, 'proof', [], {}, { hash: valid.hash }, { ...valid, revision: 'other' },
+    { ...valid, hash: 1 }, { ...valid, hash: 'a'.repeat(63) }, { ...valid, hash: 'a'.repeat(65) }, { ...valid, hash: 'g'.repeat(64) }]) {
+    assert.throws(() => requireAAEvidence(invalid, valid.revision), /pinned A\/A proof with matching revision and a SHA-256 hash/);
+  }
 });

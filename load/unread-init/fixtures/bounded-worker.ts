@@ -67,7 +67,7 @@ process.once('message', async ({ capture }: { capture: Capture }) => {
       });
     });
     if (mode !== 'missing-output') writeFileSync(join(capture.out, 'results.pending.json'), '{"complete":true}');
-    process.send?.({ type: 'done', exitCode: 0 } satisfies Update, () => process.exit(0));
+    process.send?.({ type: 'done', exitCode: mode === 'failed-report' ? 1 : 0 } satisfies Update, () => process.exit(0));
   } catch (error) {
     process.send?.({ type: 'failure', error: String(error) } satisfies Update, () => process.exit(1));
   }

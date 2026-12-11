@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { gzipSync } from 'node:zlib';
-import { aaReadiness, requireAARehearsal, runAA } from './c-aa.ts';
+import { aaReadiness, requireAAEvidence, requireAARehearsal, runAA } from './c-aa.ts';
 import { costLabel, costReport } from './c-cost-report.ts';
 import { costTrial, type CostTrial } from './c-cost-trial.ts';
 import { restoreExtension, type CResults } from './c-extension.ts';
@@ -80,23 +80,26 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
       .map(f => `load/unread-init/${f}`).concat('load/compose.yml', 'deploy/db-roles.sql', 'load/reactions-629/ubuntu-claim.ts',
         'load/launcher/host-busy.ts', 'load/reactions-629/bounded-exec.ts');
     const sourceHashes = Object.fromEntries(sourceFiles.map(f => [f, sha256(readFileSync(f))]));
-    let aaEvidence: unknown = extension && (extension.pins as { aaEvidence?: unknown }).aaEvidence;
-    if (extension && !aaEvidence) return withhold('parent formal run has no pinned A/A proof');
-    if (look && !extension) {
+    let aaEvidence: ReturnType<typeof requireAAEvidence> | undefined;
+    if (look) {
       control.stage('aa-admission');
-      const dir = args['rehearsal-evidence'];
-      if (!dir) return withhold('formal collection requires --rehearsal-evidence with passing A/A');
       try {
-        const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
-        const pins = JSON.parse(readFileSync(join(dir, 'pins.json'), 'utf8'));
-        const metadata = JSON.parse(readFileSync(join(dir, 'metadata.json'), 'utf8'));
-        requireAARehearsal(manifest, pins, metadata, { revision, limitsSha256: cLimitPins.limitsSha256,
-          node: process.version, sourceHashes });
-        const artifact = readFileSync(join(dir, 'aa.json'), 'utf8');
-        const reason = aaReadiness(JSON.parse(artifact), (file, hash) => sha256(readFileSync(join(dir, file))) === hash);
-        if (reason) throw new Error(reason);
-        aaEvidence = { revision, hash: sha256(artifact) };
-        write('aa.json', artifact);
+        if (extension) {
+          aaEvidence = requireAAEvidence(extension.pins.aaEvidence, revision);
+        } else {
+          const dir = args['rehearsal-evidence'];
+          if (!dir) throw new Error('formal collection requires --rehearsal-evidence with passing A/A');
+          const read = (file: string) => readFileSync(join(dir, file), 'utf8');
+          requireAARehearsal(JSON.parse(read('manifest.json')), JSON.parse(read('pins.json')),
+            JSON.parse(read('metadata.json')), JSON.parse(read('results.json')), {
+              revision, limitsSha256: cLimitPins.limitsSha256, node: process.version, sourceHashes,
+            });
+          const artifact = read('aa.json');
+          const reason = aaReadiness(JSON.parse(artifact), (file, hash) => sha256(readFileSync(join(dir, file))) === hash);
+          if (reason) throw new Error(reason);
+          aaEvidence = { revision, hash: sha256(artifact) };
+          write('aa.json', artifact);
+        }
       } catch (error) {
         return withhold(`A/A admission evidence unavailable: ${String(error)}`);
       }
@@ -308,10 +311,11 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
           ...(score.lifecycle?.overlap.verdict === 'inconclusive' ? [score.lifecycle.overlap.reason] : []),
         ]),
       ];
-      save('results.pending.json', { ...results, complete: true, verdict, rustGate, rehearsalGate,
+      const complete = verdict !== 'fail' && (!rehearsal || rehearsalGate === 'pass');
+      save(complete ? 'results.pending.json' : 'results.json', { ...results, complete, verdict, rustGate, rehearsalGate,
         evaluation: { status: 'NOT EVALUATED', reasons } });
       console.log(`${label} · ${rehearsalGate ?? verdict} · ${join(out, 'results.json')}`);
-      if (verdict === 'fail' || rehearsal && rehearsalGate !== 'pass') process.exitCode = 1;
+      if (!complete) process.exitCode = 1;
     }
   } catch (error) {
     if (cost) save('failure.json', { label, error: String(error) });

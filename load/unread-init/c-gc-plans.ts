@@ -79,6 +79,5 @@ SELECT coalesce(json_agg(q),'[]') FROM (${gcCall(cursor)}) q; COMMIT;`));
     return { role, visits, log: writer.stderr };
   } finally {
     await writer.close();
-    db.drop(name);
   }
 }

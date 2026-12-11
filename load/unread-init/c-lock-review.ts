@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import type { RecordFailure } from './c-fail-fast.ts';
 import { multiSender, multiWriter } from './multi-channel-sql.ts';
 import { accessChannelCount, channels } from './paired-rules.ts';
@@ -34,8 +35,24 @@ SELECT json_build_object('at',extract(epoch FROM clock_timestamp())*1000,
   'activity',(SELECT coalesce(json_agg(a),'[]') FROM activity a),
   'locks',(SELECT coalesce(json_agg(l),'[]') FROM locks l));`;
 
-export const collectLocks = async (observer: Pick<Session, 'query'>) =>
-  JSON.parse(await observer.query(lockReviewSql)) as LockSample;
+export async function observeLocks<T>(observer: Pick<Session, 'query'>, samples: LockSample[], work: () => Promise<T>,
+    onSample?: (sample: LockSample) => void) {
+  let finished = false;
+  const collect = async () => {
+    while (!finished) {
+      const sample = JSON.parse(await observer.query(lockReviewSql)) as LockSample;
+      samples.push(sample);
+      onSample?.(sample);
+      if (!finished) await delay(10);
+    }
+  };
+  const measure = async () => {
+    try { return await work(); }
+    finally { finished = true; }
+  };
+  const [, result] = await Promise.all([collect(), measure()]);
+  return result;
+}
 const writeBlockingModes = new Set(['ShareLock', 'ShareRowExclusiveLock', 'ExclusiveLock', 'AccessExclusiveLock']);
 
 export function reviewLocks(samples: LockSample[], point: Point, probe: 'single' | 'ten' | 'gc',
