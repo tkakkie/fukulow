@@ -157,6 +157,7 @@
   let entryPositionAbandoned = $state(false)
   let scrolledFirstUnreadId = $state<string | null>(null)
   let scrolledFirstUnreadSeq = $state<number | null>(null)
+  let scrolledFirstUnreadBoundary = $state<number | null>(null)
   const entry = $derived(uState?.entry?.scope.topicId === currentTopicId ? uState.entry : null)
   const uGeneration = $derived(uState?.generation ?? null)
   const entryId = $derived(entry?.id ?? null)
@@ -171,12 +172,16 @@
         (entry.needsOlder || (entry.firstUnread !== null && !hasFirstUnreadInView && scrolledFirstUnreadId !== entry.firstUnread.id)),
     ),
   )
+  const hasVisitMarker = $derived(
+    scrolledFirstUnreadId !== null && scrolledFirstUnreadBoundary !== null,
+  )
   const firstUnreadMessageId = $derived(
     !search && !skipUnreadVisit && !entryPositionAbandoned && entry &&
-      entry.boundary !== null &&
-      (entry.unreadAtEntry ?? 0) > 0 &&
-      !needsOlderUnreadPage &&
-      (entry.firstUnread || scrolledFirstUnreadId)
+      (hasVisitMarker ||
+        (entry.boundary !== null &&
+          (entry.unreadAtEntry ?? 0) > 0 &&
+          !needsOlderUnreadPage &&
+          entry.firstUnread !== null))
       ? (scrolledFirstUnreadId ?? entry.firstUnread?.id ?? null)
       : null,
   )
@@ -246,15 +251,17 @@
   let enteredTarget = false
   const topicStopped = $derived(Boolean(uState?.stopped || topicScope?.stopped))
   const focusableMessageIds = $derived(view.messages.map((m) => m.id))
+  const visitBoundary = $derived(scrolledFirstUnreadBoundary ?? entry?.boundary ?? null)
   const firstUnreadAnchor = $derived<FirstUnreadAnchor | null>(
-    firstUnreadMessageId !== null && entry && entry.boundary !== null
+    firstUnreadMessageId !== null && entry && visitBoundary !== null
       ? {
           id: firstUnreadMessageId,
           createdSeq: scrolledFirstUnreadSeq ?? entry.firstUnread?.created_seq ?? null,
-          boundary: entry.boundary,
+          boundary: visitBoundary,
         }
       : null,
   )
+  const retainedFloor = $derived(search ? null : (view.before ?? null))
   let mountedIds = $state<string[]>([])
   const rovingRowId = $derived(resolveRovingMessageId(focusableMessageIds.filter(id => mountedIds.includes(id)), activeRowId))
 
@@ -333,6 +340,7 @@
     isActive: () => firstUnreadJumpActive,
     getAnchor: () => firstUnreadAnchor,
     getRows: () => view.messages,
+    getRetainedFloor: () => retainedFloor,
     getAllRowIds: () => focusableMessageIds,
     getMountedIds: () => mountedIds,
     getScrollEl: () => scrollEl,
@@ -340,7 +348,7 @@
     hasOlder: () => view.hasMore,
     hasOlderError: () => view.error,
     captureAnchor: captureCurrentAnchor,
-    loadOlder: () => topics.loadTopic(topicId),
+    loadOlder: (loadOptions) => topics.loadTopic(topicId, loadOptions),
     setActiveRowId: (id) => {
       activeRowId = id
     },
@@ -370,6 +378,7 @@
     void firstUnreadJumpActive
     void firstUnreadAnchor
     void view.messages
+    void retainedFloor
     void focusableMessageIds
     void mountedIds
     void view.hasMore
@@ -514,6 +523,7 @@
       anchor: firstUnreadAnchor,
       rows: view.messages,
       hasOlder: view.hasMore,
+      retainedFloor,
     }),
   )
   const displayFirstUnreadId = $derived(
@@ -541,6 +551,7 @@
       initialScrollApplied = false
       scrolledFirstUnreadId = null
       scrolledFirstUnreadSeq = null
+      scrolledFirstUnreadBoundary = null
       entryPositionAbandoned = false
       pendingScrollAction = null
     }
@@ -613,6 +624,7 @@
             entry?.firstUnread?.id === targetFirstUnreadId
               ? entry.firstUnread.created_seq
               : (view.messages.find((m) => m.id === targetFirstUnreadId)?.created_seq ?? null)
+          scrolledFirstUnreadBoundary = entry?.boundary ?? null
         }
         if (deferred.action === 'scroll_bottom' || deferred.action === 'scroll_first_unread') {
           // Opening at the bottom ends this visit's wait, so a boundary resolving later neither marks nor moves it (`docs/ui.md` §8).

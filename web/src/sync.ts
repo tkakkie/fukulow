@@ -71,10 +71,16 @@ export type PendingMessageState = {
 export type TimelineState = {
   status: 'loading' | 'ready' | 'unavailable' | 'error'
   messages: Message[]
+  oldestSeq?: number | null
   pending: PendingMessageState[]
   hasOlder: boolean
   loadingOlder: boolean
   olderError: boolean
+}
+
+export type LoadOlderOptions = {
+  readonly shouldPublishError?: () => boolean
+  readonly joinInFlight?: boolean
 }
 
 type SyncListener = (changedChannels: ReadonlySet<string>, records?: ReadonlyMap<string, Message[]>,
@@ -118,6 +124,8 @@ export function createSync(options: SyncOptions) {
   const channelListeners = new Map<string, Set<() => void>>()
   const timelines = new Map<string, ReturnType<typeof timeline>>()
   const olderErrors = new Set<string>()
+  const olderErrorGuards = new Map<number, () => boolean>()
+  const olderLoads = new Map<string, Promise<void>>()
   const pendingTopics = new Map<string, string>()
   const composerDrafts = createComposerDrafts({
     organizationId: options.organizationId,
@@ -207,14 +215,21 @@ export function createSync(options: SyncOptions) {
       clearMessageFormatCache()
       for (const channel of olderErrors) extraChanged.add(channel)
       olderErrors.clear()
+      olderErrorGuards.clear()
+      olderLoads.clear()
       pendingTopics.clear()
       notifyChangedComposers = composerDrafts.resetSession(input.type === 'stop' ? 'stop' : 'start')
     } else {
+      if (input.type === 'history_result' || input.type === 'drop_request') {
+        olderErrorGuards.delete(input.request)
+      }
       if (input.type === 'history_failed') {
         const req = previousRequest
+        const guard = olderErrorGuards.get(input.request)
+        olderErrorGuards.delete(input.request)
         if (req?.type === 'history' && req.page === 'before' && !req.stale) {
           const next = state.channels[req.channel]
-          if (state.running && next && next.state !== 'unavailable' && putOlderError(req.channel, true)) {
+          if (guard?.() !== false && state.running && next && next.state !== 'unavailable' && putOlderError(req.channel, true)) {
             extraChanged.add(req.channel)
           }
         }
@@ -569,6 +584,7 @@ export function createSync(options: SyncOptions) {
           // Content visibility depends on the base; subscription confirmation drives the separate live indicator.
           status: c?.state === 'unavailable' ? 'unavailable' : c?.historyError ? 'error' : c && c.cursor !== null ? 'ready' : 'loading',
           messages: revoked ? [] : (c?.messages ?? []).filter(message => !message.deleted),
+          oldestSeq: revoked ? null : (c?.messages[0]?.created_seq ?? null),
           pending: (c?.pending ?? []).map(p => ({
             clientMessageId: p.clientMessageId,
             body: p.body,
@@ -601,7 +617,24 @@ export function createSync(options: SyncOptions) {
         }
       },
       loadLatest: () => channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'refresh', channel }),
-      loadOlder: () => channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'load_older', channel }),
+      loadOlder: (loadOptions?: LoadOlderOptions) => {
+        if (channelAccess.isRevoked(channel)) return Promise.resolve()
+        const existing = olderLoads.get(channel)
+        if (loadOptions?.joinInFlight && existing) return existing
+        const run = dispatch({ type: 'load_older', channel }, result => {
+          if (!loadOptions?.shouldPublishError) return
+          const historyEffect = result.effects.find(
+            (e): e is Extract<Effect, { type: 'fetch_history' }> =>
+              e.type === 'fetch_history' && e.channel === channel && e.page === 'before',
+          )
+          if (historyEffect) olderErrorGuards.set(historyEffect.id, loadOptions.shouldPublishError)
+        })
+        if (state.channels[channel]?.older !== undefined) {
+          olderLoads.set(channel, run)
+          void run.finally(() => { if (olderLoads.get(channel) === run) olderLoads.delete(channel) })
+        }
+        return run
+      },
       setDraft: (draft: string) => composerDrafts.setDraft(channelTarget, draft),
       setTopicDraft: (topicDraft: string) => composerDrafts.setTopicDraft(channel, topicDraft),
       ...draftSubmitters(channelTarget, () => {

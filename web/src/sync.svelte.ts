@@ -80,7 +80,7 @@ function channelAdapter(sync: Sync, channel: string) {
       return sync.channelAccess.isRevoked(channel)
     },
     loadLatest: () => timeline.loadLatest(),
-    loadOlder: () => timeline.loadOlder(),
+    loadOlder: (options?: { readonly shouldPublishError?: () => boolean; readonly joinInFlight?: boolean }) => timeline.loadOlder(options),
     setDraft: (draft: string) => timeline.setDraft(draft),
     setTopicDraft: (topicDraft: string) => timeline.setTopicDraft(topicDraft),
     submit: () => timeline.submit(),

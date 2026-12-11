@@ -24,6 +24,7 @@ export type FirstUnreadTargetInput = {
   readonly anchor: FirstUnreadAnchor | null
   readonly rows: readonly FirstUnreadRow[]
   readonly hasOlder: boolean
+  readonly retainedFloor?: number | null
 }
 
 /**
@@ -32,10 +33,10 @@ export type FirstUnreadTargetInput = {
  * - If the original target is deleted (tombstone) or absent while the retained window covers its
  *   position (or no older history exists), falls through to the first remaining confirmed row
  *   after the marker boundary, or `'none'` if none remain.
- * - If the original target is older than retained rows and `hasOlder` is true, reports `'evicted'`.
+ * - If the original target is older than the retained window floor and `hasOlder` is true, reports `'evicted'`.
  */
 export function resolveFirstUnreadTarget(input: FirstUnreadTargetInput): FirstUnreadTarget {
-  const { active, anchor, rows, hasOlder } = input
+  const { active, anchor, rows, hasOlder, retainedFloor } = input
   if (!active || !anchor) return { status: 'none' }
 
   const { id: anchorId, createdSeq: anchorSeq, boundary } = anchor
@@ -45,12 +46,16 @@ export function resolveFirstUnreadTarget(input: FirstUnreadTargetInput): FirstUn
   }
 
   const firstRetainedSeq = rows[0]?.created_seq ?? null
+  const floorSeq =
+    retainedFloor != null && firstRetainedSeq !== null
+      ? Math.min(retainedFloor, firstRetainedSeq)
+      : (retainedFloor ?? firstRetainedSeq)
   const boundarySeq = anchorSeq ?? boundary
   const evictedOlder =
     !exact &&
     hasOlder &&
-    (firstRetainedSeq === null ||
-      (anchorSeq !== null ? firstRetainedSeq > anchorSeq : firstRetainedSeq > boundary))
+    (floorSeq === null ||
+      (anchorSeq !== null ? floorSeq > anchorSeq : floorSeq > boundary))
   if (evictedOlder) {
     return { status: 'evicted', direction: 'up' }
   }
@@ -127,12 +132,18 @@ export type FirstUnreadRowWindow = {
   ): Promise<void>
 }
 
+export type FirstUnreadLoadOlderOptions = {
+  readonly shouldPublishError: () => boolean
+  readonly joinInFlight: boolean
+}
+
 export type FirstUnreadJumpControllerOptions = {
   readonly viewport: ViewportController
   readonly getVisitKey: () => string | symbol | null
   readonly isActive: () => boolean
   readonly getAnchor: () => FirstUnreadAnchor | null
   readonly getRows: () => readonly FirstUnreadRow[]
+  readonly getRetainedFloor?: () => number | null
   readonly getAllRowIds: () => readonly string[]
   readonly getMountedIds: () => readonly string[]
   readonly getScrollEl: () => HTMLElement | null
@@ -140,7 +151,7 @@ export type FirstUnreadJumpControllerOptions = {
   readonly hasOlder: () => boolean
   readonly hasOlderError: () => boolean
   readonly captureAnchor: () => void
-  readonly loadOlder: () => Promise<unknown>
+  readonly loadOlder: (options?: FirstUnreadLoadOlderOptions) => Promise<unknown>
   readonly setActiveRowId: (id: string) => void
   readonly afterUpdate: () => Promise<void>
 }
@@ -160,6 +171,9 @@ export function createFirstUnreadJumpController(options: FirstUnreadJumpControll
   let activationToken = 0
   let destroyed = false
   let lastVisitKey: string | symbol | null = null
+  let activeTicket: ViewportTicket | null = null
+  let activeJumpVisitKey: string | symbol | null = null
+  let inFlightLoad: { visitKey: string | symbol; promise: Promise<unknown> } | null = null
   let view: FirstUnreadJumpView = {
     direction: null,
     targetMessageId: null,
@@ -177,11 +191,16 @@ export function createFirstUnreadJumpController(options: FirstUnreadJumpControll
       anchor: options.getAnchor(),
       rows: options.getRows(),
       hasOlder: options.hasOlder(),
+      retainedFloor: options.getRetainedFloor?.() ?? null,
     })
   }
 
   function cancel(): void {
     activationToken++
+    activeJumpVisitKey = null
+    const ticket = activeTicket
+    activeTicket = null
+    if (ticket) options.viewport.cancelNavigation(ticket)
   }
 
   function refresh(): FirstUnreadJumpView {
@@ -225,6 +244,8 @@ export function createFirstUnreadJumpController(options: FirstUnreadJumpControll
 
     const token = ++activationToken
     const ticket = options.viewport.beginNavigation()
+    activeTicket = ticket
+    activeJumpVisitKey = visitKey
     const isCurrent = (): boolean =>
       !destroyed &&
       token === activationToken &&
@@ -232,49 +253,77 @@ export function createFirstUnreadJumpController(options: FirstUnreadJumpControll
       options.isActive() &&
       options.viewport.isCurrent(ticket)
 
-    let target: FirstUnreadTarget = initialTarget
-    while (target.status === 'evicted') {
+    try {
+      let target: FirstUnreadTarget = initialTarget
+      while (target.status === 'evicted') {
+        if (!isCurrent()) return false
+        const prevRows = options.getRows()
+        const prevMinSeq = prevRows[0]?.created_seq ?? null
+        const prevCount = prevRows.length
+        const prevFloor = options.getRetainedFloor?.() ?? prevMinSeq
+        options.captureAnchor()
+        try {
+          let loadPromise: Promise<unknown>
+          if (inFlightLoad && inFlightLoad.visitKey === visitKey) {
+            loadPromise = inFlightLoad.promise
+          } else {
+            const loadVisitKey = visitKey
+            const shouldPublishError = (): boolean =>
+              !destroyed &&
+              activeJumpVisitKey === loadVisitKey &&
+              options.getVisitKey() === loadVisitKey &&
+              options.isActive() &&
+              activeTicket !== null &&
+              options.viewport.isCurrent(activeTicket)
+            loadPromise = Promise.resolve(
+              options.loadOlder({ shouldPublishError, joinInFlight: true }),
+            )
+            const entry = { visitKey: loadVisitKey, promise: loadPromise }
+            inFlightLoad = entry
+            void loadPromise.finally(() => {
+              if (inFlightLoad === entry) inFlightLoad = null
+            })
+          }
+          await loadPromise
+        } catch {
+          return false
+        }
+        await options.afterUpdate()
+        if (!isCurrent()) return false
+        if (options.hasOlderError()) {
+          refresh()
+          return false
+        }
+        target = resolveCurrentTarget()
+        if (target.status !== 'evicted') break
+        const nextRows = options.getRows()
+        const nextMinSeq = nextRows[0]?.created_seq ?? null
+        const nextFloor = options.getRetainedFloor?.() ?? nextMinSeq
+        if (nextMinSeq === prevMinSeq && nextRows.length === prevCount && nextFloor === prevFloor) {
+          refresh()
+          return false
+        }
+      }
+
       if (!isCurrent()) return false
-      const prevRows = options.getRows()
-      const prevMinSeq = prevRows[0]?.created_seq ?? null
-      const prevCount = prevRows.length
-      options.captureAnchor()
-      try {
-        await options.loadOlder()
-      } catch {
+      if (target.status !== 'retained') {
+        refresh()
         return false
       }
+
+      options.setActiveRowId(target.messageId)
       await options.afterUpdate()
       if (!isCurrent()) return false
-      if (options.hasOlderError()) {
-        refresh()
-        return false
-      }
-      target = resolveCurrentTarget()
-      if (target.status !== 'evicted') break
-      const nextRows = options.getRows()
-      const nextMinSeq = nextRows[0]?.created_seq ?? null
-      if (nextMinSeq === prevMinSeq && nextRows.length === prevCount) {
-        refresh()
-        return false
-      }
-    }
 
-    if (!isCurrent()) return false
-    if (target.status !== 'retained') {
+      await options.getRowWindow()?.reveal(target.messageId, true, 'marker', ticket)
+      if (!isCurrent()) return false
+
       refresh()
-      return false
+      return true
+    } finally {
+      if (activeTicket === ticket) activeTicket = null
+      if (token === activationToken) activeJumpVisitKey = null
     }
-
-    options.setActiveRowId(target.messageId)
-    await options.afterUpdate()
-    if (!isCurrent()) return false
-
-    await options.getRowWindow()?.reveal(target.messageId, true, 'marker', ticket)
-    if (!isCurrent()) return false
-
-    refresh()
-    return true
   }
 
   function destroy(): void {

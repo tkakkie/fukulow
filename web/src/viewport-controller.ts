@@ -169,6 +169,11 @@ export function createViewportController(options: ViewportOptions = {}) {
     return ticket
   }
 
+  function cancelNavigation(ticket: ViewportTicket): void {
+    if (!isCurrent(ticket)) return
+    advanceIntent(false)
+  }
+
   function canWrite(ticket: ViewportTicket): boolean {
     return isCurrent(ticket) && displayed
   }
@@ -265,6 +270,7 @@ export function createViewportController(options: ViewportOptions = {}) {
     isCurrent,
     canWrite,
     beginNavigation,
+    cancelNavigation,
     beginLayout,
     write,
     placeFirstUnread(ticket: ViewportTicket, top: number): boolean {

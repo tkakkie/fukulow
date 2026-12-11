@@ -664,4 +664,407 @@ describe('Timeline, TopicView and ReplyPanel first-unread jump behaviour (#1586)
       session.close()
     }
   })
+
+  it('cancelled evicted jump does not publish history error into a later visit of the same Channel, while non-jump history errors still publish', async () => {
+    const olderMessages = Array.from({ length: 6 }, (_, i) => ({
+      ...record(i + 1, 'c1'),
+      sender: 'other',
+      body: `old ${i + 1}`,
+    }))
+    const newerMessages = Array.from({ length: 6 }, (_, i) => ({
+      ...record(i + 7, 'c1'),
+      sender: 'other',
+      body: `new ${i + 7}`,
+    }))
+    const allMessages = [...olderMessages, ...newerMessages]
+    const history_generation = allMessages[0].history_generation
+
+    const net = fakeNetwork()
+    let holdNextOlder = false
+    let failNonJumpOlder = false
+    let resolveHeldOlder!: (value: unknown) => void
+    const baseOptions = net.options('me')
+    const customTopicsApi = {
+      ...baseOptions.topicsApi!,
+      async listTimeline(_channelId: string, query?: { before_position?: number }) {
+        if (query?.before_position !== undefined) {
+          if (holdNextOlder) {
+            holdNextOlder = false
+            return await new Promise<never>((resolve) => {
+              resolveHeldOlder = resolve as (value: unknown) => void
+            })
+          }
+          if (failNonJumpOlder) {
+            return { ok: false as const, kind: 'http' as const, status: 500, error: 'internal_error' }
+          }
+          const older = allMessages.filter((m) => m.created_seq < query.before_position!)
+          return ok({
+            authors: { identities: [] },
+            history_generation,
+            as_of_seq: 12,
+            observed_seq: 12,
+            has_more: false,
+            items: older.map((message) => ({ kind: 'message' as const, message })),
+          })
+        }
+        return ok({
+          authors: { identities: [] },
+          history_generation,
+          as_of_seq: 12,
+          observed_seq: 12,
+          has_more: true,
+          items: newerMessages.map((message) => ({ kind: 'message' as const, message })),
+        })
+      },
+    }
+    net.pages.c1 = ok({ history_generation, as_of_seq: 12, observed_seq: 12, messages: newerMessages, has_more: true })
+    net.unreadChannels.c1 = {
+      ...channel('c1', 'general'),
+      history_generation,
+      as_of_seq: 12,
+      read_seq: 2,
+      unread_count: 10,
+      main_unread_count: 10,
+      mention_unread_count: 0,
+      main_mention_unread_count: 0,
+    }
+
+    const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...baseOptions, topicsApi: customTopicsApi })
+    net.lists[0].resolve(ok({ history_generation, channels: [channel('c1', 'general')] }))
+    net.socket.onReady()
+    await settle()
+    await session.sync.watch('c1')
+    net.subscribed('c1', 12)
+    await settle()
+
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const ch = syncAdapter(session.sync).channel('c1')
+    const topics = topicsAdapter(session.topics, 'c1')
+    const unread = unreadAdapter(session.unread, 'c1')
+    const inst1 = mount(Timeline, {
+      target: host as unknown as Element,
+      props: { channel: ch, topics, unread, channelId: 'c1', selfId: 'me' },
+    })
+    let inst2: ReturnType<typeof mount> | null = null
+    try {
+      await settle()
+      await flushFrames(3)
+
+      // Evict older rows while visit stays open
+      await session.topics.loadMainLatest('c1')
+      await settle()
+      const scroll1 = host.querySelector('.timeline-scroll')!
+      setRowGeometry(scroll1 as never, 6)
+      scroll1.scrollTop = 160
+      scroll1.dispatchEvent(new MiniDomEvent('scroll'))
+      await flushFrames(2)
+      expect(buttonsByText(host, '最初の未読へ ↑')).toHaveLength(1)
+
+      // Start evicted jump; hold its older-page request
+      holdNextOlder = true
+      buttonsByText(host, '最初の未読へ ↑')[0].dispatchEvent(new MiniDomEvent('click', { bubbles: true }))
+      await settle()
+
+      // Switch away (e.g. open Topic in same Channel -> Timeline unmounts while Channel stays watched), then return to Main
+      await unmount(inst1)
+      await settle()
+      inst2 = mount(Timeline, {
+        target: host as unknown as Element,
+        props: { channel: ch, topics, unread, channelId: 'c1', selfId: 'me' },
+      })
+      await settle()
+
+      // Fail the cancelled jump's older-page request -> must NOT publish shared error into the new visit
+      resolveHeldOlder({ ok: false, kind: 'http', status: 500, error: 'internal_error' })
+      await settle()
+      await flushFrames(2)
+      expect(session.topics.get('c1').main.error).toBe(false)
+      expect(host.textContent).not.toContain('以前のメッセージを読み込めませんでした。')
+
+      // Non-jump history load failure still publishes the shared error normally
+      failNonJumpOlder = true
+      await session.topics.loadMain('c1')
+      await settle()
+      expect(session.topics.get('c1').main.error).toBe(true)
+      expect(host.textContent).toContain('以前のメッセージを読み込めませんでした。')
+    } finally {
+      if (inst2) await unmount(inst2)
+      session.close()
+    }
+  })
+
+  it('double-clicking evicted 最初の未読へ ↑ joins the in-flight older page and reveals the marker row', async () => {
+    const olderMessages = Array.from({ length: 6 }, (_, i) => ({
+      ...record(i + 1, 'c1'),
+      sender: 'other',
+      body: `old ${i + 1}`,
+    }))
+    const newerMessages = Array.from({ length: 6 }, (_, i) => ({
+      ...record(i + 7, 'c1'),
+      sender: 'other',
+      body: `new ${i + 7}`,
+    }))
+    const allMessages = [...olderMessages, ...newerMessages]
+    const history_generation = allMessages[0].history_generation
+
+    const net = fakeNetwork()
+    let pageCalls = 0
+    let holdNextOlder = false
+    let releaseOlder!: () => void
+    const baseOptions = net.options('me')
+    const customTopicsApi = {
+      ...baseOptions.topicsApi!,
+      async listTimeline(_channelId: string, query?: { before_position?: number }) {
+        if (query?.before_position !== undefined) {
+          pageCalls++
+          if (holdNextOlder) {
+            holdNextOlder = false
+            await new Promise<void>((resolve) => {
+              releaseOlder = resolve
+            })
+          }
+          const older = allMessages.filter((m) => m.created_seq < query.before_position!)
+          return ok({
+            authors: { identities: [] },
+            history_generation,
+            as_of_seq: 12,
+            observed_seq: 12,
+            has_more: false,
+            items: older.map((message) => ({ kind: 'message' as const, message })),
+          })
+        }
+        return ok({
+          authors: { identities: [] },
+          history_generation,
+          as_of_seq: 12,
+          observed_seq: 12,
+          has_more: true,
+          items: newerMessages.map((message) => ({ kind: 'message' as const, message })),
+        })
+      },
+    }
+    net.pages.c1 = ok({ history_generation, as_of_seq: 12, observed_seq: 12, messages: newerMessages, has_more: true })
+    net.unreadChannels.c1 = {
+      ...channel('c1', 'general'),
+      history_generation,
+      as_of_seq: 12,
+      read_seq: 2,
+      unread_count: 10,
+      main_unread_count: 10,
+      mention_unread_count: 0,
+      main_mention_unread_count: 0,
+    }
+
+    const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...baseOptions, topicsApi: customTopicsApi })
+    net.lists[0].resolve(ok({ history_generation, channels: [channel('c1', 'general')] }))
+    net.socket.onReady()
+    await settle()
+    await session.sync.watch('c1')
+    net.subscribed('c1', 12)
+    await settle()
+
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const ch = syncAdapter(session.sync).channel('c1')
+    const topics = topicsAdapter(session.topics, 'c1')
+    const unread = unreadAdapter(session.unread, 'c1')
+    const inst = mount(Timeline, {
+      target: host as unknown as Element,
+      props: { channel: ch, topics, unread, channelId: 'c1', selfId: 'me' },
+    })
+    try {
+      await settle()
+      await flushFrames(3)
+      expect(pageCalls).toBe(1)
+
+      await session.topics.loadMainLatest('c1')
+      await settle()
+      const scroll = host.querySelector('.timeline-scroll')!
+      setRowGeometry(scroll as never, 6)
+      scroll.scrollTop = 160
+      scroll.dispatchEvent(new MiniDomEvent('scroll'))
+      await flushFrames(2)
+      expect(buttonsByText(host, '最初の未読へ ↑')).toHaveLength(1)
+
+      // Double-click while the older page is in flight
+      holdNextOlder = true
+      const btn = buttonsByText(host, '最初の未読へ ↑')[0]
+      btn.dispatchEvent(new MiniDomEvent('click', { bubbles: true }))
+      btn.dispatchEvent(new MiniDomEvent('click', { bubbles: true }))
+      await settle()
+      expect(pageCalls).toBe(2)
+
+      releaseOlder()
+      await settle()
+      setRowGeometry(scroll as never, 12)
+      await flushFrames(5)
+      const focusedRow = dom.doc.activeElement as { closest?: (sel: string) => { getAttribute: (k: string) => string | null } | null } | null
+      expect(focusedRow?.closest?.('[data-message-id]')?.getAttribute('data-message-id')).toBe('id3')
+      expect(buttonsByText(host, '最初の未読へ ↑')).toHaveLength(0)
+    } finally {
+      await unmount(inst)
+      session.close()
+    }
+  })
+
+  it('deleting the oldest retained unread row reveals its retained successor without fetching, and a Move after advancing reads keeps the visit control', async () => {
+    const messages = Array.from({ length: 6 }, (_, i) => ({
+      ...record(i + 5, 'c1'),
+      sender: 'other',
+      body: `msg ${i + 5}`,
+    }))
+    const history_generation = messages[0].history_generation
+    const net = fakeNetwork()
+    let olderFetchCalls = 0
+    let activeMessages = messages
+    let activeAsOfSeq = 10
+    const baseOptions = net.options('me')
+    const customTopicsApi = {
+      ...baseOptions.topicsApi!,
+      async listTimeline(_channelId: string, query?: { before_position?: number }) {
+        if (query?.before_position !== undefined) {
+          olderFetchCalls++
+        }
+        return ok({
+          authors: { identities: [] },
+          history_generation,
+          as_of_seq: activeAsOfSeq,
+          observed_seq: activeAsOfSeq,
+          has_more: true,
+          items: activeMessages.map((message) => ({ kind: 'message' as const, message })),
+        })
+      },
+    }
+    net.pages.c1 = ok({ history_generation, as_of_seq: 10, observed_seq: 10, messages, has_more: true })
+    net.unreadChannels.c1 = {
+      ...channel('c1', 'general'),
+      history_generation,
+      as_of_seq: 10,
+      read_seq: 4,
+      unread_count: 6,
+      main_unread_count: 6,
+      mention_unread_count: 0,
+      main_mention_unread_count: 0,
+    }
+
+    const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...baseOptions, topicsApi: customTopicsApi })
+    net.lists[0].resolve(ok({ history_generation, channels: [channel('c1', 'general')] }))
+    net.socket.onReady()
+    await settle()
+    await session.sync.watch('c1')
+    net.subscribed('c1', 10)
+    await settle()
+
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const ch = syncAdapter(session.sync).channel('c1')
+    const topics = topicsAdapter(session.topics, 'c1')
+    const unread = unreadAdapter(session.unread, 'c1')
+    const inst = mount(Timeline, {
+      target: host as unknown as Element,
+      props: { channel: ch, topics, unread, channelId: 'c1', selfId: 'me' },
+    })
+    try {
+      await settle()
+      await flushFrames(3)
+      const scroll = host.querySelector('.timeline-scroll')!
+      setRowGeometry(scroll as never, 6)
+      // Scroll down so id5 (index 0, 0..60) is above viewport
+      scroll.scrollTop = 160
+      scroll.dispatchEvent(new MiniDomEvent('scroll'))
+      await flushFrames(2)
+      expect(buttonsByText(host, '最初の未読へ ↑')).toHaveLength(1)
+
+      // Delete oldest retained row (id5) while has_more is true -> id6 is retained successor, no fetch!
+      net.event({
+        type: 'message',
+        seq: 11,
+        kind: 'delete',
+        message: { ...messages[0], deleted: true, version: 11 },
+      })
+      await settle()
+      setRowGeometry(scroll as never, 5)
+      scroll.scrollTop = 100
+      scroll.dispatchEvent(new MiniDomEvent('scroll'))
+      await flushFrames(2)
+      expect(buttonsByText(host, '最初の未読へ ↑')).toHaveLength(1)
+
+      const callsBeforeJump = olderFetchCalls
+      buttonsByText(host, '最初の未読へ ↑')[0].dispatchEvent(new MiniDomEvent('click', { bubbles: true }))
+      await settle()
+      await flushFrames(5)
+      expect(olderFetchCalls).toBe(callsBeforeJump)
+      const focusedRow = dom.doc.activeElement as { closest?: (sel: string) => { getAttribute: (k: string) => string | null } | null } | null
+      expect(focusedRow?.closest?.('[data-message-id]')?.getAttribute('data-message-id')).toBe('id6')
+
+      // Advance reads to id10, then deliver a Move so unread.ts clears & recomputes live boundary to 10 (unreadAtEntry = 0)
+      scroll.scrollTop = 100
+      scroll.dispatchEvent(new MiniDomEvent('scroll'))
+      await flushFrames(2)
+      activeMessages = messages.slice(1, 5)
+      activeAsOfSeq = 12
+      net.unreadChannels.c1 = {
+        ...net.unreadChannels.c1,
+        as_of_seq: 12,
+        read_seq: 10,
+        unread_count: 0,
+        main_unread_count: 0,
+      }
+      net.event({
+        type: 'message',
+        kind: 'move',
+        seq: 12,
+        version: 12,
+        channel_id: 'c1',
+        history_generation,
+        operation_id: '00000000-0000-4000-8000-000000000777',
+        root_id: messages[5].id,
+        source_topic_id: null,
+        destination_topic_id: 't-moved',
+      })
+      await settle()
+      setRowGeometry(scroll as never, 4)
+      scroll.scrollTop = 100
+      scroll.dispatchEvent(new MiniDomEvent('scroll'))
+      await flushFrames(2)
+      // Visit's entry-snapshot marker (id6) is still valid and above viewport even after unread boundary recomputed to 10!
+      expect(session.unread.get('c1').entry?.boundary).toBe(10)
+      expect(session.unread.get('c1').entry?.unreadAtEntry).toBe(0)
+      expect(buttonsByText(host, '最初の未読へ ↑')).toHaveLength(1)
+    } finally {
+      await unmount(inst)
+      session.close()
+    }
+  })
+
+  it('jumping down to an offscreen marker near the end of history clamps scroll, focuses the row, and hides the control', async () => {
+    const messages = Array.from({ length: 10 }, (_, i) => ({
+      ...record(i + 1, 'c1'),
+      sender: 'other',
+      body: `msg ${i + 1}`,
+    }))
+    // First unread is id9 (index 8, y = 480..540) in a 600px list with 200px viewport (max scrollTop = 400)
+    const ctx = await mountMainTimeline({ messages, readSeq: 8, unreadCount: 2 })
+    try {
+      ctx.scroll.scrollTop = 0
+      ctx.scroll.dispatchEvent(new MiniDomEvent('scroll'))
+      await flushFrames(2)
+      expect(buttonsByText(ctx.host, '最初の未読へ ↓')).toHaveLength(1)
+      expect(ctx.getAvailable()).toBe(true)
+
+      buttonsByText(ctx.host, '最初の未読へ ↓')[0].dispatchEvent(new MiniDomEvent('click', { bubbles: true }))
+      await flushFrames(5)
+      await settle()
+      // Clamped to scrollHeight - clientHeight = 600 - 200 = 400 (as close to the top as scrolling allows)
+      expect(ctx.scroll.scrollTop).toBe(400)
+      const focusedRow = dom.doc.activeElement as { closest?: (sel: string) => { getAttribute: (k: string) => string | null } | null } | null
+      expect(focusedRow?.closest?.('[data-message-id]')?.getAttribute('data-message-id')).toBe('id9')
+      expect(buttonsByText(ctx.host, '最初の未読へ ↓')).toHaveLength(0)
+      expect(buttonsByText(ctx.host, '最初の未読へ ↑')).toHaveLength(0)
+      expect(ctx.getAvailable()).toBe(false)
+    } finally {
+      await ctx.cleanup()
+    }
+  })
 })

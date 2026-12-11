@@ -30,12 +30,17 @@ export const topicsApi = (organizationId: string, generation: () => string | und
   getTopicSummary: (c, t, signal) => api.getTopicSummary(organizationId, c, t, undefined, signal, { history_generation: generation() }),
   listTopicMessages: (c, t, q, signal) => api.listTopicMessages(organizationId, c, t, q, undefined, signal),
 })
+export type OlderPageOptions = {
+  readonly shouldPublishError?: () => boolean
+  readonly joinInFlight?: boolean
+}
 type Paging = { asOfSeq?: number; before?: number; through?: number; hasMore: boolean; hasNewer: boolean; following: boolean; newerCount: number; loading: boolean; error: boolean }
-type TopicWindow = { asOfSeq?: number; messages: Map<number, Message>; before?: number; through?: number; initialized: boolean; hasMore: boolean; hasNewer: boolean; following: boolean; newerCount: number; loading: boolean; error: boolean; notFound: boolean; invalidationRetries: number }
+type TopicWindow = { asOfSeq?: number; messages: Map<number, Message>; before?: number; through?: number; initialized: boolean; hasMore: boolean; hasNewer: boolean; following: boolean; newerCount: number; loading: boolean; error: boolean; notFound: boolean; invalidationRetries: number; olderLoad?: Promise<void> }
 const MAX_INITIAL_TOPIC_INVALIDATION_RETRIES = 3
 const paging = (): Paging => ({ hasMore: true, hasNewer: false, following: true, newerCount: 0, loading: false, error: false })
 const topicWindow = (): TopicWindow => ({ messages: new Map(), initialized: false, hasMore: true, hasNewer: false, following: true, newerCount: 0, loading: false, error: false, notFound: false, invalidationRetries: 0 })
 const window = (channel: string, generation: number, accessGen: number) => ({ channel, generation, accessGen, revoked: false, main: paging(), list: paging(), messages: new Map<number, Message>(),
+  mainOlderLoad: undefined as Promise<boolean> | undefined,
   listRead: Promise.resolve(), listVersion: 0, listPage: undefined as symbol | undefined,
   moveRefresh: undefined as { main: boolean; list: boolean; summaries: Set<string> } | undefined,
   activeTopic: undefined as string | undefined,
@@ -90,8 +95,9 @@ export function createTopics(sync: Sync, options: {
     w.listPage = undefined
     w.summaries.clear()
     w.main.loading = false
+    w.mainOlderLoad = undefined
     w.list.loading = false
-    for (const t of w.topics.values()) if (!preserveInitialTopicLoading || t.initialized) t.loading = false
+    for (const t of w.topics.values()) if (!preserveInitialTopicLoading || t.initialized) { t.loading = false; t.olderLoad = undefined }
   }
   const cancelReads = () => {
     for (const w of windows.values()) clearSummaryTimers(w)
@@ -776,7 +782,7 @@ export function createTopics(sync: Sync, options: {
     trimMain(w, older ? 'older' : 'newer')
   }
 
-  async function loadMainPage(channel: string, bootstrap = false, latest = false, restarted = false, place?: () => boolean): Promise<Result<TimelinePage>> {
+  async function loadMainPage(channel: string, bootstrap = false, latest = false, restarted = false, place?: () => boolean, shouldPublishError?: () => boolean): Promise<Result<TimelinePage>> {
     if (!closed) reconcileSync()
     if (channelAccess.isRevoked(channel)) return { ok: false, kind: 'network' }
     if (bootstrap) {
@@ -805,7 +811,7 @@ export function createTopics(sync: Sync, options: {
       } else {
         for (const id of w.mainTopics) if (!w.listTopics.has(id) && !w.topics.has(id)) w.baselines.delete(id)
         w.main = paging(); w.messages.clear(); w.mainTopics.clear(); w.mainPositions.clear()
-        return loadMainPage(channel, bootstrap, latest, true, place)
+        return loadMainPage(channel, bootstrap, latest, true, place, shouldPublishError)
       }
     }
     // An empty log has no Message identities or Unread baselines to invalidate.
@@ -814,7 +820,7 @@ export function createTopics(sync: Sync, options: {
       current(channel, w) && w.main === p && !w.reads.has('main') &&
       result.ok && result.data.as_of_seq === 0 && result.data.items.length === 0 && !result.data.has_more)
     if (accepted() && w.main === p) {
-      p.loading = false; p.error = !result.ok
+      p.loading = false; p.error = !result.ok && shouldPublishError?.() !== false
       if (result.ok) {
         const messages = result.data.items.map(item => item.kind === 'message' ? item.message : item.topic.latest_message)
         const reactions = withSync(channel, () => sync.settleProjection(channel, messages, result.data.observed_seq))
@@ -848,13 +854,13 @@ export function createTopics(sync: Sync, options: {
     }
     return accepted() ? result : { ok: false, kind: 'network' }
   }
-  async function reanchorMain(channel: string, w: Window) {
+  async function reanchorMain(channel: string, w: Window, shouldPublishError?: () => boolean) {
     if (!current(channel, w)) return false
     const p = w.main
     p.loading = true; p.error = false; p.hasNewer = true; notify(channel)
     const { result, isCurrent } = await read(channel, w, 'main', () => options.api.listTimeline(channel, {}))
     if (!isCurrent() || w.main !== p) return false
-    p.loading = false; p.error = !result.ok
+    p.loading = false; p.error = !result.ok && shouldPublishError?.() !== false
     if (result.ok) {
       p.through = Math.min(result.data.as_of_seq, Math.max(p.through ?? p.asOfSeq ?? 0, sync.get().channels[channel]?.cursor ?? 0))
       p.asOfSeq = result.data.as_of_seq
@@ -1036,7 +1042,7 @@ export function createTopics(sync: Sync, options: {
       if (!value) snapshots.set(channel, value = snapshot(channel))
       return value
     },
-    async loadMain(channel: string): Promise<boolean> {
+    async loadMain(channel: string, loadOptions?: OlderPageOptions): Promise<boolean> {
       if (!closed) reconcileSync()
       if (channelAccess.isRevoked(channel)) return false
       if (sync.get().channels[channel]?.cursor === null) {
@@ -1048,13 +1054,22 @@ export function createTopics(sync: Sync, options: {
         if (!current(channel, w)) return false
         dropWindow(channel, w, true)
         notify(channel)
-        return (await loadMainPage(channel)).ok
+        return (await loadMainPage(channel, false, false, false, undefined, loadOptions?.shouldPublishError)).ok
       }
-      const first = snapshot(channel).lines[0]
-      if (p.asOfSeq !== undefined && first && !p.loading &&
-        (first.kind === 'message' ? first.message.created_seq : first.position) > p.asOfSeq &&
-        !(await reanchorMain(channel, w))) return false
-      return (await loadMainPage(channel)).ok
+      if (loadOptions?.joinInFlight && p.loading && w.mainOlderLoad) return w.mainOlderLoad
+      const wasLoading = p.loading
+      const run = (async () => {
+        const first = snapshot(channel).lines[0]
+        if (p.asOfSeq !== undefined && first && !p.loading &&
+          (first.kind === 'message' ? first.message.created_seq : first.position) > p.asOfSeq &&
+          !(await reanchorMain(channel, w, loadOptions?.shouldPublishError))) return false
+        return (await loadMainPage(channel, false, false, false, undefined, loadOptions?.shouldPublishError)).ok
+      })()
+      if (!wasLoading && p.loading) {
+        w.mainOlderLoad = run
+        void run.finally(() => { if (w.mainOlderLoad === run) w.mainOlderLoad = undefined })
+      }
+      return run
     },
     async loadMainLatest(channel: string, place?: () => boolean) {
       const w = getWindow(channel)
@@ -1140,7 +1155,7 @@ export function createTopics(sync: Sync, options: {
     loadSummary,
     ensureSummary,
     retrySummary,
-    async loadTopic(channel: string, topicId: string, latest = false, restarted = false, place?: () => boolean): Promise<void> {
+    async loadTopic(channel: string, topicId: string, latest = false, restarted = false, place?: () => boolean, loadOptions?: OlderPageOptions): Promise<void> {
       const w = getWindow(channel)
       if (!current(channel, w)) return
       for (const [id, other] of windows) if (other !== w && other.topics.size) {
@@ -1163,82 +1178,94 @@ export function createTopics(sync: Sync, options: {
         }
         trimMessages(t.messages, topicLimit)
       }
-      if (!current(channel, w) || (!latest && (t.loading || !t.hasMore))) return
+      if (!current(channel, w)) return
+      if (!latest && t.loading) {
+        if (loadOptions?.joinInFlight && t.olderLoad) return t.olderLoad
+        return
+      }
+      if (!latest && !t.hasMore) return
       if (t.error) t.invalidationRetries = 0
       const older = t.initialized && !latest
-      for (;;) {
-        const initial = !t.initialized
-        const startedVersionEpoch = sync.get().channels[channel]?.versionEpoch
-        const startedAccessGen = channelAccess.generation(channel)
-        t.loading = true; t.error = false; t.notFound = false; notify(channel)
-        const { result, isCurrent, endedByDeadline } = await read(channel, w, `topic:${topicId}`, () => options.api.listTopicMessages(channel, topicId,
-          latest || t.before === undefined ? { history_generation: sync.get().historyGeneration } : { history_generation: sync.get().historyGeneration, as_of_seq: t.asOfSeq, before_seq: t.before }))
-        if (!isCurrent() || w.topics.get(topicId) !== t) {
-          const invalidatedByVersionEpoch = initial && !t.initialized &&
-            w.topics.get(topicId) === t && w.activeTopic === topicId &&
-            current(channel, w) && channelAccess.isCurrent(channel, startedAccessGen) &&
-            !w.reads.has(`topic:${topicId}`) &&
-            sync.get().channels[channel]?.versionEpoch !== startedVersionEpoch
-          if (invalidatedByVersionEpoch) {
-            if (!endedByDeadline && t.invalidationRetries < MAX_INITIAL_TOPIC_INVALIDATION_RETRIES) {
-              t.invalidationRetries++
-              continue
+      const run = (async () => {
+        for (;;) {
+          const initial = !t.initialized
+          const startedVersionEpoch = sync.get().channels[channel]?.versionEpoch
+          const startedAccessGen = channelAccess.generation(channel)
+          t.loading = true; t.error = false; t.notFound = false; notify(channel)
+          const { result, isCurrent, endedByDeadline } = await read(channel, w, `topic:${topicId}`, () => options.api.listTopicMessages(channel, topicId,
+            latest || t.before === undefined ? { history_generation: sync.get().historyGeneration } : { history_generation: sync.get().historyGeneration, as_of_seq: t.asOfSeq, before_seq: t.before }))
+          if (!isCurrent() || w.topics.get(topicId) !== t) {
+            const invalidatedByVersionEpoch = initial && !t.initialized &&
+              w.topics.get(topicId) === t && w.activeTopic === topicId &&
+              current(channel, w) && channelAccess.isCurrent(channel, startedAccessGen) &&
+              !w.reads.has(`topic:${topicId}`) &&
+              sync.get().channels[channel]?.versionEpoch !== startedVersionEpoch
+            if (invalidatedByVersionEpoch) {
+              if (!endedByDeadline && t.invalidationRetries < MAX_INITIAL_TOPIC_INVALIDATION_RETRIES) {
+                t.invalidationRetries++
+                continue
+              }
+              t.loading = false
+              t.error = loadOptions?.shouldPublishError?.() !== false
+              notify(channel)
+              return
             }
-            t.loading = false
-            t.error = true
+            if (w.topics.get(topicId) === t && !w.reads.has(`topic:${topicId}`) && t.loading) {
+              t.loading = false
+              notify(channel)
+            }
+            return
+          }
+          t.loading = false
+          const reactions = result.ok
+            ? withSync(channel, () => sync.settleProjection(channel, result.data.messages, result.data.observed_seq))
+            : {}
+          if (!isCurrent() || w.topics.get(topicId) !== t || place?.() === false) {
             notify(channel)
             return
           }
-          if (w.topics.get(topicId) === t && !w.reads.has(`topic:${topicId}`) && t.loading) {
-            t.loading = false
-            notify(channel)
+          if (!result.ok && result.kind === 'http' && result.error === 'snapshot_expired' && !restarted) {
+            t.messages.clear(); t.asOfSeq = undefined; t.before = undefined; t.initialized = false; t.hasMore = true
+            const state = sync.get().channels[channel]
+            if (!purgedChannels.has(channel)) {
+              for (const m of state?.messages ?? []) if (!m.deleted && m.topic_id === topicId && m.version >= state!.mutationSeq) t.messages.set(m.created_seq, m)
+            }
+            return controller.loadTopic(channel, topicId, true, true, place, loadOptions)
           }
-          return
-        }
-        t.loading = false
-        const reactions = result.ok
-          ? withSync(channel, () => sync.settleProjection(channel, result.data.messages, result.data.observed_seq))
-          : {}
-        if (!isCurrent() || w.topics.get(topicId) !== t || place?.() === false) {
+          const missing = !result.ok && result.kind === 'http' && result.status === 404 && result.error === 'topic_not_found'
+          t.notFound = missing
+          t.error = !result.ok && !missing && loadOptions?.shouldPublishError?.() !== false
+          if (result.ok) {
+            t.invalidationRetries = 0
+            t.asOfSeq = result.data.as_of_seq
+            if (latest) t.messages.clear()
+            if (!older) { t.hasNewer = false; t.following = true; t.newerCount = 0; t.through = undefined }
+            t.initialized = true
+            t.through = Math.max(t.through ?? 0, result.data.messages.at(-1)?.created_seq ?? 0)
+            for (const incoming of result.data.messages) {
+              const message = refreshMessageReactions(incoming, reactions)
+              const state = canonical(channel, t.messages.get(message.created_seq), message)
+              if (state && !state.deleted) t.messages.set(message.created_seq, state)
+            }
+            if (!older && !purgedChannels.has(channel)) {
+              const suffix = (sync.get().channels[channel]?.messages ?? []).filter(m => !m.deleted && m.topic_id === topicId && m.created_seq > (t!.through ?? 0))
+              if (w.evidence.floor > (t.through ?? 0) || countSequencesAfter(w.evidence.sequences.get(topicId) ?? [], t.through ?? 0) > suffix.length) t.hasNewer = true
+              else for (const m of suffix) { const state = canonical(channel, t.messages.get(m.created_seq), m); if (state && !state.deleted) t.messages.set(m.created_seq, state) }
+            }
+            t.before = result.data.messages[0]?.created_seq; t.hasMore = result.data.has_more
+            applyPins(w)
+            trimTopic(t, older ? 'older' : 'newer')
+            if (t.hasNewer) t.through = Math.max(0, ...t.messages.keys())
+          }
           notify(channel)
           return
         }
-        if (!result.ok && result.kind === 'http' && result.error === 'snapshot_expired' && !restarted) {
-          t.messages.clear(); t.asOfSeq = undefined; t.before = undefined; t.initialized = false; t.hasMore = true
-          const state = sync.get().channels[channel]
-          if (!purgedChannels.has(channel)) {
-            for (const m of state?.messages ?? []) if (!m.deleted && m.topic_id === topicId && m.version >= state!.mutationSeq) t.messages.set(m.created_seq, m)
-          }
-          return this.loadTopic(channel, topicId, true, true, place)
-        }
-        const missing = !result.ok && result.kind === 'http' && result.status === 404 && result.error === 'topic_not_found'
-        t.notFound = missing
-        t.error = !result.ok && !missing
-        if (result.ok) {
-          t.invalidationRetries = 0
-          t.asOfSeq = result.data.as_of_seq
-          if (latest) t.messages.clear()
-          if (!older) { t.hasNewer = false; t.following = true; t.newerCount = 0; t.through = undefined }
-          t.initialized = true
-          t.through = Math.max(t.through ?? 0, result.data.messages.at(-1)?.created_seq ?? 0)
-          for (const incoming of result.data.messages) {
-            const message = refreshMessageReactions(incoming, reactions)
-            const state = canonical(channel, t.messages.get(message.created_seq), message)
-            if (state && !state.deleted) t.messages.set(message.created_seq, state)
-          }
-          if (!older && !purgedChannels.has(channel)) {
-            const suffix = (sync.get().channels[channel]?.messages ?? []).filter(m => !m.deleted && m.topic_id === topicId && m.created_seq > (t!.through ?? 0))
-            if (w.evidence.floor > (t.through ?? 0) || countSequencesAfter(w.evidence.sequences.get(topicId) ?? [], t.through ?? 0) > suffix.length) t.hasNewer = true
-            else for (const m of suffix) { const state = canonical(channel, t.messages.get(m.created_seq), m); if (state && !state.deleted) t.messages.set(m.created_seq, state) }
-          }
-          t.before = result.data.messages[0]?.created_seq; t.hasMore = result.data.has_more
-          applyPins(w)
-          trimTopic(t, older ? 'older' : 'newer')
-          if (t.hasNewer) t.through = Math.max(0, ...t.messages.keys())
-        }
-        notify(channel)
-        return
+      })()
+      if (!latest) {
+        t.olderLoad = run
+        void run.finally(() => { if (t.olderLoad === run) t.olderLoad = undefined })
       }
+      return run
     },
     replaceSession() { clearActivity(); sessionToken++; cancelReads(); windows.clear(); purgedChannels.clear(); dmAwaitingConfirmation.clear(); notify() },
     close() {

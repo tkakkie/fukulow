@@ -134,6 +134,20 @@ describe('resolveFirstUnreadTarget (#1586)', () => {
       direction: 'up',
     })
   })
+
+  it('resolves the retained successor without eviction when the oldest retained row is deleted while hasOlder is true', () => {
+    const rows: FirstUnreadRow[] = [
+      { id: 'm6', created_seq: 6 },
+      { id: 'm7', created_seq: 7 },
+    ]
+    expect(
+      resolveFirstUnreadTarget({ active: true, anchor, rows, hasOlder: true, retainedFloor: 5 }),
+    ).toEqual({
+      status: 'retained',
+      messageId: 'm6',
+      createdSeq: 6,
+    })
+  })
 })
 
 describe('measureFirstUnreadDirection (#1586)', () => {
@@ -341,24 +355,22 @@ describe('createFirstUnreadJumpController: paging, failure and stale safety (#15
       expect(ctx1.setActiveRowId).not.toHaveBeenCalled()
       expect(ctx1.reveal).not.toHaveBeenCalled()
 
-      // 2. Newer activation supersedes an earlier pending fetch
+      // 2. Newer activation joins an earlier pending fetch instead of starting a duplicate or dropping both
       const fetchA = deferred<void>()
-      const fetchB = deferred<void>()
       let callCount = 0
       const ctx2 = setupController({
         loadOlder: () => {
           callCount++
-          return callCount === 1 ? fetchA.promise : fetchB.promise
+          return fetchA.promise
         },
       })
       const first = ctx2.controller.jump()
       const second = ctx2.controller.jump()
+      expect(callCount).toBe(1)
       ctx2.setRows([{ id: 'm5', created_seq: 5 }])
       ctx2.setHasOlder(false)
       fetchA.resolve()
       expect(await first).toBe(false)
-      expect(ctx2.reveal).not.toHaveBeenCalled()
-      fetchB.resolve()
       expect(await second).toBe(true)
       expect(ctx2.reveal).toHaveBeenCalledTimes(1)
 
@@ -389,6 +401,150 @@ describe('createFirstUnreadJumpController: paging, failure and stale safety (#15
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('ending the unread visit during reveal invalidates the viewport ticket so queued frames never scroll or focus', async () => {
+    let nextFrameId = 1
+    const frames = new Map<number, FrameRequestCallback>()
+    const cancelledFrames: number[] = []
+    const viewport = createViewportController({
+      requestFrame: (cb) => {
+        const id = nextFrameId++
+        frames.set(id, cb)
+        return id
+      },
+      cancelFrame: (id) => {
+        cancelledFrames.push(id)
+        frames.delete(id)
+      },
+    })
+
+    const doc = { activeElement: null as unknown, body: {}, documentElement: {} }
+    doc.activeElement = doc.body
+    const rowFocus = vi.fn(() => {
+      doc.activeElement = rowNode
+    })
+    const rowNode = {
+      isConnected: true,
+      ownerDocument: doc,
+      closest: () => null,
+      focus: rowFocus,
+      getBoundingClientRect: () => ({ top: -120, bottom: -60, left: 0, right: 320, width: 320, height: 60 }),
+    } as unknown as HTMLElement
+    const scrollTo = vi.fn((opts?: ScrollToOptions) => {
+      if (opts?.top !== undefined) container.scrollTop = opts.top
+    })
+    const container = {
+      isConnected: true,
+      ownerDocument: doc,
+      scrollTop: 240,
+      scrollHeight: 1000,
+      clientHeight: 400,
+      contains: (node: unknown) => node === rowNode,
+      getBoundingClientRect: () => ({ top: 0, bottom: 400, left: 0, right: 320, width: 320, height: 400 }),
+      querySelector: () => rowNode,
+      scrollTo,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    } as unknown as HTMLElement
+    viewport.attach(container)
+
+    let active = true
+    const visitKey = Symbol('visit-1')
+    const rows: FirstUnreadRow[] = [{ id: 'm5', created_seq: 5 }]
+    const controller = createFirstUnreadJumpController({
+      viewport,
+      getVisitKey: () => visitKey,
+      isActive: () => active,
+      getAnchor: () => ({ id: 'm5', createdSeq: 5, boundary: 4 }),
+      getRows: () => rows,
+      getAllRowIds: () => ['m5'],
+      getMountedIds: () => ['m5'],
+      getScrollEl: () => container,
+      getRowWindow: () => ({
+        reveal: (_id, focus, _align, ticket) =>
+          viewport.reveal(
+            ticket ?? viewport.beginNavigation(),
+            {
+              mount: () => {},
+              find: () => rowNode,
+              scrollTarget: () => rowNode,
+              afterUpdate: async () => {},
+              align: 'start',
+            },
+            Boolean(focus),
+          ),
+      }),
+      hasOlder: () => false,
+      hasOlderError: () => false,
+      captureAnchor: vi.fn(),
+      loadOlder: vi.fn(async () => {}),
+      setActiveRowId: vi.fn(),
+      afterUpdate: async () => {},
+    })
+
+    const jumpPromise = controller.jump()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(frames.size).toBe(1)
+
+    // Snapshot the queued callback before cancellation so we also prove even a late frame write is blocked.
+    const queuedCallbacks = [...frames.values()]
+    active = false
+    controller.refresh()
+
+    expect(cancelledFrames.length).toBeGreaterThan(0)
+    expect(frames.size).toBe(0)
+    for (const cb of queuedCallbacks) cb(16)
+
+    expect(await jumpPromise).toBe(false)
+    expect(scrollTo).not.toHaveBeenCalled()
+    expect(rowFocus).not.toHaveBeenCalled()
+    expect(container.scrollTop).toBe(240)
+  })
+
+  it('reveals a retained successor without fetching when the oldest retained row was deleted', async () => {
+    const loadOlder = vi.fn(async () => {})
+    const reveal = vi.fn(async () => {})
+    const viewport = createViewportController({
+      requestFrame: (cb) => setTimeout(() => cb(0), 0) as unknown as number,
+      cancelFrame: (id) => clearTimeout(id as unknown as ReturnType<typeof setTimeout>),
+    })
+    const container = fakeScrollContainer({ top: 0, bottom: 400, height: 400, width: 320 }, {
+      m6: { top: -80, bottom: -20 },
+    })
+    viewport.attach(container)
+
+    const controller = createFirstUnreadJumpController({
+      viewport,
+      getVisitKey: () => Symbol.for('visit-deleted-oldest'),
+      isActive: () => true,
+      getAnchor: () => ({ id: 'm5', createdSeq: 5, boundary: 4 }),
+      getRows: () => [
+        { id: 'm6', created_seq: 6 },
+        { id: 'm7', created_seq: 7 },
+      ],
+      getRetainedFloor: () => 5,
+      getAllRowIds: () => ['m6', 'm7'],
+      getMountedIds: () => ['m6', 'm7'],
+      getScrollEl: () => container,
+      getRowWindow: () => ({ reveal }),
+      hasOlder: () => true,
+      hasOlderError: () => false,
+      captureAnchor: vi.fn(),
+      loadOlder,
+      setActiveRowId: vi.fn(),
+      afterUpdate: async () => {},
+    })
+
+    expect(controller.refresh()).toMatchObject({
+      direction: 'up',
+      targetMessageId: 'm6',
+      target: { status: 'retained', messageId: 'm6', createdSeq: 6 },
+    })
+    expect(await controller.jump()).toBe(true)
+    expect(loadOlder).not.toHaveBeenCalled()
+    expect(reveal).toHaveBeenCalledWith('m6', true, 'marker', expect.any(Object))
   })
 })
 
