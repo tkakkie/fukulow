@@ -71,6 +71,26 @@ test('small or forced-index plans never excuse absolute violations; temp I/O req
   requirePlannerDefaults('[]');
 });
 
+test('a materialized Channel-position scan beside the page Limit counts all filtered rows', () => {
+  const positions = node('Nested Loop', {
+    'Subplan Name': 'CTE page_positions',
+    Plans: [
+      node('Limit', { 'Parent Relationship': 'Outer', 'Actual Rows': 51 }),
+      node('Materialize', {
+        'Parent Relationship': 'Inner',
+        'Actual Loops': 51,
+        Plans: [node('Seq Scan', {
+          'Relation Name': 'channel_read_positions', 'Rows Removed by Filter': 85,
+          ...{ Filter: '(organization_id = $1 AND channel_id = $4 AND member_id = $2)' },
+        })],
+      }),
+    ],
+  });
+  assert.deepEqual(cPlanFlags(plan(positions), 'projection', 1000, 1, 51), [{
+    kind: 'broad-rescan', node: 'Seq Scan channel_read_positions', detail: 'position scan exceeds bounded page work',
+  }]);
+});
+
 test('matched audit rejects partial plans and retains warnings for the exact cell', () => {
   const eager = plan(node('Result'));
   const candidate = plan(node('Seq Scan', { 'Relation Name': 'small' }));

@@ -5,6 +5,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 mod denials;
 mod gc;
 mod oracle;
+mod page_plans;
 mod plans;
 mod races;
 
