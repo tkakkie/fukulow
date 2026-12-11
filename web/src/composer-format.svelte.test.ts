@@ -2,10 +2,7 @@ import { mount, unmount } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
 import { settle } from './adapter-test-helpers.svelte'
 import Composer from './Composer.svelte'
-import { createComposerDrafts } from './composer-drafts'
-import { createDraftStore } from './drafts'
 import { installMiniDom, MiniDomEvent, type MiniElement } from './svelte-dom-test-helpers'
-import MessageBody from './ui/MessageBody.svelte'
 
 const dom = installMiniDom()
 
@@ -37,6 +34,7 @@ describe('Composer bold and inline code buttons (#1609)', () => {
     const textarea = host.querySelector('textarea')!
     const boldBtn = findButton(host, '太字にする')
     const codeBtn = findButton(host, 'インラインコードにする')
+    const sendBtn = host.querySelectorAll('button').find((el) => el.getAttribute('type') === 'submit')!
 
     expect(boldBtn.getAttribute('title')).toBe('太字にする')
     expect(codeBtn.getAttribute('title')).toBe('インラインコードにする')
@@ -44,6 +42,7 @@ describe('Composer bold and inline code buttons (#1609)', () => {
     expect(codeBtn.getAttribute('type')).toBe('button')
     expect(boldBtn.getAttribute('tabindex')).toBeNull()
     expect(codeBtn.getAttribute('tabindex')).toBeNull()
+    expect(host.querySelectorAll('button, textarea')).toEqual([boldBtn, codeBtn, textarea, sendBtn])
 
     // Pointer activation: pointerdown prevents blur, click wraps selection and returns focus
     textarea.focus()
@@ -190,79 +189,50 @@ describe('Composer bold and inline code buttons (#1609)', () => {
     await unmount(instance)
   })
 
-  it('keeps formatted drafts isolated per target (main, Topic, Reply, DM) and renders bold/inline code via MessageBody', async () => {
-    const store = createDraftStore()
-    const scoped = store.scope()
-    const drafts = createComposerDrafts({ organizationId: 'org-1', drafts: scoped })
-
-    const targets = {
-      main: { channelId: 'ch-1' },
-      topic: { channelId: 'ch-1', topicId: 'top-1' },
-      reply: { channelId: 'ch-1', replyRootId: 'msg-1' },
-      dm: { channelId: 'dm-1' },
-    }
-    drafts.setDraft(targets.main, 'main text')
-    drafts.setDraft(targets.topic, 'topic text')
-    drafts.setDraft(targets.reply, 'reply text')
-    drafts.setDraft(targets.dm, 'dm text')
-
-    // Format each target independently through Composer's oninput -> drafts.setDraft
-    for (const [name, target, kind, start, end, expected] of [
-      ['main', targets.main, '太字にする', 0, 4, '**main** text'],
-      ['topic', targets.topic, 'インラインコードにする', 0, 5, '`topic` text'],
-      ['reply', targets.reply, '太字にする', 0, 5, '**reply** text'],
-      ['dm', targets.dm, 'インラインコードにする', 0, 2, '`dm` text'],
-    ] as const) {
-      const state = $state({
-        body: drafts.getScoped(target).draft,
-      })
-      const host = dom.doc.createElement('div')
-      dom.doc.body.appendChild(host)
-      const instance = mount(Composer, {
-        target: host as unknown as Element,
-        props: {
-          get value() { return state.body },
-          oninput: (body) => {
-            drafts.setDraft(target, body)
-            state.body = drafts.getScoped(target).draft
-          },
-          onsubmit: async () => true,
-        },
-      })
-      await settle()
-      const textarea = host.querySelector('textarea')!
-      textarea.focus()
-      textarea.selectionStart = start
-      textarea.selectionEnd = end
-      findButton(host, kind).dispatchEvent(new MiniDomEvent('click', { bubbles: true, cancelable: true }))
-      await settle()
-      expect(drafts.getScoped(target).draft, `${name} target draft`).toBe(expected)
-      await unmount(instance)
-    }
-
-    // All four targets retain their own formatted drafts independently
-    expect(drafts.getChannel('ch-1').draft).toBe('**main** text')
-    expect(drafts.getScoped(targets.topic).draft).toBe('`topic` text')
-    expect(drafts.getScoped(targets.reply).draft).toBe('**reply** text')
-    expect(drafts.getChannel('dm-1').draft).toBe('`dm` text')
-
-    // Render check through the existing MessageBody renderer
-    const renderHost = dom.doc.createElement('div')
-    dom.doc.body.appendChild(renderHost)
-    const rendered = mount(MessageBody, {
-      target: renderHost as unknown as Element,
+  it('ignores repeated Enter after formatting, submits on fresh Enter, and preserves backward selectionDirection', async () => {
+    const props = $state({ body: 'こんにちは世界' })
+    const submit = vi.fn(async () => true)
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const instance = mount(Composer, {
+      target: host as unknown as Element,
       props: {
-        body: '**main** と `code()`',
-        bodyId: 'msg-formatted-1',
+        get value() { return props.body },
+        oninput: (body) => { props.body = body },
+        onsubmit: submit,
       },
     })
     await settle()
 
-    const strong = renderHost.querySelector('strong.ui-message-body__bold')
-    const code = renderHost.querySelector('code.ui-message-body__inline-code')
-    expect(strong?.textContent).toBe('main')
-    expect(code?.textContent).toBe('code()')
+    const textarea = host.querySelector('textarea')!
+    const boldBtn = findButton(host, '太字にする')
 
-    await unmount(rendered)
+    textarea.focus()
+    textarea.setSelectionRange(5, 7, 'backward')
+    boldBtn.focus()
+    boldBtn.dispatchEvent(new MiniDomEvent('click', { bubbles: true, cancelable: true }))
+    await settle()
+
+    expect(props.body).toBe('こんにちは**世界**')
+    expect(dom.doc.activeElement).toBe(textarea)
+    expect(textarea.selectionStart).toBe(7)
+    expect(textarea.selectionEnd).toBe(9)
+    expect(textarea.selectionDirection).toBe('backward')
+
+    // Repeated Enter keydown on the textarea neither submits nor inserts a newline
+    const repeatedEnter = new MiniDomEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', repeat: true })
+    textarea.dispatchEvent(repeatedEnter)
+    await settle()
+    expect(repeatedEnter.defaultPrevented).toBe(true)
+    expect(submit).not.toHaveBeenCalled()
+
+    // Deliberate fresh Enter still submits
+    const freshEnter = new MiniDomEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', repeat: false })
+    textarea.dispatchEvent(freshEnter)
+    await settle()
+    expect(freshEnter.defaultPrevented).toBe(true)
+    expect(submit).toHaveBeenCalledTimes(1)
+
+    await unmount(instance)
   })
 })

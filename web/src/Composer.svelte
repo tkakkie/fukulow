@@ -3,6 +3,7 @@
   import {
     emojiKey,
     isImeComposing,
+    isRepeatedSubmitEnter,
     mentionKey,
     shouldFocusLatestMessageOnArrowUp,
     shouldSubmitOnEnter,
@@ -168,6 +169,7 @@
     if (!disabled) event.preventDefault()
   }
   async function applyFormat(kind: ComposerFormatKind) {
+    const direction = textareaRef?.selectionDirection ?? undefined
     const result = applyComposerFormat({
       value,
       selectionStart: textareaRef?.selectionStart,
@@ -183,7 +185,7 @@
     dismissedEmojiKey = null
     await tick()
     textareaRef?.focus()
-    textareaRef?.setSelectionRange(result.selectionStart, result.selectionEnd)
+    textareaRef?.setSelectionRange(result.selectionStart, result.selectionEnd, direction)
     caret = result.selectionStart
     selectionCollapsed = result.selectionStart === result.selectionEnd
   }
@@ -234,6 +236,10 @@
       submit(e)
       return
     }
+    if (isRepeatedSubmitEnter(e)) {
+      e.preventDefault()
+      return
+    }
     if (onarrowupempty && shouldFocusLatestMessageOnArrowUp(e, value, allowTopicName ? topicValue : '')) {
       e.preventDefault()
       onarrowupempty()
@@ -241,6 +247,10 @@
   }
 
   function topicKeydown(e: KeyboardEvent) {
+    if (isRepeatedSubmitEnter(e)) {
+      e.preventDefault()
+      return
+    }
     if (!shouldSubmitOnEnter(e)) return
     e.preventDefault()
     if (disabled || submitDisabled) return
@@ -265,32 +275,56 @@
       onkeydown={topicKeydown}
     />
   {/if}
-  <Input
-    bind:inputRef={textareaRef}
-    multiline
-    rows={2}
-    name="body"
-    ariaLabel="メッセージ"
-    {placeholder}
-    {disabled}
-    {value}
-    oninput={input}
-    onselect={() => { syncCaret() }}
-    onkeyup={() => { syncCaret() }}
-    onclick={() => { syncCaret() }}
-    onblur={() => {
-      mentionDismissed = true
-      emojiDismissed = true
-      dismissedEmojiKey = emojiQueryKey(selectionCollapsed ? emojiShortcodeQuery(value, caret) : null)
-      compositionActive = false
-      inputComposing = false
-    }}
-    oncompositionstart={() => { compositionActive = true }}
-    oncompositionend={compositionend}
-    ariaControls={activeListboxId}
-    ariaActiveDescendant={activeOptionId}
-    onkeydown={keydown}
-  />
+  <div class="composer__editor">
+    <div class="composer__format" role="group" aria-label="書式">
+      <Button
+        variant="icon"
+        type="button"
+        {disabled}
+        ariaLabel="太字にする"
+        title="太字にする"
+        onpointerdown={preserveSelection}
+        onclick={() => void applyFormat('bold')}
+      ><span class="composer__format-bold" aria-hidden="true">B</span></Button>
+      <Button
+        variant="icon"
+        type="button"
+        {disabled}
+        ariaLabel="インラインコードにする"
+        title="インラインコードにする"
+        onpointerdown={preserveSelection}
+        onclick={() => void applyFormat('code')}
+      ><code class="composer__format-code" aria-hidden="true">&lt;/&gt;</code></Button>
+    </div>
+    <div class="composer__input">
+      <Input
+        bind:inputRef={textareaRef}
+        multiline
+        rows={2}
+        name="body"
+        ariaLabel="メッセージ"
+        {placeholder}
+        {disabled}
+        {value}
+        oninput={input}
+        onselect={() => { syncCaret() }}
+        onkeyup={() => { syncCaret() }}
+        onclick={() => { syncCaret() }}
+        onblur={() => {
+          mentionDismissed = true
+          emojiDismissed = true
+          dismissedEmojiKey = emojiQueryKey(selectionCollapsed ? emojiShortcodeQuery(value, caret) : null)
+          compositionActive = false
+          inputComposing = false
+        }}
+        oncompositionstart={() => { compositionActive = true }}
+        oncompositionend={compositionend}
+        ariaControls={activeListboxId}
+        ariaActiveDescendant={activeOptionId}
+        onkeydown={keydown}
+      />
+    </div>
+  </div>
   {#if mentionOpen}
     <div bind:this={listRef} id={id + '-mentions'} role="listbox" aria-label="メンションするメンバー" class="composer__mentions">
       {#each mentionList as member, index (member.id)}
@@ -324,26 +358,6 @@
     <StatusBanner tone="danger" role="alert" message={error} />
   {/if}
   <div class="composer__actions">
-    <div class="composer__format" role="group" aria-label="書式">
-      <Button
-        variant="icon"
-        type="button"
-        {disabled}
-        ariaLabel="太字にする"
-        title="太字にする"
-        onpointerdown={preserveSelection}
-        onclick={() => void applyFormat('bold')}
-      ><span class="composer__format-bold" aria-hidden="true">B</span></Button>
-      <Button
-        variant="icon"
-        type="button"
-        {disabled}
-        ariaLabel="インラインコードにする"
-        title="インラインコードにする"
-        onpointerdown={preserveSelection}
-        onclick={() => void applyFormat('code')}
-      ><code class="composer__format-code" aria-hidden="true">&lt;/&gt;</code></Button>
-    </div>
     <Button variant="primary" type="submit" disabled={disabled || submitDisabled || !value.trim()}>送信</Button>
   </div>
 </form>
@@ -377,17 +391,26 @@
     overflow-wrap: anywhere;
   }
   .composer__mentions button[aria-selected='true'] { background: var(--tint); color: var(--on-tint); }
+  .composer__editor {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-8);
+    min-width: 0;
+  }
+  .composer__input {
+    flex: 1 1 0;
+    min-width: 0;
+  }
   .composer__actions {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: var(--space-8);
   }
   .composer__format {
-    display: inline-flex;
+    display: flex;
     align-items: center;
     gap: var(--space-4);
+    flex-shrink: 0;
   }
   .composer__format-bold {
     font-weight: var(--font-weight-semibold);

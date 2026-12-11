@@ -12,10 +12,19 @@ export { IME_COMPOSING_KEY_CODE, isImeComposing, type KeyEventLike }
 
 /**
  * True when a Composer keydown event should submit the Message (`docs/ui.md` §6, §9):
- * plain `Enter` without modifiers, not `defaultPrevented`, and not while the IME is composing.
+ * plain `Enter` without modifiers, not repeated, not `defaultPrevented`, and not while the IME is composing.
  */
 export function shouldSubmitOnEnter(event: KeyEventLike): boolean {
+  if (event.repeat) return false
   return matchComposerShortcut(event, false) === 'composer-send'
+}
+
+/**
+ * True when a repeated plain `Enter` keydown reaches the Composer (e.g. holding `Enter` on a format button
+ * after focus returns to the textarea): prevent default so it neither submits nor inserts a newline.
+ */
+export function isRepeatedSubmitEnter(event: KeyEventLike): boolean {
+  return Boolean(event.repeat) && matchComposerShortcut(event, false) === 'composer-send'
 }
 
 /**

@@ -1,6 +1,6 @@
 # UI rules
 
-Write shared web UI rules beyond code and tests (#200), including layout, navigation, tokens, components, states, accessibility, keyboard and copy. The maintainer chose Layout A2 (boards A2 to A2-4). This doc takes precedence if it conflicts with the [mockups](https://claude.ai/artifact/DsU9pFNvLgGfBkimjCSZm5). Sync/send here is UI only; follow `docs/spec/realtime.md` (C1–C10, P1–P8). Keep one home per fact and update by replacement or merge. [Writing rules](workflow.md#13-splitting-a-doc)
+Shared web UI rules beyond code and tests (#200): layout, navigation, tokens, components, states, a11y, keyboard, copy. Layout A2 (boards A2 to A2-4); this doc wins over [mockups](https://claude.ai/artifact/DsU9pFNvLgGfBkimjCSZm5). UI-only sync/send; follow `docs/spec/realtime.md` (C1–C10, P1–P8). One home per fact; update by replacement or merge. [Writing rules](workflow.md#13-splitting-a-doc)
 
 ## 1. Layout
 - Left to right (§4 tokens): **rail** (`--rail-width`: logo, navigation, presence, settings, self), rounded **チャンネル column** (`--channel-col-width`, `--navbox`), fluid rounded **main** card (minimum `--main-min-width` only at widths >= 960px), rounded **right panel** card (`--panel-width`, opens/closes).
@@ -87,11 +87,11 @@ Compose screens from the shared components (one per kind) in `web/src/ui/`: Butt
 - Reactions (#629): `ReactionBar` shows count chips (`aria-current="true"` read-only; `aria-pressed="true"` writable) in `--tint`/`--on-tint`, opening paged `ReactorListDialog` (`名前（無効）`). `reactionWritesEnabled` gates writes and `ReactionPickerDialog` (300 ms settle, one in flight per (Message, emoji), 20-distinct limit allowing joins).
 - Edit/Delete (#287): edited Messages show muted `(編集済み)` without re-announcing; deleted roots show `このメッセージは削除されました` without meta/actions; `messageWritesEnabled` gates `編集`/`削除`, `E`/`Delete`, inline edit (`Esc` -> row focus) and delete `<dialog>` (cancel focused).
 - Saved Messages (#1578): row action `保存`/`保存を解除` (`aria-pressed`); `保存済み` view (rail, palette `保存済みを開く`) lists newest first, roving `↑`/`↓`, `Enter` open, unsave focus (next/previous/heading), `unavailable_count` notice with confirm `<dialog>` (`表示できない保存をまとめて解除`, also on the 1,000-cap error).
-- Composer: `:query` opens the emoji listbox (`Enter`/`Tab` accepts, local exception to §9 `Tab`); `太字にする`/`インラインコードにする` wrap a single-line selection or insert a marker pair at the caret, return focus, and refuse disabled, composing, multiline, delimiter-containing or Mention-splitting ranges.
+- Composer: `:query` opens the emoji listbox (`Enter`/`Tab` accepts, §9 `Tab` exception); `太字にする`/`インラインコードにする` wrap single-line selections or insert pairs, return focus, and refuse disabled/composing/multiline/delimiter/Mention-split ranges.
 - `Timeline`, `TopicView` and `ReplyPanel` share the Timeline and Viewport Controllers (§8).
-- Sender labels: show authorized Messages once positioned after a bounded wait for first-page author names, rendering `メンバー` while pending/unknown and updating in place without remounting or re-announcing (§10 for deactivated).
+- Sender labels: show authorized Messages once positioned after a short bounded wait for first-page author names, rendering `メンバー` for pending or unknown authors and updating labels in place when names arrive without remounting rows or re-announcing; see §10 for deactivated authors.
 
-Render states consistently everywhere (A2-2). Each state with fixed copy is one component, and views pass only its actions.
+Render states consistently (A2-2); each fixed-copy state is one component and views pass only its actions.
 
 | State | Shows | Rules |
 |---|---|---|
@@ -118,8 +118,8 @@ Render states consistently everywhere (A2-2). Each state with fixed copy is one 
 ## 6. Accessibility baseline
 - WCAG 2.2 AA. Labelled `nav` for rail and チャンネル column, labelled `aside` for panel, `main` for main; one `h1` per view; skip link `メッセージへ移動` first.
 - Use labelled lists of `article` Messages without live roles (no `role="log"`: older pages, gap fills, reordering and トピック summary moves change earlier rows).
-- One polite `role="status"` per page is the sole live region (banners have none). Announce each other-sender live Message in the current view once after its 2 s window (`田中 美咲: 本文の先頭 80 文字`, or `新着メッセージ n件` for several) to avoid duplicates.
-- Hold live announcements while sender lookup is pending until the ready prefix enters the 2 s window; settled omission/failure uses `メンバー`; view change or teardown drops deferred ones.
+- One polite `role="status"` per page is the sole live region for these events. Banners have no live role. Announce each live Message from someone else in the current view once after its 2 s window closes (`田中 美咲: 本文の先頭 80 文字`, or `新着メッセージ n件` for several in that window). The up-to-2 s delay for a single Message avoids duplicates.
+- While sender lookup is pending, hold that Message and later Messages in the view until the ready prefix can enter the 2 s window. Settled omission or failure uses `メンバー`. View change or teardown drops deferred Messages.
 - Also announce view changes (§2) and connection changes (after the 2 s delay). Never announce initial history, older pages, gap fills, reconnect replay, reordering, summary moves, Unread badge or read-marker changes, own sends or their confirmations. Errors needing action use `role="alert"` once.
 - Full keyboard use (§9), visible focus (§4), action focus (§2, §5). After send, keep Composer focus. Enter never sends while composing (`isComposing` or `keyCode 229`).
 - Icon-only buttons include the shortcut in `aria-label`, e.g. `パネルを閉じる(Esc)`.
@@ -133,9 +133,9 @@ Render states consistently everywhere (A2-2). Each state with fixed copy is one 
 - Main, Topic and Reply timelines mount viewport rows with 560px overscan (ResizeObserver on attached rows; one persistent IntersectionObserver for presentation). Spacers use `--row-space`; native scroll anchoring is off so the shared controller preserves the anchor.
 - Arrow/Home/End navigate retained Message IDs and mount their destination before focus; Tab enters one mounted confirmed row. Evicted focus falls back to the Composer. A visit's Unread marker returns when its row is mounted again.
 - Pinned = scrolled to within 64px of the bottom. When pinned, new Messages keep the view at the bottom; when not pinned, the position does not move and `新着 n件 ↓` appears.
-- First confirmation of your send scrolls to bottom and exits Search (even after unknown outcome); newer viewport input preserves both; geometry-only overlay scrollbar drags do not.
+- First confirmation of your send can scroll to bottom and exit Search, even after an unknown outcome. Newer viewport input preserves position and Search. Geometry-only overlay scrollbar drags cannot override placement.
 - Older pages, gap fills and reordering above viewport keep the first visible Message at the same offset (measured anchor, not only `overflow-anchor`); focus stays.
-- Selecting another Message in the same Reply chain reveals it (cached in-view target keeps scroll/list; offscreen mounts first). Active navigation anchor stays separate from bounded history.
+- Selecting another Message in the same Reply chain reveals it. A cached target fully in view keeps scroll position and virtual list; offscreen targets mount before reveal. The active navigation anchor stays available separately from bounded history.
 - Main and トピック snapshot read position on entry, page older history to the first other-sender Unread above it and open there with `ReadMarker` (`未読`) kept for the visit. With no Unread, open pinned at bottom without a marker. Until positioned (#968), keep rows mounted, hidden and inert under `Skeleton` (`aria-busy`), Composer usable. On boundary failure, 10 s timeout or own confirmed send with scroll intent intact, open at bottom without a marker; late boundaries add none. While offscreen/evicted, show `最初の未読へ ↑`/`↓` (palette `最初の未読へ移動`, no shortcut) to reveal/focus it as close to the top as scrolling allows (next row if deleted/Moved; page older if evicted, keep scroll/focus on error).
 - Confirmed Messages of the active scope are marked presented when inside the timeline viewport while selected and `document.visibilityState === 'visible'`. Hidden tabs, `TopicSummaryLine` and `ReplyPanel` never advance reads.
 
