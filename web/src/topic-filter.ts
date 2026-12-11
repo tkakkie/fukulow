@@ -9,10 +9,15 @@ export function normalizeTopicFilterText(value: string): string {
   return value.normalize('NFKC').toLowerCase()
 }
 
+export function createTopicNameMatcher(query: string): (name: string | null | undefined) => boolean {
+  if (query.length === 0) return () => true
+  const needle = normalizeTopicFilterText(query)
+  return (name) =>
+    typeof name === 'string' && name.length > 0 && normalizeTopicFilterText(name).includes(needle)
+}
+
 export function matchesTopicName(name: string | null | undefined, query: string): boolean {
-  if (query.length === 0) return true
-  if (!name) return false
-  return normalizeTopicFilterText(name).includes(normalizeTopicFilterText(query))
+  return createTopicNameMatcher(query)(name)
 }
 
 export function filterLoadedTopics<T>(
@@ -21,10 +26,6 @@ export function filterLoadedTopics<T>(
   getName: (topic: T) => string | null | undefined,
 ): T[] {
   if (query.length === 0) return [...topics]
-  const needle = normalizeTopicFilterText(query)
-  return topics.filter((topic) => {
-    const name = getName(topic)
-    if (!name) return false
-    return normalizeTopicFilterText(name).includes(needle)
-  })
+  const matches = createTopicNameMatcher(query)
+  return topics.filter((topic) => matches(getName(topic)))
 }

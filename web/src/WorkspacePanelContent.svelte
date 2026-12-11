@@ -214,6 +214,7 @@
       channelId={selected.id}
       {activeTopicId}
       unavailable={channelUnavailable}
+      revoked={Boolean(currentChannel?.revoked)}
       {onselecttopic}
       onstartnewtopic={channelUnavailable || sendDisabled ? undefined : onstartnewtopic}
     />

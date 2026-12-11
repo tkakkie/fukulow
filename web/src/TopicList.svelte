@@ -18,6 +18,7 @@
     channelId,
     activeTopicId = null,
     unavailable = false,
+    revoked = false,
     onselecttopic,
     onstartnewtopic,
   }: {
@@ -28,6 +29,7 @@
     channelId?: string
     activeTopicId?: string | null
     unavailable?: boolean
+    revoked?: boolean
     onselecttopic: (topicId: string) => void
     onstartnewtopic?: () => void
   } = $props()
@@ -36,6 +38,7 @@
   const uState = $derived(unread ? unread.state : null)
   const isUnavailable = $derived(unavailable || topicState.unavailable)
   const orderedTopics = $derived([...topicState.topics].reverse())
+  const hasOlderPages = $derived(topicState.list.asOfSeq !== undefined && topicState.list.hasMore)
   let filterQuery = $state('')
   let filterInputRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
   const filteredTopics = $derived(
@@ -62,7 +65,7 @@
   })
 
   $effect(() => {
-    if (isUnavailable) {
+    if (isUnavailable || revoked) {
       filterQuery = ''
     }
   })
@@ -143,32 +146,32 @@
       {:else}
         <EmptyState title="読み込み済みのトピックに一致する名前がありません。" />
       {/if}
-
-      {#if topicState.list.asOfSeq !== undefined && topicState.list.hasMore}
-        <div class="topic-list-panel__older">
-          <Button variant="secondary" disabled={topicState.list.loading} onclick={() => void topics.loadList()}>
-            以前のトピックを読み込む
-          </Button>
-          {#if topicState.list.error}
-            <StatusBanner
-              tone="danger"
-              role="alert"
-              message="以前のトピックを読み込めませんでした。通信状況を確認して、もう一度お試しください。"
-              actionLabel="再試行"
-              onaction={() => void topics.loadList()}
-            />
-          {/if}
-        </div>
-      {/if}
     {:else if topicState.list.loading}
       <Skeleton rows={3} label="トピックを読み込み中" />
-    {:else if !topicState.list.error}
+    {:else if !topicState.list.error && !hasOlderPages}
       <EmptyState
         title="まだトピックがありません。"
         description="メッセージ入力欄でトピック名を指定して最初のメッセージを送信すると、トピックが作成されます。"
         actionLabel={onstartnewtopic ? '新しいトピックを作成' : undefined}
         onaction={onstartnewtopic}
       />
+    {/if}
+
+    {#if hasOlderPages}
+      <div class="topic-list-panel__older">
+        <Button variant="secondary" disabled={topicState.list.loading} onclick={() => void topics.loadList()}>
+          以前のトピックを読み込む
+        </Button>
+        {#if topicState.list.error}
+          <StatusBanner
+            tone="danger"
+            role="alert"
+            message="以前のトピックを読み込めませんでした。通信状況を確認して、もう一度お試しください。"
+            actionLabel="再試行"
+            onaction={() => void topics.loadList()}
+          />
+        {/if}
+      </div>
     {/if}
   {/if}
 </div>

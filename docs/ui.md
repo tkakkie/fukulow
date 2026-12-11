@@ -1,15 +1,15 @@
 # UI rules
 
-Shared web UI rules beyond code/tests (#200); Layout A2 (A2–A2-4), taking precedence over [mockups](https://claude.ai/artifact/DsU9pFNvLgGfBkimjCSZm5). Sync/send is UI only (`docs/spec/realtime.md` C1–C10, P1–P8). One home per fact; replace/merge. [Writing rules](workflow.md#13-splitting-a-doc)
+Shared web UI rules beyond code/tests (#200). Layout A2 (A2–A2-4); takes precedence over [mockups](https://claude.ai/artifact/DsU9pFNvLgGfBkimjCSZm5). Sync/send here is UI only; follow `docs/spec/realtime.md` (C1–C10, P1–P8). [Writing rules](workflow.md#13-splitting-a-doc)
 
 ## 1. Layout
 - Left to right (§4 tokens): **rail** (`--rail-width`: logo, navigation, presence, settings, self), rounded **チャンネル column** (`--channel-col-width`, `--navbox`), fluid rounded **main** card (minimum `--main-min-width` only at widths >= 960px), rounded **right panel** card (`--panel-width`, opens/closes).
 - Separate surfaces by tone, radius and `--region-gap`, never lines.
-- Column チャンネル are accordion rows: open rows show up to 5 recent/Unread トピック first, then `すべてのトピック(n)›` (opens panel トピック tab). Leave room for personal sections (#204).
-- Place Channel creation before the チャンネル list and reserve permission-hint space so loading/revalidation cannot shift rows.
+- Each チャンネル in the column is an accordion row. Open rows show that チャンネル's recent and Unread トピック first (up to 5), then `すべてのトピック(n)›` to open the panel's トピック tab. Leave room for personal sections (#204).
+- Place Channel creation before the チャンネル list so loading rows cannot move the form under the pointer. Reserve space for the permission hint so revalidation cannot move the rows.
 - Main shows one **view** (a チャンネル's main timeline or one トピック view). Its Composer is part of that view and posts to it.
 - The panel holds one **layer** (tabs トピック / 概要 / メンバー or a 返信のつながり).
-- Main/panel timelines own their scroll containers; page never scrolls. Use `min-width: 0` on flex/grid children and `overflow-wrap: anywhere` in Message bodies.
+- Each timeline in main or the panel has its own scroll container. The page never scrolls. Prevent text forcing width with `min-width: 0` on flex/grid children and `overflow-wrap: anywhere` in Message bodies.
 
 ## 2. Navigation: トピック and 返信のつながり
 - Open a トピック view from a トピック in the チャンネル column, a トピック summary line, the panel's トピック tab or the command palette. It replaces the main timeline. Its header shows `# チャンネル ›` and a back button to the main timeline.
@@ -41,7 +41,7 @@ Shared web UI rules beyond code/tests (#200); Layout A2 (A2–A2-4), taking prec
 
 - Script reads these widths only through `MediaQuery` (`svelte/reactivity`) with the CSS media query strings, from one shared definition.
 - When the right panel overlays main, use no scrim and keep main usable and scrollable.
-- Phone (A2-4): one screen at a time (チャンネル list -> view -> panel). Header `‹` goes up one level, replacing if previous entry is not that parent (§2). Browser/OS Back pops real history. Bottom tab bar shows only on チャンネル list.
+- Phone (A2-4): one screen at a time (チャンネル list -> view -> panel layer). Header `‹` always goes up one level, replacing the entry if the previous entry is not that parent (§2). Browser/OS Back pops real history: up a level after in-app navigation, possibly out of app from a direct link. Show the bottom tab bar only at the チャンネル list level.
 - At 320 CSS px, cards, dialogs and Composers fit with no horizontal scroll or clipped actions (WCAG 1.4.10). At 200% text zoom all actions remain reachable. Touch targets measure at least `--touch-target` on each axis (phone and other defaults in `web/src/app.css`).
 - Drafts: one per target (Organization, チャンネル, トピック or none, reply root or none) in an Account Session memory store outside per-Organization controllers. Organization switching, navigation, resizing and level changes keep drafts. Adapters only read and forward intents (#97).
 - Submit atomically moves draft text to the pending send and empties the Composer. Acknowledgements never touch drafts, so new text stays.
@@ -80,14 +80,14 @@ Values in `web/src/app.css` under `:root`; each colour token is declared once wi
 ## 5. Components and states
 Compose screens from the shared components (one per kind) in `web/src/ui/`: Button (primary, secondary, quiet, icon), Input/Textarea, Chip, Badge (Unread count, @), ListRow (チャンネル, トピック), MessageRow, ReactionBar, ReactorListDialog, ReactionPickerDialog, ReadMarker, TopicSummaryLine, Panel (back/close header, tabs), Dialog, StatusBanner, EmptyState, Skeleton. Give one-off styles a PR reason.
 
-- Prefer native elements (`<dialog>`, `<details>`, `<form>`, `required`); script only IME, busy and focus rules. Native elements never relax §6 or §9.
+- Use the native element when it provides the behaviour (`<dialog>`, `<details>`, `<form>` submit, `required`); script only the rules in this doc (IME, busy, focus targets). A native element never relaxes §6 or §9.
 
 - `Button` accepts `tabindex` (`0 | -1`) and `buttonRef` to keep pointer buttons out of `Tab` but focusable.
 - `MessageRow` gives each timeline one confirmed row `tabindex={0}` (active, else latest, §9); `Tab` enters without clearing drafts, and active-row links, Reaction chips and actions share `tabindex={0}`. Row `Enter`/`R` passes `rowRef`; reply click (`tabindex={-1}`) passes `buttonRef`.
 - Reactions (#629): `ReactionBar` shows count chips (`aria-current="true"` read-only; `aria-pressed="true"` writable) in `--tint`/`--on-tint`, opening paged `ReactorListDialog` (`名前（無効）`). `reactionWritesEnabled` gates writes and `ReactionPickerDialog` (300 ms settle, one in flight per (Message, emoji), 20-distinct limit allowing joins).
 - Edit/Delete (#287): edited Messages show muted `(編集済み)` without re-announcing; deleted roots show `このメッセージは削除されました` without meta/actions; `messageWritesEnabled` gates `編集`/`削除`, `E`/`Delete`, inline edit (`Esc` -> row focus) and delete `<dialog>` (cancel focused).
 - Saved Messages (#1578): row action `保存`/`保存を解除` (`aria-pressed`); `保存済み` view (rail, palette `保存済みを開く`) lists newest first, roving `↑`/`↓`, `Enter` open, unsave focus (next/previous/heading), `unavailable_count` notice with confirm `<dialog>` (`表示できない保存をまとめて解除`, also on the 1,000-cap error).
-- Panel トピック filter (#1610): filters loaded named Topics by NFKC lowercase substring (no requests; keeps order/badges; unnamed rows stay unfiltered and do not match active queries; resets on panel close, Channel/Organization change or access loss; no DM filter); copy `読み込み済みのトピックを絞り込む`, `絞り込みを解除` (restores input focus), `読み込み済みのトピックに一致する名前がありません。`, `以前のトピックを読み込む` (stays while more pages exist).
+- Panel トピック filter (#1610): NFKC lowercase substring over loaded named Topics (local; keeps order/badges; unnamed stay unfiltered, excluded when active; resets on close, Channel/Org switch, access loss/revoke; none on DMs); `読み込み済みのトピックを絞り込む`, `絞り込みを解除` (focuses input), `読み込み済みのトピックに一致する名前がありません。`, `以前のトピックを読み込む` (while `has_more`).
 - Composer emoji: `:query` opens the emoji listbox; `Enter`/`Tab` accepts while open (local exception to §9 `Tab`).
 - `Timeline`, `TopicView` and `ReplyPanel` share the Timeline and Viewport Controllers (§8).
 - Sender labels: show authorized Messages once positioned after a short bounded wait for first-page author names, rendering `メンバー` for pending or unknown authors and updating labels in place when names arrive without remounting rows or re-announcing; see §10 for deactivated authors.
@@ -122,12 +122,12 @@ Render states consistently everywhere (A2-2). Each state with fixed copy is one 
 - One polite `role="status"` per page is the sole live region for these events. Banners have no live role. Announce each live Message from someone else in the current view once after its 2 s window closes (`田中 美咲: 本文の先頭 80 文字`, or `新着メッセージ n件` for several in that window). The up-to-2 s delay for a single Message avoids duplicates.
 - While sender lookup is pending, hold that Message and later Messages in the view until the ready prefix can enter the 2 s window. Settled omission or failure uses `メンバー`. View change or teardown drops deferred Messages.
 - Also announce view changes (§2) and connection changes (after the 2 s delay). Never announce initial history, older pages, gap fills, reconnect replay, reordering, summary moves, Unread badge or read-marker changes, own sends or their confirmations. Errors needing action use `role="alert"` once.
-- Full keyboard use (§9), visible focus (§4), action focus (§2, §5). After send, keep Composer focus. Enter never sends while composing (`isComposing` or `keyCode 229`).
+- Full keyboard use (§9), visible focus (§4), action focus (§2, §5). After send, keep Composer focus. Enter never sends while composing (§9).
 - Icon-only buttons include the shortcut in `aria-label`, e.g. `パネルを閉じる(Esc)`.
 
 ## 7. Theme and text size
 - Per-device settings in the rail's 設定 dialog. Theme: `システムに合わせる` (default, `prefers-color-scheme`), `ライト`, `ダーク`. Size: `小`, `標準` (default), `大`, `特大`. Scale root font in `web/src/app.css`: `html` for 標準, `data-text-size` values `s`, `l`, `xl` for 小, 大, 特大. Browser zoom still works.
-- The sole web-storage exemption is `web/src/ui-settings.ts` (#48): `fukulow.ui.theme` (`light | dark`, absent = system) and `fukulow.ui.text-size` (`s | l | xl`, absent = standard). Validate reads and remove unknown values, using defaults. Storage errors use in-memory defaults. Test that no other key or value can be stored. The same PR must enforce the only-file storage exemption in the web-boundary check with a negative test.
+- The sole web-storage exemption is `web/src/ui-settings.ts` (#48): `fukulow.ui.theme` (`light | dark`, absent = system) and `fukulow.ui.text-size` (`s | l | xl`, absent = standard). Validate reads, removing unknown values and using defaults (storage errors use in-memory defaults); no other key or value may be stored.
 - Apply in `main.ts` before mount. No inline script (CSP, #197).
 
 ## 8. Timeline scroll
@@ -158,14 +158,14 @@ Keyboard first: every action has a keyboard path; frequent ones have shortcuts a
 - Conflicts: browser, OS and screen-reader shortcuts are not overridden (`⌘W/T/N/L/R/F`, `⌘[ ]`, `Alt+←/→`, `Tab`, `F6`). One deliberate exception: `Ctrl+K`/`⌘K`, which Chrome on Windows uses for address-bar search; a chat convention, always paired with the visible 検索 button. Regions are reached by landmarks and the skip link, not by a shortcut.
 - Matching: exact modifiers only; ignore events with `defaultPrevented`; the IME wins while composing (`isComposing`, `keyCode 229`); in text fields text editing wins for every key without `⌘`, except `↑` in an empty Composer. Row keys act only when the row itself is the event target, never a control inside it.
 - One keymap module drives handlers, shortcut list, palette hints and labels. No remapping yet.
-- Palette (board A2-1, Tweaks): modal `dialog` with `combobox`/`listbox` (`aria-activedescendant`), grouped as チャンネル, トピック (loaded lists; server Search is separate) and 操作 (incl. `保存済みを開く`) with shortcuts. Traps focus; `Esc` restores invoker focus; moves apply §2 focus rules.
+- Palette (board A2-1, Tweaks): modal `dialog` with `combobox`/`listbox` (`aria-activedescendant`), grouped as チャンネル, トピック (loaded lists; server Search is separate) and 操作 with shortcuts. Traps focus; `Esc` restores invoker focus; moves apply §2 focus rules.
 
 ## 10. Japanese copy
 - Every Message view and announcement retains `名前（無効）` for deactivated authors (full-width parentheses, no space). Long names truncate with an ellipsis keeping `（無効）` visible, revealing the full name on hover, row focus and tap, and as ordinary accessible text. Never use colour alone.
 - Polite plain tone (です・ます), short; no exclamation marks; no blame.
 - Errors: what happened + what to do, for example `メッセージを読み込めませんでした。通信状況を確認して、もう一度お試しください。` Never show raw codes, HTTP status or English error values.
 - Desktop notifications (#413): `新しいダイレクトメッセージがあります` for DMs, else `新しいメンションがあります`; no body, sender, names or count.
-- Buttons are verbs: `送信`, `再試行`, `再送する`, `破棄`, `チャンネル一覧へ`, `保存`, `保存を解除`, `表示できない保存をまとめて解除`.
+- Buttons are verbs: `送信`, `再試行`, `再送する`, `破棄`, `チャンネル一覧へ`.
 - Unread badges use `未読 n件` as their accessible label (`Badge`); timeline read marker uses `未読` (`ReadMarker`); Reaction chips announce `<label> n件` (plus `（リアクション済み）` when own), picker trigger `リアクションを追加`.
 - Terms only from `docs/spec.md`; no synonyms (not スレッド for 返信のつながり, not ワークスペース for 組織).
 - Channel creation: `公開範囲` groups native radios `公開` (default) / `非公開`. `can_create_channels` gates the form (hidden for Guests). Success resets to `公開`; refusal keeps selection. Capability revalidation keeps an allowed form and input focus mounted while submission waits; a confirmed denial removes it.

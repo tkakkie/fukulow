@@ -34,12 +34,52 @@ function topicButtonsIn(root: MiniElement): MiniElement[] {
 
 describe('TopicList filter in the right panel', () => {
   it('keeps older-page button on zero matches, loads only on click, applies active filter to newly loaded rows, and sends no requests when typing or clearing', async () => {
-    let listCalls = 0
     const net = fakeNetwork()
     const baseOptions = net.options('me')
+    const baseTopicsApi = baseOptions.topicsApi!
     const mNewest = { ...record(3, 'c1'), id: 'm-3', sender: 'other', body: '最新本文', topic_id: 't-new' }
     const mOlderMatch = { ...record(1, 'c1'), id: 'm-1', sender: 'other', body: '過去本文', topic_id: 't-old-match' }
     const mOlderOther = { ...record(2, 'c1'), id: 'm-2', sender: 'other', body: '別本文', topic_id: 't-old-other' }
+
+    const listTimelineSpy = vi.fn(baseTopicsApi.listTimeline)
+    const listTopicsSpy = vi.fn(async (channelId: string, query?: Parameters<typeof baseTopicsApi.listTopics>[1], signal?: AbortSignal) => {
+      if (channelId === 'c1' && query?.before_position === undefined) {
+        return ok({
+          history_generation: HISTORY_GENERATION,
+          as_of_seq: 3,
+          observed_seq: 3,
+          has_more: true,
+          topics: [topicSummaryItem('t-new', 'リリース準備', mNewest, { firstSeq: 3, lastSeq: 3 })],
+        })
+      }
+      if (channelId === 'c1' && query?.before_position !== undefined) {
+        return ok({
+          history_generation: HISTORY_GENERATION,
+          as_of_seq: 3,
+          observed_seq: 3,
+          has_more: false,
+          topics: [
+            topicSummaryItem('t-old-match', '障害対応ログ', mOlderMatch, { firstSeq: 1, lastSeq: 1 }),
+            topicSummaryItem('t-old-other', '定例メモ', mOlderOther, { firstSeq: 2, lastSeq: 2 }),
+          ],
+        })
+      }
+      return baseTopicsApi.listTopics(channelId, query, signal)
+    })
+    const getTopicSummarySpy = vi.fn(baseTopicsApi.getTopicSummary)
+    const listTopicMessagesSpy = vi.fn(baseTopicsApi.listTopicMessages)
+    const resetTopicApiSpies = () => {
+      listTimelineSpy.mockClear()
+      listTopicsSpy.mockClear()
+      getTopicSummarySpy.mockClear()
+      listTopicMessagesSpy.mockClear()
+    }
+    const expectNoTopicApiCalls = () => {
+      expect(listTimelineSpy).not.toHaveBeenCalled()
+      expect(listTopicsSpy).not.toHaveBeenCalled()
+      expect(getTopicSummarySpy).not.toHaveBeenCalled()
+      expect(listTopicMessagesSpy).not.toHaveBeenCalled()
+    }
 
     const rawSession = createSession({
       selfId: 'me',
@@ -47,32 +87,10 @@ describe('TopicList filter in the right panel', () => {
       onEnded: () => {},
       ...baseOptions,
       topicsApi: {
-        ...baseOptions.topicsApi!,
-        async listTopics(channelId, query) {
-          listCalls++
-          if (channelId === 'c1' && query?.before_position === undefined) {
-            return ok({
-              history_generation: HISTORY_GENERATION,
-              as_of_seq: 3,
-              observed_seq: 3,
-              has_more: true,
-              topics: [topicSummaryItem('t-new', 'リリース準備', mNewest, { firstSeq: 3, lastSeq: 3 })],
-            })
-          }
-          if (channelId === 'c1' && query?.before_position !== undefined) {
-            return ok({
-              history_generation: HISTORY_GENERATION,
-              as_of_seq: 3,
-              observed_seq: 3,
-              has_more: false,
-              topics: [
-                topicSummaryItem('t-old-match', '障害対応ログ', mOlderMatch, { firstSeq: 1, lastSeq: 1 }),
-                topicSummaryItem('t-old-other', '定例メモ', mOlderOther, { firstSeq: 2, lastSeq: 2 }),
-              ],
-            })
-          }
-          return baseOptions.topicsApi!.listTopics(channelId, query)
-        },
+        listTimeline: listTimelineSpy,
+        listTopics: listTopicsSpy,
+        getTopicSummary: getTopicSummarySpy,
+        listTopicMessages: listTopicMessagesSpy,
       },
     })
     const sessionModel = createTopicWorkspaceSession(rawSession)
@@ -107,17 +125,18 @@ describe('TopicList filter in the right panel', () => {
     flushSync()
 
     const panel = host.querySelector('#panel-content')!
-    expect(listCalls).toBe(1)
+    expect(listTopicsSpy).toHaveBeenCalledTimes(1)
     expect(topicButtonsIn(panel).map((b) => b.getAttribute('data-topic-id'))).toEqual(['t-new'])
 
-    // Typing a query that matches zero loaded Topics sends no request
+    // Typing a query that matches zero loaded Topics sends no Topic API requests
+    resetTopicApiSpies()
     const input = filterInputIn(panel)!
     expect(input).toBeDefined()
     setInputValue(input, '障害対応')
     await settle()
     flushSync()
 
-    expect(listCalls).toBe(1)
+    expectNoTopicApiCalls()
     expect(topicButtonsIn(panel)).toHaveLength(0)
     expect(panel.textContent).toContain('読み込み済みのトピックに一致する名前がありません。')
 
@@ -129,13 +148,14 @@ describe('TopicList filter in the right panel', () => {
     await settle()
     flushSync()
 
-    expect(listCalls).toBe(2)
+    expect(listTopicsSpy).toHaveBeenCalledTimes(1)
     // Newly loaded rows get the active filter ('障害対応')
     expect(topicButtonsIn(panel).map((b) => b.getAttribute('data-topic-id'))).toEqual(['t-old-match'])
     expect(panel.textContent).toContain('トピック: 障害対応ログ')
     expect(panel.textContent).not.toContain('トピック: 定例メモ')
 
-    // Clearing the filter sends no request and restores all loaded Topics in activity order
+    // Clearing the filter sends no Topic API requests and restores all loaded Topics in activity order
+    resetTopicApiSpies()
     const clearBtn = buttonsByText(panel, '絞り込みを解除')[0]
     expect(clearBtn).toBeDefined()
     clearBtn!.click()
@@ -143,7 +163,7 @@ describe('TopicList filter in the right panel', () => {
     await settle()
     flushSync()
 
-    expect(listCalls).toBe(2)
+    expectNoTopicApiCalls()
     expect(input.value).toBe('')
     expect(buttonsByText(panel, '絞り込みを解除')).toHaveLength(0)
     expect(topicButtonsIn(panel).map((b) => b.getAttribute('data-topic-id'))).toEqual([
@@ -240,13 +260,13 @@ describe('TopicList filter in the right panel', () => {
     flushSync()
     expect(dom.doc.activeElement).toBe(input)
 
-    // Filter again and select the matching Topic button (keyboard activation of native <button>)
+    // Filter again and select the matching Topic button via Enter keydown (keyboard activation)
     setInputValue(input, 'ﾃﾞﾌﾟﾛｲ')
     flushSync()
     const filteredButtons = topicButtonsIn(panel)
     expect(filteredButtons.map((b) => b.getAttribute('data-topic-id'))).toEqual(['t-alpha'])
     filteredButtons[0]!.focus()
-    filteredButtons[0]!.click()
+    filteredButtons[0]!.dispatchEvent(new MiniDomEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     flushSync()
     await settle()
     flushSync()
@@ -456,5 +476,184 @@ describe('TopicList filter in the right panel', () => {
     expect(topicButtonsIn(host)).toHaveLength(1)
 
     await unmount(instance)
+  })
+
+  it('resets the filter on channel_access_revoked before channel_access_lost so regaining access on the same route shows unfiltered rows', async () => {
+    const net = fakeNetwork()
+    const rawSession = createSession({
+      selfId: 'me',
+      organizationId: 'org-1',
+      onEnded: () => {},
+      ...net.options('me'),
+    })
+    const sessionModel = createTopicWorkspaceSession(rawSession)
+
+    const m1 = { ...record(1, 'c1'), id: 'm-1', sender: 'other', body: '本文1', topic_id: 't-one' }
+    const m2 = { ...record(2, 'c1'), id: 'm-2', sender: 'other', body: '本文2', topic_id: 't-two' }
+    net.timelines.c1 = ok({
+      authors: { identities: [] },
+      history_generation: HISTORY_GENERATION,
+      as_of_seq: 2,
+      observed_seq: 2,
+      has_more: false,
+      items: [],
+    })
+    net.topicLists.c1 = ok({
+      history_generation: HISTORY_GENERATION,
+      as_of_seq: 2,
+      observed_seq: 2,
+      has_more: false,
+      topics: [
+        topicSummaryItem('t-one', 'リリース計画', m1, { firstSeq: 1, lastSeq: 1 }),
+        topicSummaryItem('t-two', '設計レビュー', m2, { firstSeq: 2, lastSeq: 2 }),
+      ],
+    })
+    net.socket.onReady()
+    net.lists[0].resolve(ok({ history_generation: HISTORY_GENERATION, channels: [channel('c1', 'general')] }))
+
+    const { navigation } = createTopicWorkspaceNavigation('/o/org-1/c/c1?panel=topics')
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const instance = mount(Workspace, {
+      target: host as unknown as Element,
+      props: {
+        navigation,
+        session: sessionModel,
+        organization: topicWorkspaceOrganization(),
+        selectedOrganizationId: 'org-1',
+      },
+    })
+
+    await settle()
+    net.subscribed('c1', 2)
+    await settle()
+    flushSync()
+
+    const panel = host.querySelector('#panel-content')!
+    setInputValue(filterInputIn(panel)!, 'リリース')
+    expect(topicButtonsIn(panel).map((b) => b.getAttribute('data-topic-id'))).toEqual(['t-one'])
+
+    // A9 revoke hides rows while timeline status stays ready (no channel_access_lost yet)
+    net.event({ type: 'channel_access_revoked', channel_id: 'c1' })
+    flushSync()
+    await settle()
+    flushSync()
+    expect(topicButtonsIn(panel)).toHaveLength(0)
+
+    // Regaining access on the same route must not re-apply the pre-revoke filter
+    net.event({ type: 'channel_access_gained', channel_id: 'c1' })
+    flushSync()
+    await settle()
+    for (const pending of net.lists) {
+      pending.resolve(ok({ history_generation: HISTORY_GENERATION, channels: [channel('c1', 'general')] }))
+    }
+    await settle()
+    flushSync()
+
+    expect(filterInputIn(panel)?.value).toBe('')
+    expect(topicButtonsIn(panel).map((b) => b.getAttribute('data-topic-id'))).toEqual(['t-two', 't-one'])
+
+    navigation.destroy()
+    await unmount(instance)
+    sessionModel.close()
+  })
+
+  it('keeps the older-page button reachable when a live deletion removes the last loaded Topic while more pages exist', async () => {
+    const net = fakeNetwork()
+    const baseOptions = net.options('me')
+    const mNewest = { ...record(3, 'c1'), id: 'm-3', sender: 'other', body: '最新本文', topic_id: 't-new' }
+    const mOlder = { ...record(1, 'c1'), id: 'm-1', sender: 'other', body: '過去本文', topic_id: 't-old' }
+
+    const rawSession = createSession({
+      selfId: 'me',
+      organizationId: 'org-1',
+      onEnded: () => {},
+      ...baseOptions,
+      topicsApi: {
+        ...baseOptions.topicsApi!,
+        async listTopics(channelId, query, signal) {
+          if (channelId === 'c1' && query?.before_position === undefined) {
+            return ok({
+              history_generation: HISTORY_GENERATION,
+              as_of_seq: 3,
+              observed_seq: 3,
+              has_more: true,
+              topics: [topicSummaryItem('t-new', '削除されるトピック', mNewest, { firstSeq: 3, lastSeq: 3 })],
+            })
+          }
+          if (channelId === 'c1' && query?.before_position !== undefined) {
+            return ok({
+              history_generation: HISTORY_GENERATION,
+              as_of_seq: 3,
+              observed_seq: 3,
+              has_more: false,
+              topics: [topicSummaryItem('t-old', '過去のトピック', mOlder, { firstSeq: 1, lastSeq: 1 })],
+            })
+          }
+          return baseOptions.topicsApi!.listTopics(channelId, query, signal)
+        },
+      },
+    })
+    const sessionModel = createTopicWorkspaceSession(rawSession)
+
+    net.timelines.c1 = ok({
+      authors: { identities: [] },
+      history_generation: HISTORY_GENERATION,
+      as_of_seq: 3,
+      observed_seq: 3,
+      has_more: false,
+      items: [],
+    })
+    net.socket.onReady()
+    net.lists[0].resolve(ok({ history_generation: HISTORY_GENERATION, channels: [channel('c1', 'general')] }))
+
+    const { navigation } = createTopicWorkspaceNavigation('/o/org-1/c/c1?panel=topics')
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const instance = mount(Workspace, {
+      target: host as unknown as Element,
+      props: {
+        navigation,
+        session: sessionModel,
+        organization: topicWorkspaceOrganization(),
+        selectedOrganizationId: 'org-1',
+      },
+    })
+
+    await settle()
+    net.subscribed('c1', 3)
+    await settle()
+    flushSync()
+
+    const panel = host.querySelector('#panel-content')!
+    expect(topicButtonsIn(panel).map((b) => b.getAttribute('data-topic-id'))).toEqual(['t-new'])
+
+    // Live deletion removes the only loaded Topic while has_more is still true
+    net.event({
+      type: 'message',
+      kind: 'delete',
+      seq: 4,
+      message: { ...mNewest, version: 4, deleted: true, body: undefined, mentions: undefined },
+    })
+    flushSync()
+    await settle()
+    flushSync()
+
+    expect(topicButtonsIn(panel)).toHaveLength(0)
+    expect(panel.textContent).not.toContain('まだトピックがありません。')
+    const loadOlderBtn = buttonsByText(panel, '以前のトピックを読み込む')[0]
+    expect(loadOlderBtn).toBeDefined()
+
+    // Clicking the older-page button loads the next page
+    loadOlderBtn!.click()
+    flushSync()
+    await settle()
+    flushSync()
+
+    expect(topicButtonsIn(panel).map((b) => b.getAttribute('data-topic-id'))).toEqual(['t-old'])
+
+    navigation.destroy()
+    await unmount(instance)
+    sessionModel.close()
   })
 })
