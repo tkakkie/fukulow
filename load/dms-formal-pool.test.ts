@@ -126,7 +126,8 @@ test('production v2 and general v3 preserve v1 judgement inputs', () => {
   for (const pool of ['send_preflight', 'send_admitted']) {
     const other = { ...v3[0], fields: { ...v3[0].fields, pool } };
     assert.equal(parseFields(other.fields)?.pool, pool);
-    assert.match(evaluate([v3[0], other, ...v3.slice(1)]).reasons.join(), /require a single general pool/);
+    const missing = pool === 'send_preflight' ? 'send_admitted' : 'send_preflight';
+    assert.deepEqual(evaluate([v3[0], other, ...v3.slice(1)]).reasons, [missing + ': Missing pool_stats lines']);
   }
   v2[4].fields.sample_sequence = 1;
   assert.match(evaluate(v2).reasons.join(), /restart/);
@@ -160,4 +161,124 @@ test('pilot rejects mixed pool_stats versions across streams', () => {
 test('pilot rejects three complete v3 streams with zero acquisitions', () => {
   assert.deepEqual(pilotReasons(pilotPools.flatMap(pool => pilotStream(pool))),
     ['Zero acquisitions in measurement window']);
+});
+
+const splitWaits = {
+  general: Array(100).fill(1000),
+  send_preflight: [...Array(93).fill(5000), ...Array(4).fill(10000), ...Array(3).fill(100000)],
+  send_admitted: [...Array(92).fill(5000), ...Array(7).fill(25000), 50000],
+} satisfies Record<PilotPool, number[]>;
+
+function splitRows() {
+  const active = {
+    general: (i: number) => i === 0 ? 7 : i === 10 ? 21 : 11,
+    send_preflight: (i: number) => i === 0 ? 12 : 8,
+    send_admitted: () => 5,
+  };
+  return pilotPools.map((pool, index) => v2Rows(fixture(splitWaits[pool], active[pool])).map((row, i) => {
+    row.fields.version = 3;
+    row.fields.pool = pool;
+    const factor = index + 1;
+    const errors = ['timeout', 'closed', 'io', 'database', 'other', 'cancelled'];
+    for (const [errorIndex, error] of errors.entries()) {
+      row.fields['acquire_' + error] = i * factor * (errorIndex + 1);
+    }
+    row.fields.acquire_success = i * (100 - 21 * factor);
+    return row;
+  }));
+}
+
+function assertSplitNotEvaluated(rows: ReturnType<typeof fixture>, reason: RegExp) {
+  const result = evaluate(rows);
+  assert.match(result.reasons.join(), reason);
+  assert.deepEqual(result.evidence, {});
+  assert.ok(poolRows(result).every(row => row.status === 'NOT EVALUATED'));
+}
+
+test('formal split pools merge wait buckets and sum aligned occupancy and outcomes', () => {
+  const streams = splitRows();
+  // The 285th of 300 waits is in the 5 ms bucket and the 297th is in the 50 ms bucket.
+  // The only total over 24 is 34 at tick 10. The preflight peak is at tick 0.
+  const result = evaluate(streams[0].flatMap((_, i) => streams.map(stream => stream[i])));
+  assert.deepEqual(result.reasons, []);
+  assert.equal(result.version, 3);
+  assert.deepEqual(result.window, { baseline: from, end: to, samples: 21, acquisitions: 6000 });
+  assert.deepEqual(result.evidence, {
+    'pool.p95': 5, 'pool.p99': 50, 'pool.activeP95': 24, 'pool.peak': 34,
+    'pool.timeouts': 120, 'pool.acquire_timeout': 120, 'pool.acquire_success': 3480,
+    'pool.acquire_closed': 240, 'pool.acquire_io': 360, 'pool.acquire_database': 480,
+    'pool.acquire_other': 600, 'pool.acquire_cancelled': 720,
+  });
+});
+
+test('formal split requires acquisitions across the app', () => {
+  const evaluateActivePool = (activePool?: PilotPool) =>
+    evaluate(pilotPools.flatMap(pool => pilotStream(pool, activePool)));
+  const result = evaluateActivePool('send_admitted');
+  assert.deepEqual(result.reasons, []);
+  assert.equal(result.window?.acquisitions, 20);
+  assert.equal(result.evidence['pool.p95'], 1);
+  assert.deepEqual(evaluateActivePool().reasons, ['Zero acquisitions in measurement window']);
+});
+
+for (const [index, pool] of pilotPools.entries()) {
+  test('formal split NOT EVALUATED without ' + pool, () => {
+    assertSplitNotEvaluated(splitRows().filter((_, i) => i !== index).flat(),
+      new RegExp('^' + pool + ': Missing pool_stats lines$'));
+  });
+}
+
+test('formal split NOT EVALUATED on a restart in one pool', () => {
+  const streams = splitRows();
+  streams[1][10].fields.sample_sequence = 1;
+  assertSplitNotEvaluated(streams.flat(), /^send_preflight: .*restart/);
+});
+
+test('formal split names the stream with invalid coverage', () => {
+  const streams = splitRows();
+  streams[0][10].fields.coverage = 'requests_only';
+  assertSplitNotEvaluated(streams.flat(), /^general: Unsupported coverage/);
+});
+
+function shiftSample(stream: ReturnType<typeof fixture>, index: number, offset: number) {
+  stream[index].timestamp = new Date(from + index * 1000 + offset).toISOString();
+  stream[index].fields.sample_elapsed_ms = 1000 + offset;
+  stream[index + 1].fields.sample_elapsed_ms = 1000 - offset;
+}
+
+test('formal split accepts 100 ms of skew and rejects 101 ms between any two pools', () => {
+  const streams = splitRows();
+  shiftSample(streams[1], 10, 50);
+  shiftSample(streams[2], 10, -50);
+  assert.deepEqual(evaluate(streams.flat()).reasons, []);
+  shiftSample(streams[2], 10, -51);
+  assertSplitNotEvaluated(streams.flat(), /Misaligned pool samples.*101 ms.*maximum 100 ms/);
+});
+
+test('formal split NOT EVALUATED when a tick straddles the window boundary', () => {
+  const streams = splitRows();
+  streams[1][20].timestamp = new Date(to + 1).toISOString();
+  assertSplitNotEvaluated(streams.flat(), /Misaligned pool samples.*unequal in-window sample counts/);
+});
+
+test('formal split rejects an unknown pool and mixed versions', () => {
+  const streams = splitRows();
+  assertSplitNotEvaluated([...streams.flat(), fixture()[0]], /^Mixed pool_stats versions$/);
+  const unknown = streams[0].map(row => ({ ...row, fields: { ...row.fields, pool: 'unknown' } }));
+  assertSplitNotEvaluated([...streams.flat(), ...unknown], /^Invalid pool_stats version, exact field set, types or timestamp$/);
+});
+
+test('formal split and single pool with identical values fail the same budgets', () => {
+  const split = evaluate(splitRows().flat());
+  const single = fixture(Object.values(splitWaits).flat(), i => i === 10 ? 34 : 24);
+  for (const row of single) {
+    row.fields.idle = Math.max(0, Number(row.fields.idle));
+    row.fields.acquire_timeout = (Number(row.fields.sample_sequence) - 1) * 6;
+  }
+  const singleResult = evaluate(single);
+  assert.deepEqual(split.reasons, []);
+  assert.deepEqual(singleResult.reasons, []);
+  assert.deepEqual(poolRows(split), poolRows(singleResult));
+  assert.deepEqual(poolRows(split).filter(row => row.status === 'FAIL').map(row => row.budget),
+    ['pool.peak', 'pool.timeouts']);
 });

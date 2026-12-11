@@ -9,7 +9,7 @@ const v1 = ['event', 'coverage', 'uncovered_paths', ...numeric].sort().join(',')
 const peakNumbers = ['checkout_in_use', 'checkout_in_use_peak', 'acquire_in_flight_peak', 'sample_started_unix_ms'];
 const v2 = [...v1.split(','), ...peakNumbers, 'peak_counts_valid', 'watermark_bins_json'].sort().join(',');
 const v3 = [...v2.split(','), 'pool'].sort().join(',');
-const poolLabels = ['general', 'send_preflight', 'send_admitted'] as const;
+export const poolLabels = ['general', 'send_preflight', 'send_admitted'] as const;
 type PoolLabel = typeof poolLabels[number];
 
 /** Older logs had a single unnamed pool. Only v3 rows may carry a pool label. */
