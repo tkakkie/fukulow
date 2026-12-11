@@ -30,12 +30,15 @@ export const topicsApi = (organizationId: string, generation: () => string | und
   getTopicSummary: (c, t, signal) => api.getTopicSummary(organizationId, c, t, undefined, signal, { history_generation: generation() }),
   listTopicMessages: (c, t, q, signal) => api.listTopicMessages(organizationId, c, t, q, undefined, signal),
 })
+export type OlderPageOptions = {
+  readonly shouldPublishError?: () => boolean
+}
 type Paging = { asOfSeq?: number; before?: number; through?: number; hasMore: boolean; hasNewer: boolean; following: boolean; newerCount: number; loading: boolean; error: boolean }
-type TopicWindow = { asOfSeq?: number; messages: Map<number, Message>; before?: number; through?: number; initialized: boolean; hasMore: boolean; hasNewer: boolean; following: boolean; newerCount: number; loading: boolean; error: boolean; notFound: boolean; invalidationRetries: number }
+type TopicWindow = { asOfSeq?: number; messages: Map<number, Message>; before?: number; through?: number; initialized: boolean; hasMore: boolean; hasNewer: boolean; following: boolean; newerCount: number; loading: boolean; error: boolean; notFound: boolean; invalidationRetries: number; epoch: number }
 const MAX_INITIAL_TOPIC_INVALIDATION_RETRIES = 3
 const paging = (): Paging => ({ hasMore: true, hasNewer: false, following: true, newerCount: 0, loading: false, error: false })
-const topicWindow = (): TopicWindow => ({ messages: new Map(), initialized: false, hasMore: true, hasNewer: false, following: true, newerCount: 0, loading: false, error: false, notFound: false, invalidationRetries: 0 })
-const window = (channel: string, generation: number, accessGen: number) => ({ channel, generation, accessGen, revoked: false, main: paging(), list: paging(), messages: new Map<number, Message>(),
+const topicWindow = (epoch: number): TopicWindow => ({ messages: new Map(), initialized: false, hasMore: true, hasNewer: false, following: true, newerCount: 0, loading: false, error: false, notFound: false, invalidationRetries: 0, epoch })
+const window = (channel: string, generation: number, accessGen: number) => ({ channel, generation, accessGen, revoked: false, main: paging(), mainEpoch: 0, list: paging(), messages: new Map<number, Message>(),
   listRead: Promise.resolve(), listVersion: 0, listPage: undefined as symbol | undefined,
   moveRefresh: undefined as { main: boolean; list: boolean; summaries: Set<string> } | undefined,
   activeTopic: undefined as string | undefined,
@@ -83,6 +86,7 @@ export function createTopics(sync: Sync, options: {
   let batching = false
   let sessionToken = 0
   let nextGeneration = 1
+  let nextTopicEpoch = 1
   const freezeWindow = (w: Window, preserveInitialTopicLoading = false) => {
     clearSummaryTimers(w)
     w.reads.clear()
@@ -134,7 +138,7 @@ export function createTopics(sync: Sync, options: {
     const fresh = window(channel, nextGeneration++, channelAccess.generation(channel))
     fresh.moveRefresh = refresh
     fresh.activeTopic = topic
-    if (topic !== undefined) fresh.topics.set(topic, topicWindow())
+    if (topic !== undefined) fresh.topics.set(topic, topicWindow(nextTopicEpoch++))
     windows.set(channel, fresh)
     queueMicrotask(() => {
       if (!current(channel, fresh)) return
@@ -477,7 +481,7 @@ export function createTopics(sync: Sync, options: {
     forgetSummaryRead: (w, topic) => { w.reads.delete(`summary:${topic}`) },
     markTopicNotFound(w, topic) {
       let t = w.topics.get(topic)
-      if (!t) w.topics.set(topic, t = topicWindow())
+      if (!t) w.topics.set(topic, t = topicWindow(nextTopicEpoch++))
       t.notFound = true
       t.messages.clear()
       w.baselines.delete(topic)
@@ -776,7 +780,7 @@ export function createTopics(sync: Sync, options: {
     trimMain(w, older ? 'older' : 'newer')
   }
 
-  async function loadMainPage(channel: string, bootstrap = false, latest = false, restarted = false, place?: () => boolean): Promise<Result<TimelinePage>> {
+  async function loadMainPage(channel: string, bootstrap = false, latest = false, restarted = false, place?: () => boolean, shouldPublishError?: () => boolean): Promise<Result<TimelinePage>> {
     if (!closed) reconcileSync()
     if (channelAccess.isRevoked(channel)) return { ok: false, kind: 'network' }
     if (bootstrap) {
@@ -789,6 +793,7 @@ export function createTopics(sync: Sync, options: {
     }
     const w = getWindow(channel), p = w.main, generation = w.generation, accessGen = channelAccess.generation(channel)
     if (!current(channel, w) || (!latest && (p.loading || !p.hasMore))) return { ok: false, kind: 'network' }
+    if (bootstrap || latest || restarted) w.mainEpoch++
     p.loading = true; p.error = false; notify(channel)
     const query: ListTimelineQuery = latest || p.asOfSeq === undefined ? { history_generation: sync.get().historyGeneration } : { history_generation: sync.get().historyGeneration, as_of_seq: p.asOfSeq, before_position: p.before }
     const early = bootstrap ? options.initialTimeline?.take(channel) : undefined
@@ -805,7 +810,7 @@ export function createTopics(sync: Sync, options: {
       } else {
         for (const id of w.mainTopics) if (!w.listTopics.has(id) && !w.topics.has(id)) w.baselines.delete(id)
         w.main = paging(); w.messages.clear(); w.mainTopics.clear(); w.mainPositions.clear()
-        return loadMainPage(channel, bootstrap, latest, true, place)
+        return loadMainPage(channel, bootstrap, latest, true, place, shouldPublishError)
       }
     }
     // An empty log has no Message identities or Unread baselines to invalidate.
@@ -814,7 +819,7 @@ export function createTopics(sync: Sync, options: {
       current(channel, w) && w.main === p && !w.reads.has('main') &&
       result.ok && result.data.as_of_seq === 0 && result.data.items.length === 0 && !result.data.has_more)
     if (accepted() && w.main === p) {
-      p.loading = false; p.error = !result.ok
+      p.loading = false; p.error = !result.ok && shouldPublishError?.() !== false
       if (result.ok) {
         const messages = result.data.items.map(item => item.kind === 'message' ? item.message : item.topic.latest_message)
         const reactions = withSync(channel, () => sync.settleProjection(channel, messages, result.data.observed_seq))
@@ -848,13 +853,13 @@ export function createTopics(sync: Sync, options: {
     }
     return accepted() ? result : { ok: false, kind: 'network' }
   }
-  async function reanchorMain(channel: string, w: Window) {
+  async function reanchorMain(channel: string, w: Window, shouldPublishError?: () => boolean) {
     if (!current(channel, w)) return false
     const p = w.main
     p.loading = true; p.error = false; p.hasNewer = true; notify(channel)
     const { result, isCurrent } = await read(channel, w, 'main', () => options.api.listTimeline(channel, {}))
     if (!isCurrent() || w.main !== p) return false
-    p.loading = false; p.error = !result.ok
+    p.loading = false; p.error = !result.ok && shouldPublishError?.() !== false
     if (result.ok) {
       p.through = Math.min(result.data.as_of_seq, Math.max(p.through ?? p.asOfSeq ?? 0, sync.get().channels[channel]?.cursor ?? 0))
       p.asOfSeq = result.data.as_of_seq
@@ -1036,7 +1041,16 @@ export function createTopics(sync: Sync, options: {
       if (!value) snapshots.set(channel, value = snapshot(channel))
       return value
     },
-    async loadMain(channel: string): Promise<boolean> {
+    mainWindowGeneration(channel: string): string {
+      const w = windows.get(channel)
+      return `${sessionToken}:${sync.get().historyEpoch}:${channelAccess.generation(channel)}:${w?.generation ?? 0}:${w?.mainEpoch ?? 0}`
+    },
+    topicWindowGeneration(channel: string, topicId: string): string {
+      const w = windows.get(channel)
+      const t = w?.topics.get(topicId)
+      return `${sessionToken}:${sync.get().historyEpoch}:${channelAccess.generation(channel)}:${w?.generation ?? 0}:${t?.epoch ?? 0}`
+    },
+    async loadMain(channel: string, loadOptions?: OlderPageOptions): Promise<boolean> {
       if (!closed) reconcileSync()
       if (channelAccess.isRevoked(channel)) return false
       if (sync.get().channels[channel]?.cursor === null) {
@@ -1048,13 +1062,13 @@ export function createTopics(sync: Sync, options: {
         if (!current(channel, w)) return false
         dropWindow(channel, w, true)
         notify(channel)
-        return (await loadMainPage(channel)).ok
+        return (await loadMainPage(channel, false, false, false, undefined, loadOptions?.shouldPublishError)).ok
       }
       const first = snapshot(channel).lines[0]
       if (p.asOfSeq !== undefined && first && !p.loading &&
         (first.kind === 'message' ? first.message.created_seq : first.position) > p.asOfSeq &&
-        !(await reanchorMain(channel, w))) return false
-      return (await loadMainPage(channel)).ok
+        !(await reanchorMain(channel, w, loadOptions?.shouldPublishError))) return false
+      return (await loadMainPage(channel, false, false, false, undefined, loadOptions?.shouldPublishError)).ok
     },
     async loadMainLatest(channel: string, place?: () => boolean) {
       const w = getWindow(channel)
@@ -1140,7 +1154,7 @@ export function createTopics(sync: Sync, options: {
     loadSummary,
     ensureSummary,
     retrySummary,
-    async loadTopic(channel: string, topicId: string, latest = false, restarted = false, place?: () => boolean): Promise<void> {
+    async loadTopic(channel: string, topicId: string, latest = false, restarted = false, place?: () => boolean, loadOptions?: OlderPageOptions): Promise<void> {
       const w = getWindow(channel)
       if (!current(channel, w)) return
       for (const [id, other] of windows) if (other !== w && other.topics.size) {
@@ -1156,7 +1170,7 @@ export function createTopics(sync: Sync, options: {
       if (!t) {
         for (const [id, old] of w.topics) { old.messages.clear(); w.reads.delete(`topic:${id}`); w.topics.delete(id) }
         pruneActivity(w)
-        w.topics.set(topicId, t = topicWindow())
+        w.topics.set(topicId, t = topicWindow(nextTopicEpoch++))
         applyPins(w)
         if (!purgedChannels.has(channel)) {
           for (const m of sync.get().channels[channel]?.messages ?? []) if (m.topic_id === topicId) { const state = canonical(channel, t.messages.get(m.created_seq), m); if (state && !state.deleted) t.messages.set(m.created_seq, state) }
@@ -1164,6 +1178,7 @@ export function createTopics(sync: Sync, options: {
         trimMessages(t.messages, topicLimit)
       }
       if (!current(channel, w) || (!latest && (t.loading || !t.hasMore))) return
+      if (latest || restarted) t.epoch = nextTopicEpoch++
       if (t.error) t.invalidationRetries = 0
       const older = t.initialized && !latest
       for (;;) {
@@ -1185,7 +1200,7 @@ export function createTopics(sync: Sync, options: {
               continue
             }
             t.loading = false
-            t.error = true
+            t.error = loadOptions?.shouldPublishError?.() !== false
             notify(channel)
             return
           }
@@ -1209,11 +1224,11 @@ export function createTopics(sync: Sync, options: {
           if (!purgedChannels.has(channel)) {
             for (const m of state?.messages ?? []) if (!m.deleted && m.topic_id === topicId && m.version >= state!.mutationSeq) t.messages.set(m.created_seq, m)
           }
-          return this.loadTopic(channel, topicId, true, true, place)
+          return this.loadTopic(channel, topicId, true, true, place, loadOptions)
         }
         const missing = !result.ok && result.kind === 'http' && result.status === 404 && result.error === 'topic_not_found'
         t.notFound = missing
-        t.error = !result.ok && !missing
+        t.error = !result.ok && !missing && loadOptions?.shouldPublishError?.() !== false
         if (result.ok) {
           t.invalidationRetries = 0
           t.asOfSeq = result.data.as_of_seq

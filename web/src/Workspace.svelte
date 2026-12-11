@@ -447,7 +447,7 @@
   let mainComposerRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
   let mainHeadingRef = $state<HTMLElement | null>(null)
   let mainTopicInputRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
-  let mainTimelineRef = $state<{ isPositioning(): boolean; quoteMessage(message: Message): boolean; insertMention(memberId: string): boolean } | null>(null)
+  let mainTimelineRef = $state<{ isPositioning(): boolean; canJumpFirstUnread(): boolean; jumpToFirstUnread(): Promise<boolean>; quoteMessage(message: Message): boolean; insertMention(memberId: string): boolean } | null>(null)
   let replyComposerRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
   let replyPanelRef = $state<{ quoteMessage(message: Message): boolean; insertMention(memberId: string): boolean } | null>(null)
   let searchInputRef = $state<HTMLInputElement | HTMLTextAreaElement | null>(null)
@@ -557,6 +557,16 @@
   })
   let initialDisplayCompletedKey = $state('')
   let reportedPositioning = $state<{ key: string; positioning: boolean }>({ key: '', positioning: false })
+  let reportedFirstUnread = $state<{ key: string; available: boolean }>({ key: '', available: false })
+  const canJumpFirstUnread = $derived(
+    Boolean(
+      !searchOpen &&
+        !organizationUnavailable &&
+        initialDisplayViewKey &&
+        reportedFirstUnread.key === initialDisplayViewKey &&
+        reportedFirstUnread.available,
+    ),
+  )
   const activeViewPositioning = $derived(
     Boolean(
       initialDisplayViewKey &&
@@ -1347,6 +1357,7 @@
       canTogglePanel: canTogglePanel(),
       canCopyMessageLink: Boolean(paletteFocusedMessage && currentOrganizationId && !organizationUnavailable),
       canQuoteMessage: canQuotePaletteTarget(paletteFocusedMessage),
+      canJumpFirstUnread,
       panelOpen,
       platform: keymapPlatform,
     })
@@ -1363,6 +1374,9 @@
     },
     quoteMessage: () => {
       handleQuoteFromPalette(paletteFocusedMessage)
+    },
+    jumpFirstUnread: () => {
+      void mainTimelineRef?.jumpToFirstUnread().catch(console.error)
     },
     togglePanel,
     closePanel,
@@ -1637,6 +1651,9 @@
       onswitchorganization={otherOrg && onselectorganization ? () => onselectorganization(otherOrg.organization_id) : undefined}
       onpositioningchange={(positioning) => {
         reportedPositioning = { key: initialDisplayViewKey, positioning }
+      }}
+      onfirstunreadavailablechange={(available) => {
+        reportedFirstUnread = { key: initialDisplayViewKey, available }
       }}
       oncomposerdisabledchange={(disabled) => {
         mainComposerDisabled = disabled

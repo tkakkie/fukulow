@@ -79,8 +79,9 @@ function channelAdapter(sync: Sync, channel: string) {
       subscribe()
       return sync.channelAccess.isRevoked(channel)
     },
+    windowGeneration: () => timeline.windowGeneration(),
     loadLatest: () => timeline.loadLatest(),
-    loadOlder: () => timeline.loadOlder(),
+    loadOlder: (options?: { readonly shouldPublishError?: () => boolean }) => timeline.loadOlder(options),
     setDraft: (draft: string) => timeline.setDraft(draft),
     setTopicDraft: (topicDraft: string) => timeline.setTopicDraft(topicDraft),
     submit: () => timeline.submit(),

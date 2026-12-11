@@ -28,6 +28,7 @@ type GeometrySource = ScrollObservation | 'program'
 type RowReveal = {
   mount: () => void
   find: () => HTMLElement | null | undefined
+  scrollTarget?: () => HTMLElement | null | undefined
   afterUpdate: () => Promise<void>
   finish?: () => void
   align?: 'start' | 'end'
@@ -168,6 +169,11 @@ export function createViewportController(options: ViewportOptions = {}) {
     return ticket
   }
 
+  function cancelNavigation(ticket: ViewportTicket): void {
+    if (!isCurrent(ticket)) return
+    advanceIntent(false)
+  }
+
   function canWrite(ticket: ViewportTicket): boolean {
     return isCurrent(ticket) && displayed
   }
@@ -264,6 +270,7 @@ export function createViewportController(options: ViewportOptions = {}) {
     isCurrent,
     canWrite,
     beginNavigation,
+    cancelNavigation,
     beginLayout,
     write,
     placeFirstUnread(ticket: ViewportTicket, top: number): boolean {
@@ -369,7 +376,7 @@ export function createViewportController(options: ViewportOptions = {}) {
       const doc = root.ownerDocument
       const previous = doc.activeElement
       const mounted = row.find()
-      if (takeFocus && mounted) {
+      if (takeFocus && mounted && !row.scrollTarget) {
         const bounds = mounted.getBoundingClientRect()
         const viewport = root.getBoundingClientRect()
         if (bounds.top >= viewport.top && bounds.bottom <= viewport.bottom) {
@@ -396,7 +403,8 @@ export function createViewportController(options: ViewportOptions = {}) {
           if (!root || !canWrite(ticket) || (takeFocus && !keepsFocus(doc, previous))) return
           destination = row.find()
           if (!destination) return
-          const bounds = destination.getBoundingClientRect(), owner = root.getBoundingClientRect()
+          const anchorEl = row.scrollTarget?.() ?? destination
+          const bounds = anchorEl.getBoundingClientRect(), owner = root.getBoundingClientRect()
           const offset = row.align === 'end' ? bounds.bottom - owner.bottom : bounds.top - owner.top
           const top = Math.max(0, Math.min(root.scrollHeight - root.clientHeight, root.scrollTop + offset))
           if (Math.abs(top - root.scrollTop) <= 1) break

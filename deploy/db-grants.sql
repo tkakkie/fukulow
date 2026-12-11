@@ -41,6 +41,16 @@ BEGIN
     END IF;
 END $$;
 
+-- The ledger's counter identities and resync fence are owner-managed.
+DO $$
+BEGIN
+    IF to_regclass('public.attachment_usage') IS NOT NULL THEN
+        REVOKE ALL ON public.attachment_usage FROM fukulow_app;
+        GRANT SELECT, UPDATE (usage_month, previous_spent, spent, next_spent,
+            bucket_microtokens, bucket_stamp_us) ON public.attachment_usage TO fukulow_app;
+    END IF;
+END $$;
+
 -- Reapply after broad grants and after restore; Channel positions are append-only.
 DO $$
 BEGIN

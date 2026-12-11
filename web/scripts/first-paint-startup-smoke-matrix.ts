@@ -10,19 +10,18 @@ import type { StartupSmokeMode } from './first-paint-startup-smoke-mode.ts'
 export async function runStartupSmokeMatrix(output: string, smoke: StartupSmokeMode,
   readConfig: () => { hostGuard: string; out: string; images: Record<StartupArm, StartupImage> },
   inspectImage: (pin: StartupImage) => { id: string }) {
+  const ownership = startupOwnership()
   mkdirSync(output)
   const path = join(output, 'matrix.json')
   const cell = { arm: 'A′', condition: 'F0', path: '/', profile: 'unthrottled', fault: 'none', faultMode: 'first-only' } as const
-  let owner: string | undefined
   function record(outcome: 'RUNNING' | 'INVALID' | 'COMPLETE', failure?: string) {
     const scratch = `${path}.${process.pid}.tmp`
-    writeFileSync(scratch, JSON.stringify({ mode: '--preflight-smoke', smoke, owner, sampling: false, outcome, failure }))
+    writeFileSync(scratch, JSON.stringify({ mode: '--preflight-smoke', smoke, owner: ownership.owner, sampling: false, outcome, failure }))
     renameSync(scratch, path)
   }
+  // The supervisor preserves these fields when it marks the interrupted smoke INVALID.
   record('RUNNING')
   try {
-    const ownership = startupOwnership()
-    owner = ownership.owner
     const config = readConfig()
     if (process.platform !== 'linux' || config.hostGuard !== 'linux' || config.out !== output) {
       throw new Error('Startup smoke requires the supervised #796 Linux output')

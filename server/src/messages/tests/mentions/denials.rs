@@ -1,29 +1,47 @@
 use super::*;
+use crate::messages::send::{AFTER_PROBE, BEFORE_FALLBACK};
 
 async fn denied_target(pool: PgPool, case: &str) {
-    let (app, org, sender, channel, author) = fixture(&pool).await;
+    for fifo in [false, true] {
+        denied_target_for_mode(&pool, case, fifo).await;
+    }
+}
+
+async fn fixture_for_mode(pool: &PgPool, fifo: bool) -> (Router, Uuid, Uuid, Uuid, String) {
+    let (app, org, sender, channel, author) = fixture(pool).await;
+    let app = if fifo {
+        let mut state = AppState::for_test(pool.clone()).await;
+        state.message_delivery.enable_send_fifo();
+        crate::app(state, Default::default())
+    } else {
+        app
+    };
+    (app, org, sender, channel, author)
+}
+
+async fn denied_target_for_mode(pool: &PgPool, case: &str, fifo: bool) {
+    let (app, org, sender, channel, author) = fixture_for_mode(pool, fifo).await;
     let private = !matches!(
         case,
         "guest_public" | "stale_guest_public" | "foreign" | "unknown" | "inactive"
     );
     let target = Uuid::new_v4();
     let good = Uuid::new_v4();
-    let good_token = member(&pool, org, good).await;
+    let good_token = member(pool, org, good).await;
     let target_token = if case == "foreign" {
-        let other = organization(&pool).await;
-        Some(member(&pool, other, target).await)
+        let other = organization(pool).await;
+        Some(member(pool, other, target).await)
     } else if case != "unknown" {
-        Some(member(&pool, org, target).await)
+        Some(member(pool, org, target).await)
     } else {
         None
     };
     if private {
-        grant(&pool, org, channel, sender).await;
-        grant(&pool, org, channel, good).await;
+        grant(pool, org, channel, sender).await;
         sqlx::query("UPDATE channels SET visibility='private' WHERE organization_id=$1 AND id=$2")
             .bind(org)
             .bind(channel)
-            .execute(&pool)
+            .execute(pool)
             .await
             .unwrap();
     }
@@ -35,12 +53,12 @@ async fn denied_target(pool: PgPool, case: &str) {
     };
     // Match the denied Role in the authorized control, including granted
     // private Owner/Admin and public/private Guest targets.
-    grant(&pool, org, channel, good).await;
+    grant(pool, org, channel, good).await;
     sqlx::query("UPDATE users SET role=$3 WHERE organization_id=$1 AND id=$2")
         .bind(org)
         .bind(good)
         .bind(role)
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
     if !matches!(case, "unknown" | "foreign") {
@@ -48,24 +66,24 @@ async fn denied_target(pool: PgPool, case: &str) {
             .bind(org)
             .bind(target)
             .bind(role)
-            .execute(&pool)
+            .execute(pool)
             .await
             .unwrap();
     }
     if case.starts_with("stale") {
-        grant(&pool, org, channel, target).await;
+        grant(pool, org, channel, target).await;
         sqlx::query(
             "UPDATE users SET deactivated_at=clock_timestamp() WHERE organization_id=$1 AND id=$2",
         )
         .bind(org)
         .bind(target)
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
         sqlx::query("UPDATE users SET deactivated_at=NULL WHERE organization_id=$1 AND id=$2")
             .bind(org)
             .bind(target)
-            .execute(&pool)
+            .execute(pool)
             .await
             .unwrap();
     } else if case == "inactive" {
@@ -74,26 +92,40 @@ async fn denied_target(pool: PgPool, case: &str) {
         )
         .bind(org)
         .bind(target)
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
     }
     let text = format!("{} {} {}", token(target), token(good), token(target));
     let key = Uuid::new_v4();
+    let gates = fifo.then(|| {
+        let probe = AFTER_PROBE.register(key);
+        let fallback = BEFORE_FALLBACK.register(key);
+        probe.release();
+        fallback.release();
+        (probe, fallback)
+    });
     let accepted = sent(&app, &author, channel, input(key, &text)).await;
+    if let Some((probe, fallback)) = gates {
+        AFTER_PROBE.take(&key);
+        BEFORE_FALLBACK.take(&key);
+        assert_eq!(probe.pending_entries(), 1, "{case}: reached the set write");
+        // A scoped FK can reject a bad target and mask the bug on singleton retry.
+        assert_eq!(fallback.pending_entries(), 0, "{case}: set needed fallback");
+    }
     assert_eq!(
         accepted["mentions"],
         json!([{"member_id":good,"name":"Member"}]),
-        "{case}"
+        "{case}, fifo={fifo}"
     );
     assert_eq!(accepted["body"], text);
-    assert_eq!(mention_rows(&pool, org).await, 1);
+    assert_eq!(mention_rows(pool, org).await, 1);
     let rows: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM message_mentions WHERE organization_id=$1 AND member_id=$2",
     )
     .bind(org)
     .bind(target)
-    .fetch_one(&pool)
+    .fetch_one(pool)
     .await
     .unwrap();
     assert_eq!(rows, 0);
@@ -140,10 +172,10 @@ async fn denied_target(pool: PgPool, case: &str) {
         sqlx::query("UPDATE users SET deactivated_at=NULL WHERE organization_id=$1 AND id=$2")
             .bind(org)
             .bind(target)
-            .execute(&pool)
+            .execute(pool)
             .await
             .unwrap();
-        grant(&pool, org, channel, target).await;
+        grant(pool, org, channel, target).await;
         assert_eq!(
             sent(&app, &author, channel, input(key, &text)).await,
             accepted
@@ -206,22 +238,28 @@ async fn mention_denies_stale_guest_public_grant(pool: PgPool) {
 
 #[fukulow_test::test]
 async fn mention_public_non_guest_stale_redundant_grant_is_accepted(pool: PgPool) {
-    let (app, org, _, channel, author) = fixture(&pool).await;
+    for fifo in [false, true] {
+        stale_redundant_grant(&pool, fifo).await;
+    }
+}
+
+async fn stale_redundant_grant(pool: &PgPool, fifo: bool) {
+    let (app, org, _, channel, author) = fixture_for_mode(pool, fifo).await;
     let target = Uuid::new_v4();
-    member(&pool, org, target).await;
-    grant(&pool, org, channel, target).await;
+    member(pool, org, target).await;
+    grant(pool, org, channel, target).await;
     sqlx::query(
         "UPDATE users SET deactivated_at=clock_timestamp() WHERE organization_id=$1 AND id=$2",
     )
     .bind(org)
     .bind(target)
-    .execute(&pool)
+    .execute(pool)
     .await
     .unwrap();
     sqlx::query("UPDATE users SET deactivated_at=NULL WHERE organization_id=$1 AND id=$2")
         .bind(org)
         .bind(target)
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
     assert_eq!(
