@@ -157,3 +157,17 @@ export function mentionKey(event: KeyEventLike): 'accept' | 'next' | 'previous' 
     default: return null
   }
 }
+
+/** The emoji autocomplete consumes keys only while its suggestion list is open. */
+export function emojiKey(event: KeyEventLike): 'accept' | 'next' | 'previous' | 'dismiss' | null {
+  if (event.defaultPrevented || isImeComposing(event) || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return null
+  switch (event.key) {
+    case 'Enter':
+    case 'Tab':
+      return 'accept'
+    case 'ArrowDown': return 'next'
+    case 'ArrowUp': return 'previous'
+    case 'Escape': return 'dismiss'
+    default: return null
+  }
+}

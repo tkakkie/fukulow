@@ -18,8 +18,12 @@
     inputRef = $bindable(null),
     oninput,
     onkeydown,
+    onkeyup,
+    onclick,
     onselect,
     onblur,
+    oncompositionstart,
+    oncompositionend,
     ariaControls,
     ariaActiveDescendant,
   }: {
@@ -41,8 +45,12 @@
     inputRef?: HTMLInputElement | HTMLTextAreaElement | null
     oninput?: (value: string, event: Event) => void
     onkeydown?: (event: KeyboardEvent) => void
+    onkeyup?: (event: KeyboardEvent) => void
+    onclick?: (event: MouseEvent) => void
     onselect?: (event: Event) => void
     onblur?: (event: FocusEvent) => void
+    oncompositionstart?: (event: CompositionEvent) => void
+    oncompositionend?: (event: CompositionEvent) => void
     ariaControls?: string
     ariaActiveDescendant?: string
   } = $props()
@@ -70,8 +78,12 @@
       {value}
       oninput={handleInput}
       {onkeydown}
+      {onkeyup}
+      {onclick}
       {onselect}
       {onblur}
+      {oncompositionstart}
+      {oncompositionend}
       aria-autocomplete={ariaControls ? 'list' : undefined}
       aria-controls={ariaControls}
       aria-activedescendant={ariaActiveDescendant}
@@ -93,8 +105,12 @@
       {value}
       oninput={handleInput}
       {onkeydown}
+      {onkeyup}
+      {onclick}
       {onselect}
       {onblur}
+      {oncompositionstart}
+      {oncompositionend}
       aria-autocomplete={ariaControls ? 'list' : undefined}
       aria-controls={ariaControls}
       aria-activedescendant={ariaActiveDescendant}

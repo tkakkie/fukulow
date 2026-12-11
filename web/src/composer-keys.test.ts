@@ -4,7 +4,9 @@ import { parse, type AST } from 'svelte/compiler'
 import { describe, expect, it } from 'vitest'
 import {
   IME_COMPOSING_KEY_CODE,
+  emojiKey,
   isImeComposing,
+  mentionKey,
   resolveRovingMessageId,
   shouldCloseOnEscape,
   shouldFocusLatestMessageOnArrowUp,
@@ -117,6 +119,24 @@ describe('composer-keys: IME-safe Enter, Escape, shortcuts and ARIA tabs (docs/u
     expect(resolveRovingMessageId(['m1', 'm2', 'm3'], null)).toBe('m3')
     expect(resolveRovingMessageId(['m1', 'm2', 'm3'], 'm1')).toBe('m1')
     expect(resolveRovingMessageId(['m1', 'm2', 'm3'], 'missing')).toBe('m3')
+  })
+
+  it('maps autocomplete keys for Mention (Enter) and Emoji (Enter/Tab) while respecting IME and modifiers', () => {
+    expect(mentionKey({ key: 'Enter' })).toBe('accept')
+    expect(mentionKey({ key: 'Tab' })).toBeNull()
+    expect(mentionKey({ key: 'ArrowDown' })).toBe('next')
+    expect(mentionKey({ key: 'ArrowUp' })).toBe('previous')
+    expect(mentionKey({ key: 'Escape' })).toBe('dismiss')
+
+    expect(emojiKey({ key: 'Enter' })).toBe('accept')
+    expect(emojiKey({ key: 'Tab' })).toBe('accept')
+    expect(emojiKey({ key: 'ArrowDown' })).toBe('next')
+    expect(emojiKey({ key: 'ArrowUp' })).toBe('previous')
+    expect(emojiKey({ key: 'Escape' })).toBe('dismiss')
+    expect(emojiKey({ key: 'Tab', shiftKey: true })).toBeNull()
+    expect(emojiKey({ key: 'Enter', isComposing: true })).toBeNull()
+    expect(emojiKey({ key: 'Tab', keyCode: 229 })).toBeNull()
+    expect(emojiKey({ key: 'Enter', defaultPrevented: true })).toBeNull()
   })
 
   it('wires IME-safe key handlers, Dialog focus trap and ARIA tabs in Svelte components', () => {

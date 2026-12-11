@@ -1,6 +1,6 @@
 # UI rules
 
-Write shared web UI rules beyond code and tests (#200), including layout, navigation, tokens, components, states, accessibility, keyboard and copy. The maintainer chose Layout A2 (boards A2 to A2-4). This doc takes precedence if it conflicts with the [mockups](https://claude.ai/artifact/DsU9pFNvLgGfBkimjCSZm5). For sync and send, this doc covers UI presentation only. Follow the behaviour in `docs/spec/realtime.md` (C1–C10, P1–P8). Keep one home per fact and update by replacement or merge. [Writing rules](workflow.md#13-splitting-a-doc)
+Write shared web UI rules beyond code and tests (#200), including layout, navigation, tokens, components, states, accessibility, keyboard and copy. The maintainer chose Layout A2 (boards A2 to A2-4). This doc takes precedence if it conflicts with the [mockups](https://claude.ai/artifact/DsU9pFNvLgGfBkimjCSZm5). Sync/send here is UI only; follow `docs/spec/realtime.md` (C1–C10, P1–P8). Keep one home per fact and update by replacement or merge. [Writing rules](workflow.md#13-splitting-a-doc)
 
 ## 1. Layout
 - Left to right (§4 tokens): **rail** (`--rail-width`: logo, navigation, presence, settings, self), rounded **チャンネル column** (`--channel-col-width`, `--navbox`), fluid rounded **main** card (minimum `--main-min-width` only at widths >= 960px), rounded **right panel** card (`--panel-width`, opens/closes).
@@ -45,7 +45,7 @@ Write shared web UI rules beyond code and tests (#200), including layout, naviga
 - At 320 CSS px, cards, dialogs and Composers fit with no horizontal scroll or clipped actions (WCAG 1.4.10). At 200% text zoom all actions remain reachable. Touch targets measure at least `--touch-target` on each axis (phone and other defaults in `web/src/app.css`).
 - Drafts: one per target (Organization, チャンネル, トピック or none, reply root or none) in an Account Session memory store outside per-Organization controllers. Organization switching, navigation, resizing and level changes keep drafts. Adapters only read and forward intents (#97).
 - Submit atomically moves draft text to the pending send and empties the Composer. Acknowledgements never touch drafts, so new text stays.
-- Sign-out, Account Session replacement and Account switching clear all drafts. Drafts never enter web storage. Reload or browser termination loses them. `beforeunload` prompts for non-empty drafts and pending sends are best effort, especially on phones.
+- Sign-out, Account Session replacement and Account switching clear drafts; never in web storage, lost on reload/close. `beforeunload` for non-empty drafts and pending sends is best effort, especially on phones.
 
 ## 4. Design tokens
 Values in `web/src/app.css` under `:root`; each colour token is declared once with `light-dark()`, and `color-scheme` keeps both the system setting and the manual theme working (§7). Components use tokens only. No literal colours, radii or font sizes.
@@ -86,6 +86,7 @@ Compose screens from the shared components (one per kind) in `web/src/ui/`: Butt
 - `MessageRow` gives each timeline one confirmed row `tabindex={0}` (active, else latest, §9); `Tab` enters without clearing drafts, and active-row links, Reaction chips and actions share `tabindex={0}`. Row `Enter`/`R` passes `rowRef`; reply click (`tabindex={-1}`) passes `buttonRef`.
 - Reactions (#629): `ReactionBar` shows count chips (`aria-current="true"` read-only; `aria-pressed="true"` writable) in `--tint`/`--on-tint`, opening paged `ReactorListDialog` (`名前（無効）`). `reactionWritesEnabled` gates writes and `ReactionPickerDialog` (300 ms settle, one in flight per (Message, emoji), 20-distinct limit allowing joins).
 - Edit/Delete (#287): edited Messages show muted `(編集済み)` without re-announcing; deleted roots show `このメッセージは削除されました` without meta/actions; `messageWritesEnabled` gates `編集`/`削除`, `E`/`Delete`, inline edit (`Esc` -> row focus) and delete `<dialog>` (cancel focused).
+- Composer emoji: `:query` opens the emoji listbox; `Enter`/`Tab` accepts while open (local exception to §9 `Tab`).
 - `Timeline`, `TopicView` and `ReplyPanel` share the Timeline and Viewport Controllers (§8).
 - Sender labels: show authorized Messages once positioned after a short bounded wait for first-page author names, rendering `メンバー` for pending or unknown authors and updating labels in place when names arrive without remounting rows or re-announcing; see §10 for deactivated authors.
 
@@ -114,7 +115,7 @@ Render states consistently everywhere (A2-2). Each state with fixed copy is one 
 
 ## 6. Accessibility baseline
 - WCAG 2.2 AA. Use labelled `nav` elements for the rail and チャンネル column, a labelled `aside` for the panel, and `main` for main. Use one `h1` per view. Put the skip link `メッセージへ移動` first on the page.
-- Use labelled lists of `article` Messages without live roles. No `role="log"`. It expects end-only additions, while older pages, gap fills, reordering and トピック summary moves change earlier rows.
+- Use labelled lists of `article` Messages without live roles (no `role="log"`: older pages, gap fills, reordering and トピック summary moves change earlier rows).
 - One polite `role="status"` per page is the sole live region for these events. Banners have no live role. Announce each live Message from someone else in the current view once after its 2 s window closes (`田中 美咲: 本文の先頭 80 文字`, or `新着メッセージ n件` for several in that window). The up-to-2 s delay for a single Message avoids duplicates.
 - While sender lookup is pending, hold that Message and later Messages in the view until the ready prefix can enter the 2 s window. Settled omission or failure uses `メンバー`. View change or teardown drops deferred Messages.
 - Also announce view changes (§2) and connection changes (after the 2 s delay). Never announce initial history, older pages, gap fills, reconnect replay, reordering, summary moves, Unread badge or read-marker changes, own sends or their confirmations. Errors needing action use `role="alert"` once.
