@@ -34,3 +34,7 @@ export function sendPgbenchArgs(container: string, clientCpus: number[] | undefi
 
 // psql -c with several statements prints only the last result, so each boundary query gets its own -c.
 export const boundaryCommandArgs = (queries: string[]) => queries.flatMap(query => ['-c', query]);
+
+export function pairedOrder<Arm>(base: Arm, candidate: Arm, pairs: number): [Arm, Arm][] {
+  return Array.from({ length: pairs }, (_, index) => index % 2 ? [candidate, base] : [base, candidate]);
+}

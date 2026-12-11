@@ -6,15 +6,15 @@ import type { Fixture } from '../../move/fixture.ts';
 
 export const appRole = 'fukulow_app';
 export const appOptions = '-c statement_timeout=10s -c jit=off';
-const countRelations = ['topics', 'channel_read_positions', 'topic_read_positions', 'channel_message_sequences',
+export const countRelations = ['topics', 'channel_read_positions', 'topic_read_positions', 'channel_message_sequences',
   'message_append_counts', 'message_count_corrections', 'message_mentions'];
 const uuid = (value: string) => {
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value)) throw new Error('Invalid fixture UUID');
   return value;
 };
 
-export function enableForceRls(stack: Stack) {
-  stack.sql(countRelations.map(name => `ALTER TABLE public.${name} FORCE ROW LEVEL SECURITY;`).join('\n'));
+export function enableForceRls(stack: Stack, relations = countRelations) {
+  stack.sql(relations.map(name => `ALTER TABLE public.${name} FORCE ROW LEVEL SECURITY;`).join('\n'));
 }
 
 export function queryInputs(stack: Pick<Stack, 'sql'>, data: Pick<Fixture, 'organization' | 'channels'>, sql: string) {
@@ -56,26 +56,26 @@ COMMIT;
 
 type Inputs = ReturnType<typeof queryInputs>;
 
-export const roleCheck = (organization: string) => `SELECT json_build_object(
+export const roleCheck = (organization: string, relations = countRelations) => `SELECT json_build_object(
   'sessionUser', session_user, 'currentUser', current_user, 'rowSecurity', current_setting('row_security'),
   'organization', fukulow_current_org(), 'isolation', current_setting('transaction_isolation'),
   'readOnly', current_setting('transaction_read_only'), 'statementTimeout', current_setting('statement_timeout'),
-  'jit', current_setting('jit'),
+  'jit', current_setting('jit'), 'planCacheMode', current_setting('plan_cache_mode'),
   'foreignChannels', (SELECT count(*) FROM channels WHERE organization_id <> '${uuid(organization)}'),
   'tables', (SELECT json_agg(json_build_object('name', relname, 'force', relforcerowsecurity, 'active', row_security_active(oid))
     ORDER BY relname) FROM pg_class WHERE relnamespace = 'public'::regnamespace
-    AND relname IN (${countRelations.map(name => `'${name}'`).join(', ')})));\n`;
+    AND relname IN (${relations.map(name => `'${name}'`).join(', ')})));\n`;
 
-export function checkRole(raw: string, organization: string) {
+export function checkRole(raw: string, organization: string, relations = countRelations) {
   const state = JSON.parse(raw) as {
     sessionUser: string; currentUser: string; rowSecurity: string; organization: string;
-    isolation: string; readOnly: string; statementTimeout: string; jit: string; foreignChannels: number;
+    isolation: string; readOnly: string; statementTimeout: string; jit: string; foreignChannels: number; planCacheMode: string;
     tables: { force: boolean; active: boolean }[];
   };
   if (state.sessionUser !== appRole || state.currentUser !== appRole || state.organization !== organization ||
     state.rowSecurity !== 'on' || state.isolation !== 'repeatable read' || state.readOnly !== 'on' ||
     state.statementTimeout !== '10s' || state.jit !== 'off' ||
-    state.foreignChannels !== 0 || state.tables.length !== countRelations.length ||
+    state.foreignChannels !== 0 || state.tables.length !== relations.length ||
     state.tables.some(table => !table.force || !table.active)) throw new Error('Runtime role, RLS or transaction context differs');
   return state;
 }
@@ -89,7 +89,7 @@ export function autoExplainSql(query: Pick<Inputs, 'prepare' | 'begin' | 'execut
     transaction.repeat(5) + 'SET client_min_messages = log;\n' + transaction;
 }
 
-export function serialSql(query: Inputs, runs: number) {
+export function serialSql(query: Pick<Inputs, 'begin' | 'prepare' | 'execute'>, runs: number, name = 'list_counts') {
   const transaction = (name: string, execute: string) =>
     `${query.begin}\n\\echo ${name}\n${execute}\n\\echo END\nCOMMIT;`;
   return [query.prepare, transaction('WARM', query.execute),
@@ -100,13 +100,17 @@ export function serialSql(query: Inputs, runs: number) {
     }),
     `\\echo PREPARED
 SELECT row_to_json(p) FROM (SELECT parameter_types, generic_plans, custom_plans
- FROM pg_prepared_statements WHERE name = 'list_counts') p;
+ FROM pg_prepared_statements WHERE name = '${name}') p;
 \\echo END`,
   ].join('\n');
 }
 
+export function serialBlocks(output: string, name: string) {
+  return [...output.matchAll(new RegExp(`^${name}\\n([\\s\\S]*?)^END$`, 'gm'))].map(match => match[1].trim());
+}
+
 export function parseSerial(output: string, runs: number, channelCount: number) {
-  const blocks = (name: string) => [...output.matchAll(new RegExp(`^${name}\\n([\\s\\S]*?)^END$`, 'gm'))].map(match => match[1].trim());
+  const blocks = (name: string) => serialBlocks(output, name);
   const warm = blocks('WARM')[0]?.split('\n').map(line => line.split('|'));
   if (warm?.length !== channelCount || warm.some(row => row.length !== 9 || row[3] !== 'f' || row[8] !== 'f'))
     throw new Error('Warm-up did not return a complete Channel list without count drift');

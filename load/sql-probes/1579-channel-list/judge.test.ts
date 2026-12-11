@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { Variant } from './body.ts';
+import { judge, type Arm, type Evidence, type Measurement } from './judge.ts';
+import { clients, order } from './options.ts';
+
+const seconds = 30, count = 200, samples = 20;
+function measurement(variant: Variant): Measurement {
+  const latency = { p50: 10, p95: 20, p99: 25 };
+  const body = { bytes: 10_000 + (variant === 'W0' ? 19 * count : variant === 'W1' ? 1017 * count : 0), content: 'same' };
+  const http = { clients: 1, duration: 0, sampleCount: 200, warmupCount: 20, failures: 0, bad200: 0,
+    latency, tps: null, bodies: [body], problems: [], statuses: { '200': 220 } };
+  return {
+    sql: { serial: { plainSamples: Array(samples).fill(10), plain: latency, explainSamples: Array(samples).fill(10),
+      explain: latency, execution: latency },
+    levels: clients.map(level => ({ clients: level, seconds, transactions: 300, tps: 100,
+      latency: { median: 10, p95: 20, p99: 25 } })) },
+    http: { serial: http, levels: clients.map(level => ({ ...http, clients: level, duration: seconds, tps: 100, warmupCount: 0 })) },
+    capture: { sample: [200, 10, body.bytes], evidence: body },
+    roleChecked: true,
+  };
+}
+
+function evidence(): Evidence {
+  const arm = (kind: Arm['kind']): Arm => ({
+    kind, sha: kind, revision: kind, imageId: 'image', loadSha256: 'same',
+    fixture: { channels: Array(count).fill('channel'), members: 4000, unreadTopics: 108 },
+    measurements: kind === 'base' ? { base: measurement('base') } : { W0: measurement('W0'), W1: measurement('W1') },
+  });
+  return { mode: 'formal', base: 'base', candidate: 'candidate', loadSha256: 'same', pairs: order('formal').map(pair => pair.map(arm)),
+    errors: [], claimed: true, released: true, placement: true, frequency: true, cleaned: true };
+}
+
+const candidate = (e: Evidence) => e.pairs.map(pair => pair.find(arm => arm.kind === 'candidate')!);
+const baseline = (e: Evidence) => e.pairs.map(pair => pair.find(arm => arm.kind === 'base')!);
+
+test('W0 uses ratios within pairs before taking a median, with inclusive limits', () => {
+  const e = evidence();
+  const w0 = candidate(e).map(arm => arm.measurements.W0!);
+  for (const i of [0, 1, 2]) {
+    const b = baseline(e)[i].measurements.base!;
+    // Each independent metric gets one outlier. This also distinguishes ratio-of-medians.
+    const scale = [100, 1, 10][i];
+    b.http.serial.latency = { p50: scale, p95: 200, p99: 300 };
+    w0[i].http.serial.latency = { p50: [105, 10, 10.5][i], p95: 500, p99: 1000 };
+    b.sql.serial.plain = { p50: scale, p95: 200, p99: 300 };
+    w0[i].sql.serial.plain = { p50: [105, 10, 10.5][i], p95: 500, p99: 1000 };
+    for (const row of w0[i].http.levels) { row.tps = i === 1 ? 1 : 90; row.latency = { p50: 10, p95: i === 1 ? 200 : 22, p99: 300 }; }
+    for (const row of w0[i].sql.levels) { row.tps = i === 1 ? 1 : 90; row.latency = { median: 10, p95: i === 1 ? 200 : 22, p99: 300 }; }
+  }
+  const result = judge(e);
+  assert.equal(result.verdict, 'PASS');
+  assert.deepEqual(result.medians!.W0.serial, { httpP50: 1.05, sqlPlainP50: 1.05 });
+  assert.equal(result.medians!.W0.http[3].p95, 1.1);
+});
+
+test('each W0 gate independently produces FAIL', () => {
+  const mutations: ((m: Measurement) => void)[] = [
+    m => { m.http.serial.latency = { p50: 11, p95: 11, p99: 11 }; },
+    m => { m.sql.serial.plain = { p50: 11, p95: 11, p99: 11 }; },
+    ...clients.flatMap((_, i) => [
+      (m: Measurement) => { m.sql.levels[i].tps = 89; },
+      (m: Measurement) => { m.sql.levels[i].latency.p95 = 23; },
+      (m: Measurement) => { m.http.levels[i].tps = 89; },
+      (m: Measurement) => { m.http.levels[i].latency = { p50: 10, p95: 23, p99: 25 }; },
+    ]),
+  ];
+  for (const mutate of mutations) {
+    const e = evidence();
+    for (const arm of candidate(e).slice(0, 2)) mutate(arm.measurements.W0!);
+    assert.equal(judge(e).verdict, 'FAIL');
+  }
+});
+
+test('W1 ratios have no gate, but every W1 HTTP level in every pair meets absolute limits', () => {
+  const e = evidence();
+  const w1 = candidate(e)[1].measurements.W1!;
+  for (const row of w1.sql.levels) { row.latency.p95 = 900; row.tps = 1; }
+  for (const row of w1.http.levels) { row.latency = { p50: 80, p95: 100, p99: 250 }; row.tps = 1; }
+  assert.equal(judge(e).verdict, 'PASS');
+  const row = w1.http.levels[3];
+  row.latency = { p50: 80, p95: 101, p99: 250 };
+  assert.equal(judge(e).verdict, 'FAIL');
+  row.latency = { p50: 80, p95: 100, p99: 251 };
+  assert.equal(judge(e).verdict, 'FAIL');
+  row.latency.p99 = 250;
+  row.bad200 = 1;
+  assert.equal(judge(e).verdict, 'FAIL');
+});
+
+test('exit, teardown, host, provenance, shape, sample, role and body problems are INVALID', () => {
+  const mutations: ((e: Evidence) => void)[] = [
+    e => { e.errors.push('command failed'); },
+    e => { e.cleaned = false; },
+    e => { e.claimed = false; },
+    e => { e.released = false; },
+    e => { e.placement = false; },
+    e => { e.frequency = false; },
+    e => { baseline(e)[0].revision = 'other'; },
+    e => { candidate(e)[0].loadSha256 = 'other'; },
+    e => { e.pairs.pop(); },
+    e => { e.pairs[0].pop(); },
+    e => { e.pairs[0].reverse(); },
+    e => { delete candidate(e)[0].measurements.W1; },
+    e => { candidate(e)[0].measurements.W1!.sql.levels.pop(); },
+    e => { candidate(e)[0].measurements.W0!.http.levels[0].sampleCount = 0; },
+    e => { candidate(e)[0].measurements.W0!.sql.serial.plainSamples.pop(); },
+    e => { candidate(e)[0].measurements.W0!.http.serial.sampleCount--; },
+    e => { baseline(e)[0].fixture.channels.pop(); },
+    e => { baseline(e)[0].fixture.unreadTopics--; },
+    e => { baseline(e)[0].measurements.base!.roleChecked = false; },
+    e => { candidate(e)[0].measurements.W0!.capture.evidence!.content = 'other'; },
+    e => { candidate(e)[0].measurements.W0!.capture.evidence!.bytes++; },
+    e => { candidate(e)[0].measurements.W1!.http.serial.problems.push('W1 Channel description is not 250 Unicode scalars'); },
+  ];
+  for (const mutate of mutations) {
+    const e = evidence();
+    mutate(e);
+    assert.equal(judge(e).verdict, 'INVALID');
+  }
+});
+
+test('candidate HTTP errors and timeouts fail, and any base HTTP error makes the run invalid', () => {
+  const e = evidence();
+  candidate(e)[0].measurements.W0!.http.serial.failures = 1;
+  assert.equal(judge(e).verdict, 'FAIL');
+  candidate(e)[0].measurements.W0!.capture.sample = [null, 10_000, null, 'timeout'];
+  assert.equal(judge(e).verdict, 'FAIL');
+  baseline(e)[0].measurements.base!.http.levels[2].failures = 1;
+  assert.equal(judge(e).verdict, 'INVALID');
+});
+
+test('smoke and rehearsal have no verdict', () => {
+  const e = evidence();
+  assert.equal(judge({ ...e, mode: 'smoke' }).verdict, 'NOT EVIDENCE');
+  assert.equal(judge({ ...e, mode: 'rehearsal', pairs: e.pairs.slice(0, 1) }).verdict, 'NOT EVIDENCE');
+});

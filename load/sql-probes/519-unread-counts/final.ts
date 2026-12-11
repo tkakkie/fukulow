@@ -19,7 +19,7 @@ import { hostAffinityProblems, readHostAffinity } from './frequency-host-affinit
 import type { CounterBlock, ReferenceWindow } from './frequency-evidence.ts';
 import { frequencyWorkSeconds, pgbenchTimeoutGraceSeconds } from './frequency-timing.ts';
 import { makeTraversable, stageSql } from './stage-sql.ts';
-import { attributionSettings, boundaryCommandArgs, postgresSettingsArgs, sendPgbenchArgs, validateAttribution, walKeepGiB } from './final-commands.ts';
+import { attributionSettings, boundaryCommandArgs, pairedOrder, postgresSettingsArgs, sendPgbenchArgs, validateAttribution, walKeepGiB } from './final-commands.ts';
 import { attributionMetadata, diffSnapshots, walWindowBytes, type AttributionBlock, type Snapshot } from './attribution.ts';
 import { inspectWal, installAttributionSql, parseBoundary, snapshotSql, walDiskPreflight } from './attribution-sql.ts';
 import { attributionMarkdown, summarizeAttribution } from './attribution-summary.ts';
@@ -64,7 +64,7 @@ const cuts = smoke ? [75] : [75, 150, 575, 2150];
 const samples = smoke ? 5 : 30;
 const warmSeconds = smoke ? 5 : 60;
 const measuredSeconds = smoke ? 5 : frequencyWorkSeconds;
-const benchOrder: FinalArm[][] = smoke ? [['current', 'final']] : [['current', 'final'], ['final', 'current'], ['current', 'final']];
+const benchOrder = pairedOrder<FinalArm>('current', 'final', smoke ? 1 : 3);
 const attributionBlocks: AttributionBlock[] = [];
 
 const root = realpathSync(fileURLToPath(new URL('../../../', import.meta.url)));
