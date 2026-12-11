@@ -44,6 +44,7 @@ export type WorkspaceCommandSnapshot = WorkspaceColumnNavContext & {
   readonly canTogglePanel: boolean
   readonly canCopyMessageLink?: boolean
   readonly canQuoteMessage?: boolean
+  readonly canJumpFirstUnread?: boolean
   readonly panelOpen: boolean
   readonly platform: KeymapPlatform
 }
@@ -61,6 +62,7 @@ export type WorkspaceCommandActions = {
   readonly openShortcuts: () => void
   readonly copyMessageLink?: () => void
   readonly quoteMessage?: () => void
+  readonly jumpFirstUnread?: () => void
   readonly togglePanel: () => void
   readonly closePanel: () => void
   readonly closeDrawer: () => void
@@ -130,6 +132,7 @@ export type WorkspaceCommandSnapshotInput = Omit<
   readonly canTogglePanel: boolean
   readonly canCopyMessageLink?: boolean
   readonly canQuoteMessage?: boolean
+  readonly canJumpFirstUnread?: boolean
   readonly panelOpen: boolean
   readonly platform: KeymapPlatform
 }
@@ -220,6 +223,7 @@ export function buildCommandSnapshot(input: WorkspaceCommandSnapshotInput): Work
     canTogglePanel: input.canTogglePanel,
     canCopyMessageLink: input.canCopyMessageLink,
     canQuoteMessage: input.canQuoteMessage,
+    canJumpFirstUnread: input.canJumpFirstUnread,
     panelOpen: input.panelOpen,
     platform: input.platform,
   }
@@ -242,6 +246,7 @@ export function resolveWorkspaceCommandPlan(snapshot: WorkspaceCommandSnapshot):
       navNext: next !== null,
       navPrevUnread: prevUnread !== null,
       navNextUnread: nextUnread !== null,
+      jumpFirstUnread: Boolean(snapshot.canJumpFirstUnread),
     },
     navTargets: { prev, next, prevUnread, nextUnread },
   }
@@ -309,6 +314,10 @@ export function dispatchWorkspacePaletteCommand(
       return navigateColumnTarget(plan.navTargets.prevUnread, actions)
     case 'nav-next-unread':
       return navigateColumnTarget(plan.navTargets.nextUnread, actions)
+    case 'jump-first-unread':
+      if (!plan.availability.jumpFirstUnread || !actions.jumpFirstUnread) return false
+      actions.jumpFirstUnread()
+      return true
   }
 }
 

@@ -13,7 +13,7 @@ import {
 } from './timeline-scroll'
 
 export type TimelineRowWindow = {
-  reveal(id: string, focus?: boolean, align?: 'start' | 'end', ticket?: ViewportTicket): Promise<void>
+  reveal(id: string, focus?: boolean, align?: 'start' | 'end' | 'marker', ticket?: ViewportTicket): Promise<void>
 }
 
 export type TimelineSearchControl = {

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack, type Snippet } from 'svelte'
+  import type { FirstUnreadDirection } from './first-unread-jump'
   import type { FocusableTarget } from './focus-management'
   import type { ViewportController } from './viewport-controller'
   import Button from './ui/Button.svelte'
@@ -17,6 +18,7 @@
     scroll?: string
     scrollPositioning?: string
     older?: string
+    firstUnread?: string
     newBelow?: string
     composer?: string
   }
@@ -51,6 +53,8 @@
     pinned = true,
     newerCount = 0,
     onjumptobottom,
+    firstUnreadDirection = null,
+    onjumpfirstunread,
     confirmReplaceId = null,
     replaceDraftDescription = '入力中の下書きを破棄して、送信できなかったメッセージを入力欄に戻します。',
     returnFocusFallback = null,
@@ -89,6 +93,8 @@
     pinned?: boolean
     newerCount?: number
     onjumptobottom?: () => void
+    firstUnreadDirection?: FirstUnreadDirection
+    onjumpfirstunread?: () => void
     confirmReplaceId?: string | null
     replaceDraftDescription?: string
     returnFocusFallback?: FocusableTarget | null
@@ -198,6 +204,14 @@
     {@render children?.()}
   </div>
 
+  {#if variant === 'main' && firstUnreadDirection}
+    <div class={classes?.firstUnread}>
+      <Button variant="secondary" onclick={onjumpfirstunread}>
+        {firstUnreadDirection === 'up' ? '最初の未読へ ↑' : '最初の未読へ ↓'}
+      </Button>
+    </div>
+  {/if}
+
   {#if !pinned && newerCount > 0}
     <div class={classes?.newBelow}>
       <Button variant="primary" onclick={onjumptobottom}>
@@ -304,6 +318,17 @@
     justify-items: start;
     gap: var(--space-8);
     min-width: 0;
+  }
+
+  .timeline-first-unread,
+  .topic-view__first-unread {
+    grid-row: 2;
+    grid-column: 1;
+    align-self: start;
+    justify-self: center;
+    margin-top: var(--space-8);
+    max-width: calc(100% - var(--space-16));
+    z-index: 10;
   }
 
   .timeline-new-below,
