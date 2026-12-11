@@ -395,6 +395,10 @@
   const firstUnreadJump = firstUnreadJumpAdapter({
     viewport,
     getVisitKey: () => entryId,
+    getWindowKey: () =>
+      topics
+        ? `main:${currentChannelId}:${topics.mainWindowGeneration?.() ?? tState?.generation ?? 0}`
+        : `channel:${currentChannelId}:${channel.windowGeneration?.() ?? 0}`,
     isActive: () => firstUnreadJumpActive,
     getAnchor: () => firstUnreadAnchor,
     getRows: () => confirmedMessageRows,
@@ -404,6 +408,7 @@
     getScrollEl: () => scrollEl,
     getRowWindow: () => rowWindow,
     hasOlder: () => Boolean(hasOlder),
+    isLoadingOlder: () => Boolean(loadingOlder),
     hasOlderError: () => Boolean(olderError),
     captureAnchor: captureCurrentAnchor,
     loadOlder: (loadOptions) => (topics ? topics.loadMain(loadOptions) : channel.loadOlder(loadOptions)),
@@ -442,6 +447,9 @@
     void allRowIds
     void mountedIds
     void hasOlder
+    void loadingOlder
+    void olderError
+    void tState?.generation
     void scrollEl
     void entryId
     untrack(() => firstUnreadJump.refresh())

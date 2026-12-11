@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Message } from './api'
 import { channel, fakeNetwork, ok, record, settle } from './adapter-test-helpers.svelte'
 import { createSession } from './session'
+import { createSync } from './sync'
+import { createUnread } from './unread'
 import { syncAdapter } from './sync.svelte'
 import { buttonsByText, installMiniDom, MiniDomEvent } from './svelte-dom-test-helpers'
 import { topicsAdapter } from './topics.svelte'
@@ -1065,6 +1067,452 @@ describe('Timeline, TopicView and ReplyPanel first-unread jump behaviour (#1586)
       expect(ctx.getAvailable()).toBe(false)
     } finally {
       await ctx.cleanup()
+    }
+  })
+
+  it('DM jump after history reset loads the fresh window instead of joining a held older-page request', async () => {
+    const gen1 = record(1, 'dm1').history_generation
+    const gen2 = '00000000-0000-4000-8000-000000000516'
+    const makeMsgs = (gen: string, start: number, count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        ...record(start + i, 'dm1'),
+        history_generation: gen,
+        sender: 'other',
+        body: `${gen.slice(-1)} msg ${start + i}`,
+      }))
+    const gen1All = makeMsgs(gen1, 1, 12)
+    const gen2Older = makeMsgs(gen2, 1, 6)
+    const gen2Newer = makeMsgs(gen2, 7, 6)
+    const gen2All = [...gen2Older, ...gen2Newer]
+
+    let currentGen = gen1
+    let latestReturnsEvicted = false
+    let holdGen1Older = false
+    const gen1OlderGate: { release?: () => void } = {}
+    let gen2OlderCalls = 0
+    const sockets: Array<{ onReady(): void; onEvent(e: unknown): void }> = []
+    const sync = createSync({
+      selfId: 'me',
+      connect(handlers) {
+        sockets.push(handlers)
+        return { send() {}, close() {} }
+      },
+      api: {
+        listChannelEvents: async () => ok({ history_generation: currentGen, events: [], has_more: false }),
+        sendMessage: async () => ({ ok: false, kind: 'network' }),
+        async listMessages(_channelId, query) {
+          if (query?.before_seq !== undefined) {
+            if (currentGen === gen1 && holdGen1Older) {
+              holdGen1Older = false
+              await new Promise<void>((resolve) => {
+                gen1OlderGate.release = resolve
+              })
+              return ok({ history_generation: gen1, as_of_seq: 12, observed_seq: 12, messages: [], has_more: false })
+            }
+            if (currentGen === gen2) {
+              gen2OlderCalls++
+              return ok({ history_generation: gen2, as_of_seq: 12, observed_seq: 12, messages: gen2Older, has_more: false })
+            }
+          }
+          if (currentGen === gen1) {
+            return ok({ history_generation: gen1, as_of_seq: 12, observed_seq: 12, messages: gen1All, has_more: true })
+          }
+          const messages = latestReturnsEvicted ? gen2Newer : gen2All
+          const seq = latestReturnsEvicted ? 699 : 12
+          return ok({ history_generation: gen2, as_of_seq: seq, observed_seq: seq, messages, has_more: true })
+        },
+      },
+    })
+    const unread = createUnread(sync, {
+      isDm: (id) => id === 'dm1',
+      api: {
+        listChannels: async () =>
+          ok({
+            history_generation: currentGen,
+            channels: [
+              {
+                ...channel('dm1', 'DM'),
+                history_generation: currentGen,
+                as_of_seq: 12,
+                read_seq: 2,
+                unread_count: 10,
+                main_unread_count: 10,
+                mention_unread_count: 0,
+                main_mention_unread_count: 0,
+              },
+            ],
+          }),
+        markRead: async (_scope, body) => ok({ ...body, history_generation: currentGen }),
+        getTopicSummary: async () => ({ ok: false, kind: 'network' }),
+      },
+    })
+
+    sync.start()
+    sockets.at(-1)!.onReady()
+    await settle()
+    await sync.watch('dm1')
+    sockets.at(-1)!.onEvent({ history_generation: gen1, type: 'subscribed', channel_id: 'dm1', caught_up_seq: 12 })
+    await settle()
+
+    // Hold an ordinary DM older-page request under gen1
+    holdGen1Older = true
+    const heldGen1Older = sync.getTimeline('dm1').loadOlder()
+    await settle()
+    expect(gen1OlderGate.release).toBeDefined()
+
+    // Reset history to gen2 while gen1's older-page request is still held
+    currentGen = gen2
+    sync.observeHistoryGeneration(gen2)
+    await settle()
+    sockets.at(-1)!.onReady()
+    await settle()
+    await unread.refresh()
+    await settle()
+    sockets.at(-1)!.onEvent({ history_generation: gen2, type: 'subscribed', channel_id: 'dm1', caught_up_seq: 12 })
+    await settle()
+
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const ch = syncAdapter(sync).channel('dm1')
+    const unreadView = unreadAdapter(unread, 'dm1')
+    const inst = mount(Timeline, {
+      target: host as unknown as Element,
+      props: { channel: ch, topics: null, unread: unreadView, channelId: 'dm1', selfId: 'me' },
+    }) as ReturnType<typeof mount> & { jumpToFirstUnread(): Promise<boolean> }
+    try {
+      await settle()
+      await flushFrames(3)
+
+      // Evict older rows in the fresh gen2 window by loading 600 newer messages (SYNC_MESSAGE_LIMIT)
+      latestReturnsEvicted = true
+      const gappedNewer = makeMsgs(gen2, 100, 600)
+      gen2Newer.splice(0, gen2Newer.length, ...gappedNewer)
+      await sync.getTimeline('dm1').loadLatest()
+      await settle()
+      const scroll = host.querySelector('.timeline-scroll')!
+      setRowGeometry(scroll as never, 600)
+      scroll.scrollTop = 160
+      scroll.dispatchEvent(new MiniDomEvent('scroll'))
+      await flushFrames(2)
+      expect(buttonsByText(host, '最初の未読へ ↑')).toHaveLength(1)
+
+      // Jump must load gen2's older page and reveal id3 even while gen1's request is still held
+      const jumpPromise = inst.jumpToFirstUnread()
+      await settle()
+      setRowGeometry(scroll as never, 606)
+      await flushFrames(5)
+      expect(await jumpPromise).toBe(true)
+      expect(gen2OlderCalls).toBe(1)
+      const focusedRow = dom.doc.activeElement as { closest?: (sel: string) => { getAttribute: (k: string) => string | null } | null } | null
+      expect(focusedRow?.closest?.('[data-message-id]')?.getAttribute('data-message-id')).toBe('id3')
+    } finally {
+      gen1OlderGate.release?.()
+      await heldGen1Older
+      await unmount(inst)
+      unread.close()
+      sync.close()
+    }
+  })
+
+  it('jump does not finish on an obsolete older-page promise superseded by Latest in the same main window', async () => {
+    const olderMessages = Array.from({ length: 6 }, (_, i) => ({
+      ...record(i + 1, 'c1'),
+      sender: 'other',
+      body: `old ${i + 1}`,
+    }))
+    const newerMessages = Array.from({ length: 6 }, (_, i) => ({
+      ...record(i + 7, 'c1'),
+      sender: 'other',
+      body: `new ${i + 7}`,
+    }))
+    const allMessages = [...olderMessages, ...newerMessages]
+    const history_generation = allMessages[0].history_generation
+
+    const net = fakeNetwork()
+    let holdNextOlder = false
+    let holdNextLatest = false
+    const obsoleteOlderGate: { release?: () => void } = {}
+    const latestGate: { release?: () => void } = {}
+    let olderCallsAfterLatest = 0
+    let latestResolved = false
+    const baseOptions = net.options('me')
+    const customTopicsApi = {
+      ...baseOptions.topicsApi!,
+      async listTimeline(_channelId: string, query?: { before_position?: number }) {
+        if (query?.before_position !== undefined) {
+          if (holdNextOlder) {
+            holdNextOlder = false
+            await new Promise<void>((resolve) => {
+              obsoleteOlderGate.release = resolve
+            })
+          }
+          if (latestResolved) olderCallsAfterLatest++
+          const older = allMessages.filter((m) => m.created_seq < query.before_position!)
+          return ok({
+            authors: { identities: [] },
+            history_generation,
+            as_of_seq: 12,
+            observed_seq: 12,
+            has_more: false,
+            items: older.map((message) => ({ kind: 'message' as const, message })),
+          })
+        }
+        if (holdNextLatest) {
+          holdNextLatest = false
+          await new Promise<void>((resolve) => {
+            latestGate.release = resolve
+          })
+          latestResolved = true
+        }
+        return ok({
+          authors: { identities: [] },
+          history_generation,
+          as_of_seq: 12,
+          observed_seq: 12,
+          has_more: true,
+          items: newerMessages.map((message) => ({ kind: 'message' as const, message })),
+        })
+      },
+    }
+    net.pages.c1 = ok({ history_generation, as_of_seq: 12, observed_seq: 12, messages: newerMessages, has_more: true })
+    net.unreadChannels.c1 = {
+      ...channel('c1', 'general'),
+      history_generation,
+      as_of_seq: 12,
+      read_seq: 2,
+      unread_count: 10,
+      main_unread_count: 10,
+      mention_unread_count: 0,
+      main_mention_unread_count: 0,
+    }
+
+    const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...baseOptions, topicsApi: customTopicsApi })
+    net.lists[0].resolve(ok({ history_generation, channels: [channel('c1', 'general')] }))
+    net.socket.onReady()
+    await settle()
+    await session.sync.watch('c1')
+    net.subscribed('c1', 12)
+    await settle()
+
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const ch = syncAdapter(session.sync).channel('c1')
+    const topics = topicsAdapter(session.topics, 'c1')
+    const unread = unreadAdapter(session.unread, 'c1')
+    const inst = mount(Timeline, {
+      target: host as unknown as Element,
+      props: { channel: ch, topics, unread, channelId: 'c1', selfId: 'me' },
+    }) as ReturnType<typeof mount> & { jumpToFirstUnread(): Promise<boolean> }
+    try {
+      await settle()
+      await flushFrames(3)
+
+      // Evict older rows while visit stays open
+      await session.topics.loadMainLatest('c1')
+      await settle()
+      const scroll = host.querySelector('.timeline-scroll')!
+      setRowGeometry(scroll as never, 6)
+      scroll.scrollTop = 160
+      scroll.dispatchEvent(new MiniDomEvent('scroll'))
+      await flushFrames(2)
+      expect(buttonsByText(host, '最初の未読へ ↑')).toHaveLength(1)
+
+      // Start an older page, then supersede it with Latest in the same main window
+      holdNextOlder = true
+      const obsoleteOlder = session.topics.loadMain('c1')
+      await settle()
+      expect(obsoleteOlderGate.release).toBeDefined()
+
+      holdNextLatest = true
+      const latestPromise = session.topics.loadMainLatest('c1')
+      await settle()
+      expect(latestGate.release).toBeDefined()
+
+      // Issue a jump while Latest is pending, then resolve the obsolete older page
+      let jumpSettled = false
+      let jumpResult: boolean | undefined
+      const jumpPromise = inst.jumpToFirstUnread().then((res) => {
+        jumpSettled = true
+        jumpResult = res
+        return res
+      })
+      await settle()
+
+      obsoleteOlderGate.release?.()
+      await obsoleteOlder
+      await settle()
+      // Jump must NOT finish on the obsolete older-page promise while Latest is still pending
+      expect(jumpSettled).toBe(false)
+
+      // Now let Latest finish; jump requests an older page for the new window and reveals id3
+      latestGate.release?.()
+      await latestPromise
+      await settle()
+      setRowGeometry(scroll as never, 12)
+      await flushFrames(5)
+      await jumpPromise
+      expect(jumpResult).toBe(true)
+      expect(olderCallsAfterLatest).toBe(1)
+      const focusedRow = dom.doc.activeElement as { closest?: (sel: string) => { getAttribute: (k: string) => string | null } | null } | null
+      expect(focusedRow?.closest?.('[data-message-id]')?.getAttribute('data-message-id')).toBe('id3')
+    } finally {
+      obsoleteOlderGate.release?.()
+      latestGate.release?.()
+      await unmount(inst)
+      session.close()
+    }
+  })
+
+  it('second jump after a Move replaces the projection with the same Unread visit id requests history for the new window', async () => {
+    const olderMessages = Array.from({ length: 6 }, (_, i) => ({
+      ...record(i + 1, 'c1'),
+      sender: 'other',
+      body: `old ${i + 1}`,
+    }))
+    const newerMessages = Array.from({ length: 6 }, (_, i) => ({
+      ...record(i + 7, 'c1'),
+      sender: 'other',
+      body: `new ${i + 7}`,
+    }))
+    const allMessages = [...olderMessages, ...newerMessages]
+    const history_generation = allMessages[0].history_generation
+
+    const net = fakeNetwork()
+    let holdNextOlder = false
+    const retiredOlderGate: { release?: () => void } = {}
+    let moved = false
+    let olderCallsAfterMove = 0
+    const baseOptions = net.options('me')
+    const customTopicsApi = {
+      ...baseOptions.topicsApi!,
+      async listTimeline(_channelId: string, query?: { before_position?: number }) {
+        if (query?.before_position !== undefined) {
+          if (holdNextOlder) {
+            holdNextOlder = false
+            await new Promise<void>((resolve) => {
+              retiredOlderGate.release = resolve
+            })
+            return ok({
+              authors: { identities: [] },
+              history_generation,
+              as_of_seq: 12,
+              observed_seq: 12,
+              has_more: false,
+              items: olderMessages.map((message) => ({ kind: 'message' as const, message })),
+            })
+          }
+          if (moved) olderCallsAfterMove++
+          const older = allMessages.filter((m) => m.created_seq < query.before_position!)
+          return ok({
+            authors: { identities: [] },
+            history_generation,
+            as_of_seq: moved ? 13 : 12,
+            observed_seq: moved ? 13 : 12,
+            has_more: false,
+            items: older.map((message) => ({ kind: 'message' as const, message })),
+          })
+        }
+        const activeNewer = moved ? newerMessages.slice(0, 5) : newerMessages
+        return ok({
+          authors: { identities: [] },
+          history_generation,
+          as_of_seq: moved ? 13 : 12,
+          observed_seq: moved ? 13 : 12,
+          has_more: true,
+          items: activeNewer.map((message) => ({ kind: 'message' as const, message })),
+        })
+      },
+    }
+    net.pages.c1 = ok({ history_generation, as_of_seq: 12, observed_seq: 12, messages: newerMessages, has_more: true })
+    net.unreadChannels.c1 = {
+      ...channel('c1', 'general'),
+      history_generation,
+      as_of_seq: 12,
+      read_seq: 2,
+      unread_count: 10,
+      main_unread_count: 10,
+      mention_unread_count: 0,
+      main_mention_unread_count: 0,
+    }
+
+    const session = createSession({ selfId: 'me', onEnded: vi.fn(), ...baseOptions, topicsApi: customTopicsApi })
+    net.lists[0].resolve(ok({ history_generation, channels: [channel('c1', 'general')] }))
+    net.socket.onReady()
+    await settle()
+    await session.sync.watch('c1')
+    net.subscribed('c1', 12)
+    await settle()
+
+    const host = dom.doc.createElement('div')
+    dom.doc.body.appendChild(host)
+    const ch = syncAdapter(session.sync).channel('c1')
+    const topics = topicsAdapter(session.topics, 'c1')
+    const unread = unreadAdapter(session.unread, 'c1')
+    const inst = mount(Timeline, {
+      target: host as unknown as Element,
+      props: { channel: ch, topics, unread, channelId: 'c1', selfId: 'me' },
+    }) as ReturnType<typeof mount> & { jumpToFirstUnread(): Promise<boolean> }
+    try {
+      await settle()
+      await flushFrames(3)
+
+      // Evict older rows while visit stays open
+      await session.topics.loadMainLatest('c1')
+      await settle()
+      const scroll = host.querySelector('.timeline-scroll')!
+      setRowGeometry(scroll as never, 6)
+      scroll.scrollTop = 160
+      scroll.dispatchEvent(new MiniDomEvent('scroll'))
+      await flushFrames(2)
+      expect(buttonsByText(host, '最初の未読へ ↑')).toHaveLength(1)
+
+      const visitIdBeforeMove = session.unread.get('c1').entry?.id
+      expect(visitIdBeforeMove).toBeDefined()
+
+      // First jump holds an older-page request on the pre-Move window
+      holdNextOlder = true
+      const firstJump = inst.jumpToFirstUnread()
+      await settle()
+      expect(retiredOlderGate.release).toBeDefined()
+
+      // Deliver a Move that replaces the projection window while keeping the same Unread visit id
+      moved = true
+      net.unreadChannels.c1 = { ...net.unreadChannels.c1, as_of_seq: 13 }
+      net.event({
+        type: 'message',
+        kind: 'move',
+        seq: 13,
+        version: 13,
+        channel_id: 'c1',
+        history_generation,
+        operation_id: '00000000-0000-4000-8000-000000000888',
+        root_id: newerMessages[5].id,
+        source_topic_id: null,
+        destination_topic_id: 't-moved',
+      })
+      await settle()
+      setRowGeometry(scroll as never, 5)
+      scroll.scrollTop = 160
+      scroll.dispatchEvent(new MiniDomEvent('scroll'))
+      await flushFrames(2)
+      expect(session.unread.get('c1').entry?.id).toBe(visitIdBeforeMove)
+
+      // Second jump must request history for the new window without waiting on the retired window's promise
+      const secondJump = inst.jumpToFirstUnread()
+      await settle()
+      setRowGeometry(scroll as never, 11)
+      await flushFrames(5)
+      expect(await secondJump).toBe(true)
+      expect(olderCallsAfterMove).toBe(1)
+      const focusedRow = dom.doc.activeElement as { closest?: (sel: string) => { getAttribute: (k: string) => string | null } | null } | null
+      expect(focusedRow?.closest?.('[data-message-id]')?.getAttribute('data-message-id')).toBe('id3')
+
+      retiredOlderGate.release?.()
+      expect(await firstJump).toBe(false)
+    } finally {
+      retiredOlderGate.release?.()
+      await unmount(inst)
+      session.close()
     }
   })
 })

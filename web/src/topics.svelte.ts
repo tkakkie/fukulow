@@ -6,6 +6,8 @@ export function topicsAdapter(topics: Topics, channel: string) {
   const subscribe = createSubscriber(update => topics.subscribe(update, channel))
   return {
     get state() { subscribe(); return topics.get(channel) },
+    mainWindowGeneration: () => topics.mainWindowGeneration(channel),
+    topicWindowGeneration: (id: string) => topics.topicWindowGeneration(channel, id),
     loadMain: (options?: OlderPageOptions) => topics.loadMain(channel, options),
     loadMainLatest: (place?: () => boolean) => topics.loadMainLatest(channel, place),
     loadList: () => topics.loadList(channel),

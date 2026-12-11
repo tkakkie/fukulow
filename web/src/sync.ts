@@ -80,7 +80,6 @@ export type TimelineState = {
 
 export type LoadOlderOptions = {
   readonly shouldPublishError?: () => boolean
-  readonly joinInFlight?: boolean
 }
 
 type SyncListener = (changedChannels: ReadonlySet<string>, records?: ReadonlyMap<string, Message[]>,
@@ -125,7 +124,7 @@ export function createSync(options: SyncOptions) {
   const timelines = new Map<string, ReturnType<typeof timeline>>()
   const olderErrors = new Set<string>()
   const olderErrorGuards = new Map<number, () => boolean>()
-  const olderLoads = new Map<string, Promise<void>>()
+  const windowEpochs = new Map<string, number>()
   const pendingTopics = new Map<string, string>()
   const composerDrafts = createComposerDrafts({
     organizationId: options.organizationId,
@@ -216,7 +215,7 @@ export function createSync(options: SyncOptions) {
       for (const channel of olderErrors) extraChanged.add(channel)
       olderErrors.clear()
       olderErrorGuards.clear()
-      olderLoads.clear()
+      windowEpochs.clear()
       pendingTopics.clear()
       notifyChangedComposers = composerDrafts.resetSession(input.type === 'stop' ? 'stop' : 'start')
     } else {
@@ -234,7 +233,14 @@ export function createSync(options: SyncOptions) {
           }
         }
       }
+      if (input.type === 'refresh' || input.type === 'channel_reset' || input.type === 'unwatch' || input.type === 'channel_unavailable') {
+        windowEpochs.set(input.channel, (windowEpochs.get(input.channel) ?? 0) + 1)
+      }
       for (const channel of result.changedChannels) {
+        const before = previous.channels[channel], after = state.channels[channel]
+        if (before?.latest !== after?.latest || (before?.cursor != null && after?.cursor === null)) {
+          windowEpochs.set(channel, (windowEpochs.get(channel) ?? 0) + 1)
+        }
         const activeIds = new Set(state.channels[channel]?.pending.map(p => p.clientMessageId) ?? [])
         for (const p of previous.channels[channel]?.pending ?? []) {
           if (!activeIds.has(p.clientMessageId)) {
@@ -616,24 +622,21 @@ export function createSync(options: SyncOptions) {
           if (listeners.size === 0) viewports.delete(channel)
         }
       },
+      windowGeneration(): string {
+        const c = state.channels[channel]
+        return `${sessionEpoch}:${state.historyEpoch}:${channelAccess.generation(channel)}:${c?.versionEpoch ?? 0}:${windowEpochs.get(channel) ?? 0}`
+      },
       loadLatest: () => channelAccess.isRevoked(channel) ? Promise.resolve() : dispatch({ type: 'refresh', channel }),
       loadOlder: (loadOptions?: LoadOlderOptions) => {
         if (channelAccess.isRevoked(channel)) return Promise.resolve()
-        const existing = olderLoads.get(channel)
-        if (loadOptions?.joinInFlight && existing) return existing
-        const run = dispatch({ type: 'load_older', channel }, result => {
-          if (!loadOptions?.shouldPublishError) return
+        if (!loadOptions?.shouldPublishError) return dispatch({ type: 'load_older', channel })
+        return dispatch({ type: 'load_older', channel }, result => {
           const historyEffect = result.effects.find(
             (e): e is Extract<Effect, { type: 'fetch_history' }> =>
               e.type === 'fetch_history' && e.channel === channel && e.page === 'before',
           )
-          if (historyEffect) olderErrorGuards.set(historyEffect.id, loadOptions.shouldPublishError)
+          if (historyEffect) olderErrorGuards.set(historyEffect.id, loadOptions.shouldPublishError!)
         })
-        if (state.channels[channel]?.older !== undefined) {
-          olderLoads.set(channel, run)
-          void run.finally(() => { if (olderLoads.get(channel) === run) olderLoads.delete(channel) })
-        }
-        return run
       },
       setDraft: (draft: string) => composerDrafts.setDraft(channelTarget, draft),
       setTopicDraft: (topicDraft: string) => composerDrafts.setTopicDraft(channel, topicDraft),

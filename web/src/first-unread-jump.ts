@@ -134,12 +134,12 @@ export type FirstUnreadRowWindow = {
 
 export type FirstUnreadLoadOlderOptions = {
   readonly shouldPublishError: () => boolean
-  readonly joinInFlight: boolean
 }
 
 export type FirstUnreadJumpControllerOptions = {
   readonly viewport: ViewportController
   readonly getVisitKey: () => string | symbol | null
+  readonly getWindowKey?: () => string | symbol | number | null
   readonly isActive: () => boolean
   readonly getAnchor: () => FirstUnreadAnchor | null
   readonly getRows: () => readonly FirstUnreadRow[]
@@ -149,6 +149,7 @@ export type FirstUnreadJumpControllerOptions = {
   readonly getScrollEl: () => HTMLElement | null
   readonly getRowWindow: () => FirstUnreadRowWindow | null
   readonly hasOlder: () => boolean
+  readonly isLoadingOlder?: () => boolean
   readonly hasOlderError: () => boolean
   readonly captureAnchor: () => void
   readonly loadOlder: (options?: FirstUnreadLoadOlderOptions) => Promise<unknown>
@@ -173,7 +174,12 @@ export function createFirstUnreadJumpController(options: FirstUnreadJumpControll
   let lastVisitKey: string | symbol | null = null
   let activeTicket: ViewportTicket | null = null
   let activeJumpVisitKey: string | symbol | null = null
-  let inFlightLoad: { visitKey: string | symbol; promise: Promise<unknown> } | null = null
+  let inFlightLoad: {
+    visitKey: string | symbol
+    windowKey: string | symbol | number | null
+    promise: Promise<unknown>
+  } | null = null
+  const stateWaiters = new Set<() => void>()
   let view: FirstUnreadJumpView = {
     direction: null,
     targetMessageId: null,
@@ -183,6 +189,23 @@ export function createFirstUnreadJumpController(options: FirstUnreadJumpControll
 
   function notify(): void {
     listeners.forEach((listener) => listener())
+  }
+
+  function wakeWaiters(): void {
+    if (stateWaiters.size === 0) return
+    const waiters = [...stateWaiters]
+    stateWaiters.clear()
+    for (const resolve of waiters) resolve()
+  }
+
+  function waitForStateChange(): Promise<void> {
+    return new Promise<void>((resolve) => {
+      stateWaiters.add(resolve)
+    })
+  }
+
+  function currentWindowKey(): string | symbol | number | null {
+    return options.getWindowKey?.() ?? null
   }
 
   function resolveCurrentTarget(): FirstUnreadTarget {
@@ -201,6 +224,7 @@ export function createFirstUnreadJumpController(options: FirstUnreadJumpControll
     const ticket = activeTicket
     activeTicket = null
     if (ticket) options.viewport.cancelNavigation(ticket)
+    wakeWaiters()
   }
 
   function refresh(): FirstUnreadJumpView {
@@ -212,6 +236,7 @@ export function createFirstUnreadJumpController(options: FirstUnreadJumpControll
     if (!options.isActive()) {
       cancel()
     }
+    wakeWaiters()
     const target = resolveCurrentTarget()
     const direction = measureFirstUnreadDirection(
       options.getScrollEl(),
@@ -254,72 +279,115 @@ export function createFirstUnreadJumpController(options: FirstUnreadJumpControll
       options.viewport.isCurrent(ticket)
 
     try {
-      let target: FirstUnreadTarget = initialTarget
-      while (target.status === 'evicted') {
+      for (;;) {
         if (!isCurrent()) return false
-        const prevRows = options.getRows()
-        const prevMinSeq = prevRows[0]?.created_seq ?? null
-        const prevCount = prevRows.length
-        const prevFloor = options.getRetainedFloor?.() ?? prevMinSeq
-        options.captureAnchor()
-        try {
-          let loadPromise: Promise<unknown>
-          if (inFlightLoad && inFlightLoad.visitKey === visitKey) {
-            loadPromise = inFlightLoad.promise
-          } else {
-            const loadVisitKey = visitKey
-            const shouldPublishError = (): boolean =>
-              !destroyed &&
-              activeJumpVisitKey === loadVisitKey &&
-              options.getVisitKey() === loadVisitKey &&
-              options.isActive() &&
-              activeTicket !== null &&
-              options.viewport.isCurrent(activeTicket)
-            loadPromise = Promise.resolve(
-              options.loadOlder({ shouldPublishError, joinInFlight: true }),
-            )
-            const entry = { visitKey: loadVisitKey, promise: loadPromise }
-            inFlightLoad = entry
-            void loadPromise.finally(() => {
-              if (inFlightLoad === entry) inFlightLoad = null
-            })
-          }
-          await loadPromise
-        } catch {
+        const windowKey = currentWindowKey()
+        let target = resolveCurrentTarget()
+        if (target.status === 'none') {
+          refresh()
           return false
         }
+
+        if (target.status === 'evicted') {
+          const prevRows = options.getRows()
+          const prevMinSeq = prevRows[0]?.created_seq ?? null
+          const prevCount = prevRows.length
+          const prevFloor = options.getRetainedFloor?.() ?? prevMinSeq
+          const matchingInFlight =
+            inFlightLoad !== null &&
+            inFlightLoad.visitKey === visitKey &&
+            inFlightLoad.windowKey === windowKey
+              ? inFlightLoad
+              : null
+
+          if (matchingInFlight) {
+            try {
+              await matchingInFlight.promise
+            } catch {
+              return false
+            }
+            await options.afterUpdate()
+            if (!isCurrent()) return false
+            if (currentWindowKey() !== windowKey) continue
+            if (options.hasOlderError()) {
+              refresh()
+              return false
+            }
+            target = resolveCurrentTarget()
+            if (target.status === 'evicted') {
+              const nextRows = options.getRows()
+              const nextMinSeq = nextRows[0]?.created_seq ?? null
+              const nextFloor = options.getRetainedFloor?.() ?? nextMinSeq
+              if (nextMinSeq === prevMinSeq && nextRows.length === prevCount && nextFloor === prevFloor) {
+                refresh()
+                return false
+              }
+            }
+            continue
+          }
+
+          if (options.isLoadingOlder?.()) {
+            await waitForStateChange()
+            if (!isCurrent()) return false
+            continue
+          }
+
+          options.captureAnchor()
+          const loadVisitKey = visitKey
+          const loadWindowKey = windowKey
+          const shouldPublishError = (): boolean =>
+            !destroyed &&
+            activeJumpVisitKey === loadVisitKey &&
+            options.getVisitKey() === loadVisitKey &&
+            currentWindowKey() === loadWindowKey &&
+            options.isActive() &&
+            activeTicket !== null &&
+            options.viewport.isCurrent(activeTicket)
+          const loadPromise = Promise.resolve(options.loadOlder({ shouldPublishError }))
+          const entry = { visitKey: loadVisitKey, windowKey: loadWindowKey, promise: loadPromise }
+          inFlightLoad = entry
+          void loadPromise.finally(() => {
+            if (inFlightLoad === entry) inFlightLoad = null
+          })
+          try {
+            await loadPromise
+          } catch {
+            return false
+          } finally {
+            if (inFlightLoad === entry) inFlightLoad = null
+          }
+          await options.afterUpdate()
+          if (!isCurrent()) return false
+          if (currentWindowKey() !== windowKey) continue
+          if (options.hasOlderError()) {
+            refresh()
+            return false
+          }
+          target = resolveCurrentTarget()
+          if (target.status === 'evicted') {
+            const nextRows = options.getRows()
+            const nextMinSeq = nextRows[0]?.created_seq ?? null
+            const nextFloor = options.getRetainedFloor?.() ?? nextMinSeq
+            if (nextMinSeq === prevMinSeq && nextRows.length === prevCount && nextFloor === prevFloor) {
+              refresh()
+              return false
+            }
+          }
+          continue
+        }
+
+        options.setActiveRowId(target.messageId)
         await options.afterUpdate()
         if (!isCurrent()) return false
-        if (options.hasOlderError()) {
-          refresh()
-          return false
-        }
-        target = resolveCurrentTarget()
-        if (target.status !== 'evicted') break
-        const nextRows = options.getRows()
-        const nextMinSeq = nextRows[0]?.created_seq ?? null
-        const nextFloor = options.getRetainedFloor?.() ?? nextMinSeq
-        if (nextMinSeq === prevMinSeq && nextRows.length === prevCount && nextFloor === prevFloor) {
-          refresh()
-          return false
-        }
-      }
+        if (currentWindowKey() !== windowKey) continue
 
-      if (!isCurrent()) return false
-      if (target.status !== 'retained') {
+        await options.getRowWindow()?.reveal(target.messageId, true, 'marker', ticket)
+        if (!isCurrent()) return false
+        if (currentWindowKey() !== windowKey) continue
+
         refresh()
-        return false
+        return true
       }
-
-      options.setActiveRowId(target.messageId)
-      await options.afterUpdate()
-      if (!isCurrent()) return false
-
-      await options.getRowWindow()?.reveal(target.messageId, true, 'marker', ticket)
-      if (!isCurrent()) return false
-
-      refresh()
-      return true
     } finally {
       if (activeTicket === ticket) activeTicket = null
       if (token === activationToken) activeJumpVisitKey = null
