@@ -47,13 +47,8 @@ pub(crate) mod tests;
 pub use stats::PoolBenchmark;
 
 // Keep the pool baseline's independent checkout implementation at its pinned paths.
-#[path = "database"]
-mod pool_stats {
-    use super::AppPools;
-
-    mod stats;
-    pub use stats::*;
-}
+#[path = "database/pool_stats.rs"]
+mod pool_stats;
 
 use request_checkout as stats;
 pub(crate) use request_timing::{enable_checkout_timing, measure_checkouts};
