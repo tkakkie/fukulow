@@ -22,7 +22,7 @@ export const sharedCodes: Record<string, ('core' | 'web')[]> = {
   channel_manager_private_only: ['web'],
   'channel name already exists': ['web'],
   'channel not found': ['web'],
-  channel_not_found: ['core'],
+  channel_not_found: ['core', 'web'],
   chain_too_large: ['web'],
   current_password_incorrect: ['web'],
   dm_channel_fixed: ['web'],

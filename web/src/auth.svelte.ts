@@ -7,6 +7,8 @@ import { accountSecurityAdapter } from './account-security.svelte'
 import { navigationTargetsAdapter } from './navigation-targets.svelte'
 import { searchAnchorAdapter, type SearchAnchorAdapter } from './search-anchor.svelte'
 import { createDraftStore, type DraftStore } from './drafts'
+import { createDesktopNotifications } from './desktop-notifications'
+import { desktopNotificationsAdapter } from './desktop-notifications.svelte'
 import { parseNavigation } from './navigation-url'
 import { restore, sessionEndedMessage, setupAndSignIn, signIn, signOut, type AuthState } from './auth'
 import { getInitialTimeline, getStartupChannels, getOrganizationMe, isOrganizationUnavailable, isSessionEnded, listTimeline, type Identity, type Role } from './api'
@@ -35,7 +37,7 @@ import { unreadAdapter, type UnreadAdapter } from './unread.svelte'
 import type { SearchSource } from './search-source'
 
 export type { AuthState } from './auth'
-type InitialSelection = Pick<SessionOptions, 'initialTimeline' | 'initialChannelHint' | 'onTimelineAuthors' | 'staged' | 'connectGate'>
+type InitialSelection = Pick<SessionOptions, 'initialTimeline' | 'initialChannelHint' | 'onTimelineAuthors' | 'staged' | 'connectGate' | 'notifications'>
 export type SessionModel = {
   watchAuthors?(authors: Parameters<typeof watchAuthorScope>[2]): () => void
   holdActivity?(key: string, target: ActivityTarget): unknown
@@ -144,6 +146,8 @@ export function createAuth(deps: AuthDeps = defaults, navigation?: Navigation) {
   let security = $state<ReturnType<typeof accountSecurityAdapter> | null>(null)
   let changes = $state(0)
   const drafts = createDraftStore()
+  const notificationAccount = createDesktopNotifications()
+  const notifications = desktopNotificationsAdapter(notificationAccount)
   let accountGeneration = 0
   let accountRequests = new AbortController()
   let reportAccountRejection = accountRejection(accountGeneration)
@@ -234,7 +238,12 @@ export function createAuth(deps: AuthDeps = defaults, navigation?: Navigation) {
       else if (organization) organization = { ...organization, organization: { ...organization.organization,
         capabilities: Object.fromEntries(Object.keys(organization.organization.capabilities).map(key => [key, { allowed: false }])) as Identity['organization']['capabilities'] } }
     }, result.data.member.role, accountRequests.signal, result.data.organization.capabilities.can_create_channels.allowed, initialChannels,
-    { ...stagedSelection, onTimelineAuthors: identities => {
+    { ...stagedSelection, notifications: {
+      account: notificationAccount,
+      navigate: (channel, topic) => {
+        if (account === accountGeneration && selection === selectionGeneration) navigation?.openNotificationScope(id, channel, topic)
+      },
+    }, onTimelineAuthors: identities => {
       if (account === accountGeneration && selection === selectionGeneration) members?.authors.seed(identities)
     } })
     session = opened
@@ -259,6 +268,7 @@ export function createAuth(deps: AuthDeps = defaults, navigation?: Navigation) {
     changes++
   }
   async function show(next: AuthState) {
+    notificationAccount.startSession(next.screen === 'app' ? next.sessionTag : undefined)
     closeOrganization()
     security?.close(); security = null
     drafts.clear()
@@ -283,6 +293,7 @@ export function createAuth(deps: AuthDeps = defaults, navigation?: Navigation) {
     generation: () => accountGeneration,
     selection: () => selectionGeneration,
     loading: () => { view = { screen: 'loading' } },
+    signingOut: notificationAccount.reset,
     show,
     ended: generation => { if (generation === accountGeneration) reportAccountRejection() },
     async accepted(identity) {
@@ -300,6 +311,8 @@ export function createAuth(deps: AuthDeps = defaults, navigation?: Navigation) {
     get organization() { return organization },
     get members() { return members },
     get security() { return security },
+    notifications,
+    bindNotificationPage: notificationAccount.bindPage,
     get selectedOrganizationId() { return selectedOrganizationId },
     get organizationStatus() { return session?.sync.unavailable ? 'unavailable' : organizationStatus },
     get session() { void changes; return session },

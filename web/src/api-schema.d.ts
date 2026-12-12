@@ -1555,6 +1555,8 @@ export interface components {
             /** Format: int32 */
             expires_in: number;
             identity: components["schemas"]["AccountIdentity"];
+            /** @description Opaque label for this Account Session. It grants no access. */
+            session_tag: string;
             /** @description Opaque bearer credential. Store securely; returned only on native sign-in. */
             token: string;
         };
@@ -1833,6 +1835,8 @@ export interface components {
             /** Format: int32 */
             expires_in: number;
             identity: components["schemas"]["AccountIdentity"];
+            /** @description Opaque label for this Account Session. It grants no access. */
+            session_tag: string;
         };
         SetupRequest: {
             email: string;
@@ -2055,7 +2059,10 @@ export interface components {
     responses: never;
     parameters: never;
     requestBodies: never;
-    headers: never;
+    headers: {
+        /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+        "X-Fukulow-Session-Tag": string;
+    };
     pathItems: never;
 }
 export type AcceptInviteRequest = components['schemas']['AcceptInviteRequest'];
@@ -2184,6 +2191,7 @@ export type UnreadChannel = components['schemas']['UnreadChannel'];
 export type Unsubscribe = components['schemas']['Unsubscribe'];
 export type UpdateChannelRequest = components['schemas']['UpdateChannelRequest'];
 export type UploadedAttachment = components['schemas']['UploadedAttachment'];
+export type HeaderXFukulowSessionTag = components['headers']['X-Fukulow-Session-Tag'];
 export type $defs = Record<string, never>;
 export interface operations {
     health: {
@@ -2231,6 +2239,7 @@ export interface operations {
             /** @description Current Account and active Organizations */
             200: {
                 headers: {
+                    "X-Fukulow-Session-Tag": components["headers"]["X-Fukulow-Session-Tag"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -2249,6 +2258,8 @@ export interface operations {
             /** @description Database failure while resolving the session identity */
             500: {
                 headers: {
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -2262,6 +2273,8 @@ export interface operations {
                     "Cache-Control"?: string;
                     /** @description Jittered retry delay in seconds (1 through 5) */
                     "Retry-After"?: number;
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -2483,9 +2496,10 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Signed in for a native client; returns identity, bearer token and expiry without setting cookies */
+            /** @description Signed in for a native client and issued a bearer token without setting cookies */
             200: {
                 headers: {
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -2820,6 +2834,7 @@ export interface operations {
             /** @description Visible Channels with current Member positions and Unread counts; refetch on reconnect */
             200: {
                 headers: {
+                    "X-Fukulow-Session-Tag": components["headers"]["X-Fukulow-Session-Tag"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -2829,6 +2844,8 @@ export interface operations {
             /** @description Malformed Organization id or invalid query input */
             400: {
                 headers: {
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -2847,6 +2864,8 @@ export interface operations {
             /** @description Non-Member, unknown Organization or deactivated Member: organization_unavailable */
             404: {
                 headers: {
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -2856,6 +2875,8 @@ export interface operations {
             /** @description history_generation_changed for a stale Organization epoch */
             409: {
                 headers: {
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -2865,6 +2886,8 @@ export interface operations {
             /** @description Database failure while listing visible Channels and Unread */
             500: {
                 headers: {
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -2878,6 +2901,8 @@ export interface operations {
                     "Cache-Control"?: string;
                     /** @description Jittered retry delay in seconds (1 through 5) */
                     "Retry-After"?: number;
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3336,6 +3361,7 @@ export interface operations {
             /** @description Ascending Channel event envelopes after the exclusive event cursor, with current-state replay hydration and directional has_more */
             200: {
                 headers: {
+                    "X-Fukulow-Session-Tag": components["headers"]["X-Fukulow-Session-Tag"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3345,6 +3371,8 @@ export interface operations {
             /** @description Malformed Organization or Channel id, missing or negative event cursor, or page limit outside 1 through 200 */
             400: {
                 headers: {
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3363,6 +3391,8 @@ export interface operations {
             /** @description organization_unavailable for an unavailable Organization; otherwise Channel is unknown or inaccessible, without disclosing its existence */
             404: {
                 headers: {
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3372,6 +3402,8 @@ export interface operations {
             /** @description history_generation_changed for a stale Organization epoch */
             409: {
                 headers: {
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3381,6 +3413,8 @@ export interface operations {
             /** @description Database failure, missing log coverage, unsupported event kind, or Message state that cannot be hydrated; no positions are acknowledged */
             500: {
                 headers: {
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3394,6 +3428,8 @@ export interface operations {
                     "Cache-Control"?: string;
                     /** @description Jittered retry delay in seconds (1 through 5) */
                     "Retry-After"?: number;
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3801,6 +3837,7 @@ export interface operations {
             /** @description Page of Channel Messages in ascending sequence order with directional has_more */
             200: {
                 headers: {
+                    "X-Fukulow-Session-Tag": components["headers"]["X-Fukulow-Session-Tag"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3810,6 +3847,8 @@ export interface operations {
             /** @description Malformed Organization id, invalid Channel id, sequence cursors, or page limit; after_seq and before_seq cannot be combined */
             400: {
                 headers: {
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3828,6 +3867,8 @@ export interface operations {
             /** @description organization_unavailable for an unavailable Organization; otherwise Channel does not exist or is private and the caller is not a member; the response does not reveal whether the Channel exists */
             404: {
                 headers: {
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3837,6 +3878,8 @@ export interface operations {
             /** @description history_generation_changed for a stale Organization epoch; snapshot_expired for a fixed watermark below the Channel mutation floor; no partial page */
             409: {
                 headers: {
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3846,6 +3889,8 @@ export interface operations {
             /** @description Database failure while resolving the session, checking Channel visibility, or listing Messages */
             500: {
                 headers: {
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3859,6 +3904,8 @@ export interface operations {
                     "Cache-Control"?: string;
                     /** @description Jittered retry delay in seconds (1 through 5) */
                     "Retry-After"?: number;
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -5538,6 +5585,7 @@ export interface operations {
             /** @description At most 50 current participant DMs in one snapshot; ordinary Channels excluded */
             200: {
                 headers: {
+                    "X-Fukulow-Session-Tag": components["headers"]["X-Fukulow-Session-Tag"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -5547,6 +5595,8 @@ export interface operations {
             /** @description invalid input, including cursor scope, unknown fields or duplicate ids */
             400: {
                 headers: {
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -5565,6 +5615,8 @@ export interface operations {
             /** @description organization_unavailable */
             404: {
                 headers: {
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -5574,6 +5626,8 @@ export interface operations {
             /** @description history_generation_changed for a stale Organization epoch */
             409: {
                 headers: {
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -5583,6 +5637,8 @@ export interface operations {
             /** @description internal error */
             500: {
                 headers: {
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -5596,6 +5652,8 @@ export interface operations {
                     "Cache-Control"?: string;
                     /** @description Jittered retry delay in seconds (1 through 5) */
                     "Retry-After"?: number;
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -6280,6 +6338,7 @@ export interface operations {
             /** @description Active Member in this Organization */
             200: {
                 headers: {
+                    "X-Fukulow-Session-Tag": components["headers"]["X-Fukulow-Session-Tag"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -6289,6 +6348,8 @@ export interface operations {
             /** @description Malformed Organization id */
             400: {
                 headers: {
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -6307,6 +6368,8 @@ export interface operations {
             /** @description Non-Member, unknown Organization or deactivated Member: organization_unavailable */
             404: {
                 headers: {
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -6316,6 +6379,8 @@ export interface operations {
             /** @description Database failure */
             500: {
                 headers: {
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -6329,6 +6394,8 @@ export interface operations {
                     "Cache-Control"?: string;
                     /** @description Jittered retry delay in seconds (1 through 5) */
                     "Retry-After"?: number;
+                    /** @description Opaque tag identifying the authenticated Account Session for replacement detection. */
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -8173,11 +8240,12 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Signed in for the web; returns only identity and expiry and sets the session cookie */
+            /** @description Signed in for the web and set the session cookie */
             200: {
                 headers: {
                     /** @description __Host-fukulow_session; Secure; HttpOnly; SameSite=Strict; Path=/; no Domain. Local HTTP uses fukulow_session. Legacy cookie expired on HTTPS */
                     "Set-Cookie"?: string;
+                    "X-Fukulow-Session-Tag"?: string;
                     [name: string]: unknown;
                 };
                 content: {

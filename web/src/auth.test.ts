@@ -15,8 +15,8 @@ const route = (table: Record<string, () => Response | Promise<Response>>) =>
 
 describe('restore', () => {
   it('signed in when /me is 200', async () => {
-    const f = route({ 'GET /api/v1/me': () => j(identity) })
-    expect(await restore(f)).toEqual({ screen: 'app', identity })
+    const f = route({ 'GET /api/v1/me': () => Response.json(identity, { headers: { 'X-Fukulow-Session-Tag': 'restored' } }) })
+    expect(await restore(f)).toEqual({ screen: 'app', identity, sessionTag: 'restored' })
   })
   it('401 on a fresh instance -> setup', async () => {
     const f = route({
@@ -52,9 +52,9 @@ describe('setupAndSignIn', () => {
   it('signs in right after setup 201', async () => {
     const f = route({
       'POST /api/v1/setup': () => j({}, 201),
-      'POST /api/v1/session': () => j({ expires_in: 1, identity }),
+      'POST /api/v1/session': () => j({ expires_in: 1, identity, session_tag: 'signed-in' }),
     })
-    expect(await setupAndSignIn(req, f)).toEqual({ state: { screen: 'app', identity } })
+    expect(await setupAndSignIn(req, f)).toEqual({ state: { screen: 'app', identity, sessionTag: 'signed-in' } })
   })
   it('sends the required setup_token and omits organization_id on sign-in', async () => {
     const f = route({

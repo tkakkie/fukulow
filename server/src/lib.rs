@@ -390,6 +390,7 @@ pub fn app(
         )
         .route("/api/v1/orgs/{org}/ws", get(realtime::upgrade))
         .layer(axum::extract::DefaultBodyLimit::max(16 * 1024))
+        .route_layer(middleware::from_fn(auth::session_tag_header))
         .fallback(static_assets::static_handler)
         .layer(axum::middleware::from_fn_with_state(
             state.shutdown.clone(),

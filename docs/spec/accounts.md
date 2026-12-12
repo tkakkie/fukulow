@@ -5,7 +5,8 @@
 ## Accounts and Memberships
 
 - Account owns globally unique lowercase email, password and Sessions. Member owns name and Role, once per Account per Organization. Account `/me` and the web switcher expose active Organizations. Organization `/me` resolves only its active Member. Every Organization route uses the authenticated Account and URL Organization. Unknown Organization and absent/inactive Membership share 404 `organization_unavailable`.
-- Email/password sign-in issues a web HttpOnly cookie with identity/expiry only in the body, or a native bearer without cookies. Both share throttling and sign-out. Valid sign-out is 204 and revokes only that Session. On `DELETE /api/v1/session` only, missing/invalid/expired/revoked credentials give 401, expire the configured and legacy cookies (one name on local HTTP) and make no writes; other routes give 401 without `Set-Cookie`. Missing/disallowed cookie WebSocket Origin gives 403 `origin_not_allowed` before Auth and Organization resolution.
+- Web sign-in sets an HttpOnly cookie. Native sign-in issues a bearer without cookies. Both share throttling and sign-out, which revokes only that Session. Sign-out 401 clears configured and legacy cookies (one on HTTP) without writes. Other 401s omit `Set-Cookie`. Missing/disallowed cookie WebSocket Origin gives 403 `origin_not_allowed` before Auth or Organization resolution.
+- Both sign-ins return an opaque `session_tag` unique to the Account Session and useless for authentication. Sign-in and authenticated API responses carry it as `X-Fukulow-Session-Tag`. Unauthenticated responses and 401 omit it.
 - Email, setup Organization/Member names and Channel names reject NUL with 400 `ErrorBody` before DB/password work but after Auth/setup-token gates. Both sign-ins validate email before throttle. Passwords and Invite tokens follow their own rules.
 
 ## Password and Account Session security (#304)

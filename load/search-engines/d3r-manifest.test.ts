@@ -293,8 +293,27 @@ function pinnedV56(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
+function pinnedV57(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('./manifest-v57.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), 'a2c4d34a795e40fb2d0219f3a3f3d54d45713445d4f325167c2d9a488a47b95f');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('v58 pins the Session tag auth sources without changing run conditions', () => {
+  const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV57();
+  assert.deepEqual([previousVersion, version], [57, 58]);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r/manifest.ts', sources.auth, sources.organizationAuth]);
+});
+
 test('v57 adds Attachment download with v56 run conditions', () => {
-  const {version, date, migrations, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version, date, migrations, sourceHashes, ...conditions} = pinnedV57();
   const {version: previousVersion, date: previousDate, migrations: previousMigrations, sourceHashes: previousSources,
     ...previousConditions} = pinnedV56();
   const migration = 'server/migrations/202612110004_attachment_download.sql';

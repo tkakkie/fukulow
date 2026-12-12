@@ -15,7 +15,7 @@ export type AuthState =
   | { screen: 'error' } // retryable: network failure or 5xx
   | { screen: 'setup' }
   | { screen: 'signin'; notice?: string }
-  | { screen: 'app'; identity: AccountIdentity }
+  | { screen: 'app'; identity: AccountIdentity; sessionTag?: string }
 
 export const sessionEndedMessage = 'セッションが終了しました。もう一度ログインしてください。'
 
@@ -47,7 +47,7 @@ export function errorMessage(r: Extract<Result<unknown>, { ok: false }>, context
 /** First load: /me decides. 401 = signed out (then setup status picks the screen). */
 export async function restore(f?: Fetch): Promise<AuthState> {
   const me = await getMe(f)
-  if (me.ok) return { screen: 'app', identity: me.data }
+  if (me.ok) return { screen: 'app', identity: me.data, sessionTag: me.sessionTag }
   if (!isSessionEnded(me)) return { screen: 'error' }
   const setup = await getSetupStatus(f)
   if (!setup.ok) return { screen: 'error' }
@@ -75,7 +75,7 @@ export async function setupAndSignIn(
     return { error: errorMessage(setup, 'setup') }
   }
   const session = await signIn(req.email, req.password, f)
-  if (session.ok) return { state: { screen: 'app', identity: session.data.identity } }
+  if (session.ok) return { state: { screen: 'app', identity: session.data.identity, sessionTag: session.data.session_tag } }
   return {
     state: {
       screen: 'signin',
