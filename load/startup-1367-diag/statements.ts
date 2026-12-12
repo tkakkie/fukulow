@@ -37,6 +37,7 @@ export function classify(sql: string): Category {
   if (/\b(?:from|join) account_sessions\b/.test(query)) return 'Session/auth';
   if (tenant(query)) return 'tenant setup';
   if (query.startsWith('with unread_topics as materialized') ||
+      (query.startsWith('select c.channel_id, coalesce(s.seq,') && query.includes('as main_unread_count')) ||
       query.startsWith('select c.id, c.name, c.visibility, u.role') ||
       /\b(?:from|join) (?:member_sections|member_section_placements|member_section_generations)\b/.test(query)) {
     return 'snapshot Channel list';

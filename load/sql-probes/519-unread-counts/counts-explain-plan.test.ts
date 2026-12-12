@@ -47,20 +47,23 @@ test('a materialized CTE with multiple consumers keeps its time at the InitPlan'
     { 'Other': 5, 'Unread Topic candidates': 5, 'Topic laterals': 10 });
 });
 
-test('flattened laterals are attributed and the materialized CTE is charged once', () => {
+test('flattened laterals are attributed and a nested materialized CTE is charged once', () => {
   const summary = summarizePlans([{
     'Execution Time': 41,
     Plan: {
       'Node Type': 'Nested Loop', 'Actual Total Time': 40, 'Actual Loops': 1,
       Plans: [
-        { 'Node Type': 'Result', 'Subplan Name': 'CTE unread_topics', 'Actual Total Time': 8, 'Actual Loops': 1 },
         { 'Node Type': 'Result', Output: ['CASE WHEN p.read_seq > 0 THEN p.read_ordinal END'], 'Actual Total Time': 2, 'Actual Loops': 4 },
         { 'Node Type': 'Aggregate', 'Actual Total Time': 7, 'Actual Loops': 4, Plans: [
+          { 'Node Type': 'Result', 'Parent Relationship': 'InitPlan', 'Subplan Name': 'CTE unread_topics',
+            'Actual Total Time': 2, 'Actual Loops': 4 },
           { 'Node Type': 'CTE Scan', 'CTE Name': 'unread_topics', 'Actual Total Time': 4, 'Actual Loops': 4 },
         ] },
       ],
     },
   }]);
+  const scan = summary.nodes.find(row => row.description.startsWith('CTE Scan'));
+  assert.equal(scan?.exclusiveMs.median, 8);
   assert.deepEqual(Object.fromEntries(summary.buckets.map(row => [row.bucket, row.exclusiveMs.median])),
     { 'Other': 4, 'Unread Topic candidates': 8, 'Channel laterals': 8, 'Topic laterals': 20 });
 });
