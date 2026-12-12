@@ -157,6 +157,35 @@ fn startup_rejects_invalid_measurement_send_buffers_before_database_access() {
 }
 
 #[test]
+fn startup_enables_server_timing_only_for_on() {
+    const SETTING: &str = "FUKULOW_MEASUREMENT_SERVER_TIMING";
+    for value in ["", "off", "ON", "on ", "secret-timing-option"] {
+        assert_config_error(
+            server_command().env(SETTING, value),
+            "FUKULOW_MEASUREMENT_SERVER_TIMING must be on or unset",
+        );
+    }
+    let mut off = server_command();
+    off.env("DATABASE_URL", "invalid-test-url");
+    let mut on = server_command();
+    on.env("DATABASE_URL", "invalid-test-url")
+        .env(SETTING, "on");
+    let off = startup_stderr(&mut off);
+    let on = startup_stderr(&mut on);
+    assert!(off.contains("DATABASE_URL"));
+    let warnings: Vec<_> = on
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["fields"]["event"] == "measurement_server_timing_enabled")
+        .collect();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0]["target"], "fukulow");
+    assert_eq!(warnings[0]["level"], "WARN");
+    assert_eq!(on.lines().last(), off.lines().last());
+    assert!(!off.contains("measurement_server_timing_enabled"));
+}
+
+#[test]
 fn measured_server_requires_a_new_dedicated_trace_file_in_both_modes() {
     let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir(&dir).unwrap();
@@ -486,6 +515,7 @@ fn startup_names_invalid_configuration_without_echoing_values() {
         "FUKULOW_DB_SEND_PREFLIGHT_CONNECTIONS",
         "FUKULOW_CHANNEL_LIST_CONCURRENCY",
         "FUKULOW_MEASUREMENT_SNDBUF",
+        "FUKULOW_MEASUREMENT_SERVER_TIMING",
         "FUKULOW_RECEIPT_PURGE_DATABASE_URL",
     ];
     run_startup_cases(names, |name| {

@@ -17,7 +17,9 @@ pub(crate) use context::{organization_statement, organization_statement_sql};
 pub use error::InternalError;
 pub use pool::{AppPools, PoolConfig};
 pub use stats::report_app_pools_periodically;
-pub(crate) use stats::{Checkout, PoolKind, acquire, acquire_from};
+pub(crate) use stats::{
+    Checkout, PoolKind, acquire, acquire_from, enable_checkout_timing, measure_checkouts,
+};
 #[cfg(test)]
 pub(crate) use stats::{
     report_pool_periodically, test_acquisitions, test_acquisitions_by_pool, test_checkout_peak,

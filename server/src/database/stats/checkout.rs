@@ -1,3 +1,4 @@
+use super::request_timing::HoldTiming;
 use super::{PoolKind, STATS, Stats};
 use sqlx::{PgConnection, Postgres, pool::PoolConnection};
 use std::{
@@ -34,9 +35,14 @@ impl Checkout {
         stats: StatsHandle,
         armed: bool,
         connection: PoolConnection<Postgres>,
+        request_id: Option<uuid::Uuid>,
     ) -> Self {
         Self {
-            lease: Lease { stats, armed },
+            lease: Lease {
+                stats,
+                armed,
+                timing: request_id.map(HoldTiming::start),
+            },
             connection,
         }
     }
@@ -74,10 +80,14 @@ impl DerefMut for Checkout {
 struct Lease {
     stats: StatsHandle,
     armed: bool,
+    timing: Option<HoldTiming>,
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
+        if let Some(timing) = self.timing.take() {
+            timing.finish();
+        }
         if self.armed {
             self.stats.peaks.leave_checkout();
         }
