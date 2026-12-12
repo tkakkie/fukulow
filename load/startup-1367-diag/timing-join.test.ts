@@ -21,7 +21,7 @@ const capture = (requestId: string, headersMs = 17, upstreamHeadersMs = 14) => (
   startAt: 1_790_000_000_000, headersAt: 1_790_000_000_000 + headersMs,
 });
 const access = (requestId: string, duration = 18) => ({
-  request_id: requestId, status: 200, size: 50, duration, upstream_latency_ms: 12, upstream_duration_ms: 15,
+  request_id: requestId, status: 200, size: 50, duration, upstream_latency_ms: '12', upstream_duration_ms: '15',
   server_timing: 'app;dur=10, pool;dur=1;desc="3", hold;dur=6',
 });
 const caddy = (...entries: ReturnType<typeof access>[]) => parseCaddyLog(entries.map((row) => JSON.stringify(row)).join('\n')).records;
@@ -40,7 +40,8 @@ test('joins parallel records by id across independent clocks and preserves signe
   assert.equal(first.caddyToAppMs, 2);
   assert.equal(first.poolWaitMs, 1);
   assert.equal(first.holdMs, 6);
-  assert.equal(first.appOtherMs, 4);
+  assert.equal(first.appOtherMs, 3);
+  assert.equal(first.appMs, first.poolWaitMs! + first.holdMs! + first.appOtherMs!);
   assert.equal(first.remainderMs, 3);
   assert.equal(next.joined, 1);
   assert.equal(next.clientToProxyMs, -2);

@@ -69,7 +69,7 @@ export function joinTiming(sets: readonly TimingSet[], proxy: readonly TimingPro
     const app = request.timing?.app;
     if (!id || !clients.get(id) || !app) return { ...row, joined: 0 };
     const { appMs, poolWaitMs, checkouts, holdMs } = app;
-    const appFields = { appMs, poolWaitMs, checkouts, holdMs, appOtherMs: appMs - holdMs };
+    const appFields = { appMs, poolWaitMs, checkouts, holdMs, appOtherMs: appMs - holdMs - poolWaitMs };
     if (set.target === 'direct') return {
       ...row, ...appFields, joined: 1,
       directToAppMs: clientTtfbMs - appMs,

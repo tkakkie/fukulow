@@ -105,13 +105,12 @@ function checkTiming(override: string) {
 
   const actual = timingPlan().map((row) =>
     `${row.timing}/${row.route}/${row.target}/${row.drain}/${row.arm}/${row.mode}/${replayEndpoints(row).join('+')}`);
-  const expected = routes.flatMap((route) => [
-    ...targets.flatMap((target) => [
-      `on/${route}/${target}/fast/A/startup/startup`,
-      ...['L/L', 'T/T', 'serial/L+T', 'parallel/L+T'].map((suffix) => `on/${route}/${target}/fast/Aprime/${suffix}`),
-    ]),
-    `off/${route}/direct/fast/A/startup/startup`,
-    ...['L', 'T'].map((endpoint) => `off/${route}/direct/fast/Aprime/${endpoint}/${endpoint}`),
-  ]);
+  const expected = routes.flatMap((route) => targets.flatMap((target) => [
+    `on/${route}/${target}/fast/A/startup/startup`,
+    ...['L/L', 'T/T', 'serial/L+T', 'parallel/L+T'].map((suffix) => `on/${route}/${target}/fast/Aprime/${suffix}`),
+    `off/${route}/${target}/fast/A/startup/startup`,
+    ...['L', 'T'].map((endpoint) => `off/${route}/${target}/fast/Aprime/${endpoint}/${endpoint}`),
+    ...(target === 'caddy' ? [`off/${route}/${target}/fast/Aprime/parallel/L+T`] : []),
+  ]));
   assert.deepEqual(actual.sort(), expected.sort());
 }

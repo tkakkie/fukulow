@@ -49,6 +49,11 @@ function numeric(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
+function upstreamMs(value: unknown) {
+  if (typeof value === 'string' && /^\d+(?:\.\d+)?$/.exec(value)?.[0] === value) value = Number(value);
+  return numeric(value) ? value : undefined;
+}
+
 export function parseCaddyLog(contents: string) {
   let invalidLines = 0;
   const records = contents.split('\n').flatMap((line) => {
@@ -62,10 +67,12 @@ export function parseCaddyLog(contents: string) {
       }
       const id = requestId(row.request_id);
       const app = parseServerTiming(row.server_timing);
-      const { duration, status, size, upstream_latency_ms: latency, upstream_duration_ms: upstream } = row;
+      const { duration, status, size } = row;
       if (!id) return [];
+      const latency = upstreamMs(row.upstream_latency_ms);
+      const upstream = upstreamMs(row.upstream_duration_ms);
       const timing = app && status === 200 && numeric(duration) && numeric(size) &&
-          numeric(latency) && numeric(upstream)
+          latency !== undefined && upstream !== undefined
         ? { app, duration, status, size, latency, upstream } : undefined;
       return [{ requestId: id, timing }];
     } catch {

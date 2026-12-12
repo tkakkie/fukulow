@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { Agent } from 'node:http';
-import { setImmediate } from 'node:timers/promises';
+import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import type { startStartupProxy } from '../../web/scripts/first-paint-startup-fault.ts';
 import { httpRead, openProxySession, proxyRead } from './http.ts';
 import { channel, endpoints, replayEndpoints, requestPath, routes, timingEndpoints,
   type Arm, type Endpoint, type Replay, type TimingReplay } from './plan.ts';
+import { parseCaddyLog } from './timing-caddy.ts';
+import { joinTiming } from './timing-join.ts';
 import { timingProxyRecord, type TimingProxyRecord } from './timing-proxy.ts';
 
 export type StartProxy = typeof startStartupProxy;
@@ -52,7 +55,8 @@ export async function replayer(input: { direct: URL; caddy: URL; cookie: string 
     }
     return {
       direct,
-      async preflight(timing?: TimingReplay['timing']) {
+      async preflight(options?: { timing: 'on'; logPath: string } | { timing: 'off' }) {
+        const timing = options?.timing;
         for (const route of routes) {
           const reads = timing ? [...timingEndpoints.A, ...timingEndpoints.Aprime] : endpoints(arm);
           for (const endpoint of reads) {
@@ -74,6 +78,27 @@ export async function replayer(input: { direct: URL; caddy: URL; cookie: string 
           await this.replay({ arm, route, target: 'caddy', mode: 'parallel', drain: 'paced' });
           await this.replay({ arm, route, target: 'direct', mode: 'parallel', drain: 'paced' });
         }
+        if (!options) return;
+
+        const row = { arm: 'A', route: 'root', target: 'caddy', mode: 'startup', drain: 'fast', timing: options.timing } as const;
+        const captured: TimingProxyRecord[] = [];
+        const requests = await this.replay(row, (records) => captured.push(...records));
+        if (options.timing === 'off') {
+          assert.equal(requests[0].timing?.present, false, 'Timing headers present on the off Caddy path');
+          return;
+        }
+
+        // Caddy can finish writing the access log after the client has drained the response.
+        const logSignal = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
+        let contents = await readFile(options.logPath, { encoding: 'utf8', signal: logSignal });
+        while (!contents.endsWith('\n')) {
+          await delay(25, undefined, { signal: logSignal });
+          contents = await readFile(options.logPath, { encoding: 'utf8', signal: logSignal });
+        }
+        const { records, invalidLines } = parseCaddyLog(contents);
+        assert.equal(invalidLines, 0, 'Invalid Caddy preflight access-log schema');
+        const [joined] = joinTiming([{ ...row, round: -1, warmup: true, requests }], captured, records);
+        assert.equal(joined.joined, 1, 'Caddy preflight request did not join');
       },
       async replay(row: Replay | TimingReplay, captureTimingProxy?: (rows: TimingProxyRecord[]) => void): Promise<RequestSample[]> {
         signal.throwIfAborted();

@@ -6,7 +6,7 @@ import { caseLabel, type TimingRow } from './timing-join.ts';
 const phases = {
   clientTtfbMs: 'Client TTFB', clientMs: 'Client total', clientToProxyMs: 'Client→proxy',
   proxyToCaddyMs: 'Proxy→Caddy', caddyToAppMs: 'Caddy→app', directToAppMs: 'Direct→app',
-  poolWaitMs: 'Pool wait', holdMs: 'Hold', appOtherMs: 'App other', remainderMs: 'Remainder',
+  appMs: 'App', poolWaitMs: 'Pool wait', holdMs: 'Hold', appOtherMs: 'App other', remainderMs: 'Remainder',
 } as const;
 const metrics = Object.keys(phases) as Array<keyof typeof phases>;
 const distributions = (rows: Array<Partial<Pick<TimingRow, keyof typeof phases>>>) =>
@@ -38,16 +38,21 @@ export function timingReport(rows: TimingRow[]) {
     });
     return { case: `${route}/${target}/${endpoint}`, n: pairs.length, metrics: distributions(pairs) };
   })));
-  const overhead = routes.flatMap((route) => ['startup', 'L', 'T', 'L+T'].map((group) => {
+  const overheadCases = routes.flatMap((route) => targets.flatMap((target) => [
+    ...['startup', 'L', 'T', 'L+T'].map((group) => ({ prefix: `${route}/${target}/isolated`, group })),
+    ...(target === 'caddy' ? ['L', 'T', 'L+T'].map((group) => ({ prefix: `${route}/${target}/parallel`, group })) : []),
+  ]));
+  const overhead = overheadCases.map(({ prefix, group }) => {
     const perRound = (timing: number) => {
-      const direct = (endpoint: string) => forCase(`${route}/direct/isolated/${endpoint}`, timing);
-      if (group !== 'L+T') return new Map(direct(group).map((row) => [row.round, row]));
-      const t = new Map(direct('T').map((row) => [row.round, row]));
-      return new Map(direct('L').flatMap((row) => {
+      const requests = (endpoint: string) => forCase(`${prefix}/${endpoint}`, timing);
+      if (group !== 'L+T') return new Map(requests(group).map((row) => [row.round, row]));
+      const combine = prefix.endsWith('/parallel') ? Math.max : (l: number, t: number) => l + t;
+      const t = new Map(requests('T').map((row) => [row.round, row]));
+      return new Map(requests('L').flatMap((row) => {
         const pair = t.get(row.round);
         return pair ? [[row.round, {
-          clientTtfbMs: row.clientTtfbMs + pair.clientTtfbMs,
-          clientMs: row.clientMs + pair.clientMs,
+          clientTtfbMs: combine(row.clientTtfbMs, pair.clientTtfbMs),
+          clientMs: combine(row.clientMs, pair.clientMs),
         }] as const] : [];
       }));
     };
@@ -57,7 +62,7 @@ export function timingReport(rows: TimingRow[]) {
       return base ? [{ on, off: base }] : [];
     });
     return {
-      case: `${route}/direct/isolated/${group}`, n: pairs.length,
+      case: `${prefix}/${group}`, n: pairs.length,
       metrics: (['clientTtfbMs', 'clientMs'] as const).map((metric) => ({
         metric,
         off: timingDistribution(pairs.map((pair) => pair.off[metric])),
@@ -65,7 +70,7 @@ export function timingReport(rows: TimingRow[]) {
         delta: timingDistribution(pairs.map((pair) => pair.on[metric] - pair.off[metric])),
       })),
     };
-  }));
+  });
   const expected = cases.length * config.samples;
   return { expected, observed: main.length, unjoined: main.filter(({ joined }) => !joined).length,
     cases, parallelDeltas, overhead };
@@ -76,7 +81,7 @@ export function timingMarkdown(report: ReturnType<typeof timingReport>) {
     [value.p50, value.p90, value.mean].map(fmt).join(' / ');
   return [
     `Scored timing requests joined: ${report.observed - report.unjoined}/${report.expected}. Unjoined: ${report.unjoined}. Missing: ${report.expected - report.observed}.`,
-    'Timing values are milliseconds (p50 / p90 / mean). Pool wait is part of app time and is shown separately.',
+    'Timing values are milliseconds (p50 / p90 / mean). Per request, app time is pool wait + hold + app other.',
     '## Per-request split',
     table(['Case', 'N', 'Unjoined', ...Object.values(phases)], report.cases.map((row) =>
       [row.case, row.n, row.unjoined, ...metrics.map((key) => format(row.metrics[key]))])),
@@ -84,7 +89,7 @@ export function timingMarkdown(report: ReturnType<typeof timingReport>) {
     table(['Case', 'N', ...Object.values(phases)], report.parallelDeltas.map((row) =>
       [row.case, row.n, ...metrics.map((key) => format(row.metrics[key]))])),
     '## Report-only timing overhead',
-    'L+T sums the two isolated requests in the same round.',
+    'In each round, isolated L+T sums the two request durations. Parallel L+T takes the longer request duration for each metric.',
     table(['Case', 'N', 'Metric', 'Off', 'On', 'On − off'], report.overhead.flatMap((row) =>
       row.metrics.map((metric) => [row.case, row.n, phases[metric.metric],
         format(metric.off), format(metric.on), format(metric.delta)]))),

@@ -49,7 +49,10 @@ Channel cases over the direct and Caddy paths. Fast replay uses the same
 seed, 20 warm-ups and 50 samples. It runs one isolated `/startup`, isolated
 L and T, and serial and parallel L+T. The matrix omits `/me` to focus on the
 startup split. Serial and parallel are equivalent for one `/startup`.
-The off/on comparison pairs direct requests by round and sums isolated L and T.
+The report-only off/on comparison pairs isolated `/startup`, L and T on both
+paths and parallel L+T on the Caddy path by case and round. The off stack uses
+the production Caddyfile. The L+T totals sum isolated request durations and
+take the longer duration of the two parallel requests for each client metric.
 
 ```sh
 ./load/startup-1367-diag/waiter.sh --timing --check
@@ -57,8 +60,11 @@ The off/on comparison pairs direct requests by round and sums isolated L and T.
 
 Fill the candidate image ID in `plan.ts` and have the image available locally
 with the pinned source revision label. For the approved Mac run, launch
-from the repository root. Allow roughly **8–14 minutes** once the host is
-quiet, including the three-minute quiet window, two seeds and 1,820 sets.
+from the repository root. Budget for the three-minute quiet window, two seeds
+and 2,380 replay sets (20 timing cases and 14 report-only off cases per round).
+Before sampling, one request through Caddy on the timing-on stack must join
+with its proxy capture and access-log row. The off Caddy path checks that its
+response has no timing headers.
 
 ```sh
 nohup ./load/startup-1367-diag/waiter.sh --timing > ../../../runs/1367-timing-waiter.out 2>&1 &
@@ -68,8 +74,8 @@ Under `chain-1367-timing-*`, `timing.jsonl` joins the client, capture proxy,
 `caddy/caddy-timing.jsonl` and app by server UUID. The split uses header
 latency differences. Proxy→Caddy includes Caddy work outside the upstream
 round trip. The remainder includes capture-proxy work around that round
-trip. Differences stay signed. Pool wait is part of app time, and hold
-bounds DB time. The Caddy log also records full durations.
+trip. Differences stay signed. App time is the sum of pool wait, hold and app
+other. Hold bounds DB time. The Caddy log also records full durations.
 `summary.md` reports p50, p90, means and paired parallel deltas.
 
 A missing or ambiguous scored join, incomplete scored replay, pin or

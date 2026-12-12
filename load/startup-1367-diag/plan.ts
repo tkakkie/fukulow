@@ -80,7 +80,7 @@ export function timingPlan(): TimingReplay[] {
     mode !== 'me' && (arm === 'Aprime' || mode === 'startup'));
   return [
     ...main.map((row) => ({ ...row, timing: 'on' as const })),
-    ...main.filter(({ target, mode }) => target === 'direct' && mode !== 'parallel' && mode !== 'serial')
+    ...main.filter(({ target, mode }) => mode !== 'serial' && (mode !== 'parallel' || target === 'caddy'))
       .map((row) => ({ ...row, timing: 'off' as const })),
   ];
 }

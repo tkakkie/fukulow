@@ -71,7 +71,8 @@ async function run(mode: 'replay' | 'timing') {
     const shuffle = shuffler(config.seed);
     if (mode === 'timing') {
       mkdirSync(caddyDir, { mode: 0o700 });
-      writeFileSync(join(caddyDir, caddyLogFile), '', { mode: 0o600, flag: 'wx' });
+      const logPath = join(caddyDir, caddyLogFile);
+      writeFileSync(logPath, '', { mode: 0o600, flag: 'wx' });
       for (const [i, timing] of (['on', 'off'] as const).entries()) {
         phase = `timing-${timing} setup`;
         ownership.assertOwned();
@@ -81,7 +82,8 @@ async function run(mode: 'replay' | 'timing') {
         try {
           const client = await replayer(await local.start(), 'A', startStartupProxy, signal);
           clients.set(timing, client);
-          await client.preflight(timing);
+          phase = `timing-${timing} preflight`;
+          await client.preflight(timing === 'on' ? { timing, logPath } : { timing });
         } catch (error) {
           signal.throwIfAborted();
           if (timing === 'on') throw error;
@@ -224,8 +226,12 @@ try {
     const mode = args.includes('--timing') ? 'timing' : 'replay';
     if (args.includes('--check')) {
       await check(mode);
-      const cases = mode === 'timing' ? '20 timing cases and 6 report-only off cases' :
-        '36 fast sets, 28 paced sets, 10 DB batches';
+      let cases = '36 fast sets, 28 paced sets, 10 DB batches';
+      if (mode === 'timing') {
+        const matrix = timingPlan();
+        const on = matrix.filter(({ timing }) => timing === 'on').length;
+        cases = `${on} timing cases and ${matrix.length - on} report-only off cases`;
+      }
       console.log(`${label} | Dry check passed. ${cases}. No Docker calls.`);
     } else {
       await run(mode);
