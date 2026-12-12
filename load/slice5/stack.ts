@@ -164,24 +164,27 @@ export async function seed(stack: Pick<Stack, 'base' | 'env' | 'sql'>,
     INSERT INTO users(organization_id,id,account_id,name,role) SELECT o.organization_id,gen_random_uuid(),a.id,'Reader','owner' FROM accounts a CROSS JOIN organizations o WHERE a.email='reader@example.invalid' AND o.name='Organization B'; COMMIT;`);
   const reader = await post(stack.base, '/api/v1/native/session', { email: 'reader@example.invalid', password }, 200) as NativeSessionResponse;
   const channels: string[] = [];
-  for (let i = 0; i < shape.channels; i++) {
-    const body: CreateChannelRequest = { name: `load-${i}`, visibility: 'public' };
-    channels.push((await post(stack.base, `/api/v1/orgs/${organization}/channels`, body, 201, owner.token) as Channel).id);
-  }
-  if (shape.channelIds) {
-    if (shape.channelIds.length !== channels.length || new Set(shape.channelIds).size !== channels.length ||
-      [...channels, ...shape.channelIds].some(id => !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)))
+  const ids = shape.channelIds;
+  if (ids) {
+    if (ids.length !== shape.channels || new Set(ids).size !== ids.length ||
+      ids.some(id => !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)))
       throw new Error('Invalid fixture Channel IDs');
-    const ids = shape.channelIds;
-    const rows = channels.map((id, i) => `('${id}'::uuid, '${ids[i]}'::uuid)`).join(', ');
-    const updated = stack.sql(`WITH changed AS (
-      UPDATE channels c SET id = keys.fixed FROM (VALUES ${rows}) keys(original, fixed)
-      WHERE c.organization_id = '${organization}' AND c.id = keys.original
-      RETURNING c.id
-    )
-    SELECT count(*) FROM changed;`);
-    if (Number(updated) !== ids.length) throw new Error('Fixture Channel IDs were not set');
-    channels.splice(0, channels.length, ...ids);
+    if (ids.length) {
+      // The Channel insert trigger creates read positions that reference the new ID.
+      const rows = ids.map((id, i) => `('${organization}', '${id}', 'load-${i}', 'public')`).join(', ');
+      const inserted = stack.sql(`WITH created AS (
+        INSERT INTO channels (organization_id, id, name, visibility) VALUES ${rows}
+        RETURNING id
+      )
+      SELECT count(*) FROM created;`);
+      if (Number(inserted) !== ids.length) throw new Error('Fixture Channels were not inserted');
+      channels.push(...ids);
+    }
+  } else {
+    for (let i = 0; i < shape.channels; i++) {
+      const body: CreateChannelRequest = { name: `load-${i}`, visibility: 'public' };
+      channels.push((await post(stack.base, `/api/v1/orgs/${organization}/channels`, body, 201, owner.token) as Channel).id);
+    }
   }
   return { organization, otherOrganization: reader.identity.organizations[0].organization_id, reader: reader.token, channels, tokens, password, owner: owner.token };
 }

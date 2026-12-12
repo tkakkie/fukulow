@@ -5,9 +5,9 @@ import { type Measure } from '../1579-channel-list/host.ts';
 import { measureHttp } from '../1579-channel-list/http-lane.ts';
 import { is2xx } from '../1579-channel-list/http-samples.ts';
 import { files } from '../1579-channel-list/report.ts';
-import { captureErrorDetail } from '../519-unread-counts/counts-explain-error.ts';
 import { checkLayout, type LayoutEvidence } from './body.ts';
 import { capture } from './capture.ts';
+import { armErrorDetail } from './error-detail.ts';
 import { checkEmptyMutes, fillMutes, layoutRelations, seedSections, type Variant } from './fixture.ts';
 import { sampleSections, summarizeSections, type ReaderInput } from './http-samples.ts';
 import { probe } from './options.ts';
@@ -73,7 +73,7 @@ export async function measureArm(o: ArmOptions): Promise<ArmResult> {
     }
     return arm;
   } catch (error) {
-    throw new Error(stage + ' · ' + captureErrorDetail(error), { cause: error });
+    throw new Error(stage + ' · ' + armErrorDetail(error), { cause: error });
   }
 }
 
