@@ -26,6 +26,10 @@ async fn server_timing_is_off_by_default() {
     assert_eq!(response.status(), StatusCode::OK);
     assert!(!response.headers().contains_key("server-timing"));
     assert!(!response.headers().contains_key(REQUEST_ID));
+    let response = crate::tests::get("/api/v1/me").await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(!response.headers().contains_key("server-timing"));
+    assert!(!response.headers().contains_key(REQUEST_ID));
 }
 
 #[fukulow_test::test]
