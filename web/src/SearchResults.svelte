@@ -2,6 +2,7 @@
   import type { SearchHit } from './api'
   import type { SearchState, SearchTarget } from './search'
   import Button from './ui/Button.svelte'
+  import ChannelUnavailableBanner from './ui/ChannelUnavailableBanner.svelte'
   import Chip from './ui/Chip.svelte'
   import EmptyState from './ui/EmptyState.svelte'
   import Skeleton from './ui/Skeleton.svelte'
@@ -49,6 +50,8 @@
 
   {#if state.status === 'loading'}
     <Skeleton rows={4} label="検索結果を読み込み中" />
+  {:else if state.status === 'channel-unavailable'}
+    <ChannelUnavailableBanner variant="search" />
   {:else if state.status === 'unavailable'}
     <EmptyState
       title="メッセージ検索は現在準備中です。"

@@ -29,6 +29,27 @@ test('bins count Send issue cohorts and require I/O and CPU to rise before slow 
   assert.equal(simultaneous.signature.cpu, false);
 });
 
+test('vacuum signature is false without confirmed vacuum exposure', () => {
+  const [unexposed] = buildBins(sends, ticks([]), start, [], 10);
+  assert.equal(unexposed.exposed.vacuum, false);
+  assert.equal(unexposed.signature.vacuum, false);
+
+  const rows = ticks([]);
+  rows[3].vacuum = true;
+  const [ambiguous] = buildBins(sends, rows, start, [], 10);
+  assert.equal(ambiguous.exposed.vacuum, null);
+  assert.equal(ambiguous.signature.vacuum, false);
+});
+
+test('vacuum signature is true with confirmed vacuum exposure', () => {
+  const rows = ticks([]);
+  rows[3].vacuum = true;
+  rows[4].vacuum = true;
+  const [bin] = buildBins(sends, rows, start, [], 10);
+  assert.equal(bin.exposed.vacuum, true);
+  assert.equal(bin.signature.vacuum, true);
+});
+
 test('queueing requires blockers within slow request lifetimes and the checkpoint phase must contain onset', () => {
   const checkpoint = {start: start + 1000, writeStart: start + 1500, writeEnd: start + 8000,
     syncStart: start + 8100, syncEnd: start + 8200, end: start + 8300};

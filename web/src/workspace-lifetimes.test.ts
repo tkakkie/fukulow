@@ -10,7 +10,7 @@ const main: NavigationTarget = { organizationId: 'org', channelId: 'A', topicId:
 
 it('closes Search on main-route changes while retaining the controller across panel changes', async () => {
   const source = createMockSearchSource({ hits: [] })
-  const scope = { organizationId: 'org', source }
+  const scope = { session: {}, organizationId: 'org', source }
   const resource = openWorkspaceSearch(scope, {
     onOpenResult: vi.fn(),
     onAnnounce: vi.fn(),
@@ -50,7 +50,7 @@ it('scopes Search to its Organization and source, forwards revocation, and detac
     signal?.addEventListener('abort', () => events.push('abort'))
     return new Promise<SearchResponse>(() => {})
   }) }
-  const scope = { organizationId: 'org', source }
+  const scope = { session: {}, organizationId: 'org', source }
   const onOpenResult = vi.fn(() => false)
   const onAnnounce = vi.fn()
   const resource = openWorkspaceSearch(scope, {
@@ -64,6 +64,7 @@ it('scopes Search to its Organization and source, forwards revocation, and detac
   const search = resource.read(scope)!
   expect(resource.read({ ...scope, organizationId: 'next' })).toBeUndefined()
   expect(resource.read({ ...scope, source: find })).toBeUndefined()
+  expect(resource.read({ ...scope, session: {} })).toBeUndefined()
   await search.submit('query')
   expect(search.get().items).toEqual([hit])
   const target = { channelId: 'A', messageId: hit.message.id, createdSeq: hit.message.created_seq }
@@ -85,7 +86,7 @@ it('scopes Search to its Organization and source, forwards revocation, and detac
 
 it('starts the default Search source for the scoped Organization when no source is provided', async () => {
   const searchMessages = vi.spyOn(api, 'searchMessages').mockResolvedValue({ ok: true, data: { hits: [], next_cursor: null } })
-  const scope = { organizationId: 'org', source: undefined }
+  const scope = { session: {}, organizationId: 'org', source: undefined }
   const resource = openWorkspaceSearch(scope, {
     onOpenResult: vi.fn(),
     onAnnounce: vi.fn(),

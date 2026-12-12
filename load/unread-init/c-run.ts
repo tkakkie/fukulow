@@ -10,9 +10,11 @@ import { readExtensionPins } from './c-extension.ts';
 import { cLimits } from './c-limits.ts';
 import { cOptions } from './c-options.ts';
 import { planEstimate } from './c-plan-estimate.ts';
+import { rehearsalLabel } from './c-rehearsal.ts';
 import { superviseC } from './c-supervisor.ts';
 import { fullReadRepetitions, lookSchedule, pairedEstimate } from './paired-rules.ts';
 
+const started = performance.now();
 const argv = process.argv.slice(2);
 const { args, cost, planOnly, rehearsal, points } = cOptions(argv);
 if (args.estimate) {
@@ -22,8 +24,7 @@ if (args.estimate) {
   process.exit(0);
 }
 
-const started = performance.now();
-const sessionMs = rehearsal || planOnly ? cLimits.session.rehearsal
+const sessionMs = rehearsal || args.tiny || planOnly ? cLimits.session.rehearsal
   : args.extend ? cLimits.session.extensionOverhead : cLimits.session.look1;
 const command = (name: string, ...argv: string[]) => {
   const timeout = Math.floor(sessionMs - cLimits.session.cleanup - (performance.now() - started));
@@ -34,12 +35,13 @@ const repo = realpathSync(command('git', 'rev-parse', '--show-toplevel'));
 if (realpathSync(process.cwd()) !== repo) throw new Error('run from the worktree root');
 const common = dirname(realpathSync(command('git', 'rev-parse', '--git-common-dir')));
 const revision = args.extend ? readExtensionPins(args.extend, command('git', 'rev-parse', 'HEAD'), args.revision).revision
-  : args.revision ?? (rehearsal ? command('git', 'rev-parse', 'HEAD') : '');
-const dirty = command('git', 'status', '--short');
-const pinnedNode = readFileSync('.node-version', 'utf8').trim();
-if ((!rehearsal || process.platform === 'linux') && (process.platform !== 'linux' || !/^[0-9a-f]{40}$/.test(revision) || dirty ||
+  : args.revision ?? (rehearsal || args.tiny ? command('git', 'rev-parse', 'HEAD') : '');
+// The rehearsal's checkout scan runs in the supervised worker along with database setup.
+const dirty = rehearsal ? '' : command('git', 'status', '--short');
+const pinnedNode = rehearsal ? '' : readFileSync('.node-version', 'utf8').trim();
+if (!rehearsal && (!args.tiny || process.platform === 'linux') && (process.platform !== 'linux' || !/^[0-9a-f]{40}$/.test(revision) || dirty ||
     revision !== command('git', 'rev-parse', 'HEAD') || process.version !== `v${pinnedNode}`)) {
-  throw new Error(`${cost ? 'cost diagnostic' : planOnly ? 'plan rehearsal' : rehearsal ? 'timed rehearsal' : 'formal C'} requires the registered clean HEAD SHA on Ubuntu with pinned Node`);
+  throw new Error(`${cost ? 'cost diagnostic' : planOnly ? 'plan rehearsal' : args.tiny ? 'tiny rehearsal' : 'formal C'} requires the registered clean HEAD SHA on Ubuntu with pinned Node`);
 }
 const guard = cHostGuard([repo, common], !cost && process.platform === 'linux', cost ? {} : process.env);
 
@@ -54,7 +56,8 @@ outsideRepo(realpathSync(out));
 if (readdirSync(out).length) throw new Error('output directory must be empty');
 
 const container = `fukulow-1330c-${process.pid}-${randomUUID().slice(0, 8)}`;
-const capture = { repo, common, revision, dirty, pinnedNode, out, container, temp: join(tmpdir(), container) };
+const capture = { repo, common, revision, dirty, pinnedNode, out, container, temp: join(tmpdir(), container),
+  ...(rehearsal && { label: rehearsalLabel }) };
 if (cost) {
   const { collectC } = await import('./c-collect.ts');
   let interrupted = false;

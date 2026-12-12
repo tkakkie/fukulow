@@ -1,6 +1,6 @@
 import { stopOnPlanFailure, type RecordFailure } from './c-fail-fast.ts';
 import type { CControl } from './c-control.ts';
-import { proveInitializerOnClone, verifyFrontier } from './c-evidence.ts';
+import { proveInitializerOnClone, verifyFrontier, type InitializerMargin } from './c-evidence.ts';
 import type { CPoint } from './c-fixture.ts';
 import { nestedInitializer } from './c-nested-writer.ts';
 import { collectReadTrial, type CReadSql } from './c-reads.ts';
@@ -26,14 +26,15 @@ export async function seedPlanFixture(query: (sql: string) => string | Promise<s
 }
 
 export async function planTrial(db: Database, point: CPoint, seed: string, enabled: boolean,
-    sql: CReadSql, topicFile: (stage: string) => string, check: () => void, control: CControl, fail: RecordFailure, nestedLog: string) {
+    sql: CReadSql, topicFile: (stage: string) => string, check: () => void, control: CControl, fail: RecordFailure,
+    nestedLog: string, recordMargin?: (margin: InitializerMargin) => void) {
   control.stage('plan-clone');
   return withPlanFixture(db, async name => {
     control.stage('plan-seed');
     await seedPlanFixture(sql => db.sql(sql, name), seed, enabled);
     const nested = enabled && point.operation === 'public' && point.members >= 100
       ? await nestedInitializer(db, name, point, nestedLog, fail) : undefined;
-    const path = await proveInitializerOnClone(db, name, point, enabled, control, fail);
+    const path = await proveInitializerOnClone(db, name, point, enabled, control, fail, recordMargin);
     db.sql(`ALTER DATABASE ${name} RESET track_functions;`);
     const writer = db.open(name);
     const reader = db.open(name);

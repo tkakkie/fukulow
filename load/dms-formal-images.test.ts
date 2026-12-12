@@ -3,12 +3,14 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { Config } from './dms-formal-config.ts';
-import type { Command } from './dms-formal-exec.ts';
+import { execute, type Command } from './dms-formal-exec.ts';
 import { baselinePatchLabel, localDockerArgs, localImagePins, revisionLabel, ubuntuHostLabel, verifyImage, verifyLocalImages } from './dms-formal-images.ts';
 import { prepareBuildArgs, prepareImages } from './dms-formal-prepare.ts';
-import { imageArms, run } from './dms-formal-run.ts';
+import { imageArms, planRun, run } from './dms-formal-run.ts';
 import { GiB } from './dms-formal-storage.ts';
-import { checkout, inspectImage, temporary, testImage } from './dms-formal-run-fixture.ts';
+import { checkout, checkoutRevision, inspectImage, temporary, testImage } from './dms-formal-run-fixture.ts';
+
+import { rehearsalPatch, rehearsalSha } from './dms-formal-rehearsal.ts';
 
 const baseline={revision:'b'.repeat(40),imageId:'sha256:'+'2'.repeat(64)};
 const patchPath=checkout+'/load/pool-overhead-baseline.patch';
@@ -176,55 +178,52 @@ test('Ubuntu preparation uses native Docker, binds the image pin and releases HO
 for (const formalRehearsal of [true, false]) {
   const mode = formalRehearsal ? 'rehearsal' : 'formal';
   test('prepareImages reads the reviewed baseline patch from ' + (formalRehearsal ? 'detached source' : 'checkout') + ' in ' + mode, async t => {
-    const directory = temporary(t);
-    const checkout = directory + '/checkout';
-    const relativePatch = '/load/pool-overhead-baseline.patch';
-    const checkoutPatch = 'patch in the working checkout';
-    const sourcePatch = 'patch in the detached source';
-    mkdirSync(checkout + '/load', { recursive: true });
-    writeFileSync(checkout + relativePatch, checkoutPatch);
     const config = {
-      ...comparison, output: directory + '/output', baselineSha: undefined, prepareImage: true, formalRehearsal,
-      reviewedPatchSha256: createHash('sha256').update(formalRehearsal ? sourcePatch : checkoutPatch).digest('hex'),
+      ...comparison, output: temporary(t) + '/output', baselineSha: undefined, prepareImage: true, formalRehearsal,
+      sha: formalRehearsal ? rehearsalSha : checkoutRevision(),
+      reviewedPatchSha256: formalRehearsal ? rehearsalPatch : patch,
     };
-    const exec = async ({ program, args }: Command) => {
-      const ok = (stdout = '') => ({ code: 0, stdout });
-      if (program === 'docker') {
-        if (args[0] === 'context') return ok('unix:///run/docker.sock');
-        if (args[0] === 'info') return ok(JSON.stringify({
-          OSType: 'linux', OperatingSystem: 'Ubuntu 24.04', Architecture: 'x86_64',
-          CgroupVersion: '2', CgroupDriver: 'systemd', SecurityOptions: [],
-        }));
-        if (args[0] === 'ps' || args[0] === 'build') return ok();
-        if (args[0] === 'image' && args[2] === '--format') return ok(testImage.imageId);
-        if (args[0] === 'image') {
-          const [image] = inspectImage();
-          Object.assign(image.Config.Labels, { [ubuntuHostLabel]: 'a'.repeat(64) });
-          return ok(JSON.stringify([{ ...image, Os: 'linux', Architecture: 'amd64' }]));
-        }
+    const imageId = (patched: boolean) => patched ? baseline.imageId : testImage.imageId;
+    const tags = new Map<string, string>();
+    const exec = async (command: Command) => {
+      if (command.program === 'git') {
+        const args = command.args[0] === 'clone' ? command.args.map(arg => arg === '--no-hardlinks' ? '--shared' : arg) : command.args;
+        return execute({ ...command, args });
       }
-      if (program === 'git') {
-        if (args.includes('--git-common-dir')) return ok(directory + '/.git');
-        if (args[0] === 'clone') {
-          const source = args.at(-1)!;
-          mkdirSync(source + '/load', { recursive: true });
-          writeFileSync(source + relativePatch, sourcePatch);
-          return ok();
-        }
-        if (args[2] === 'checkout' || args[2] === 'show') return ok();
-        if (args[2] === 'rev-parse') return ok(config.sha);
-        if (args[2] === 'apply') {
-          assert.ok(args[1].endsWith('/baseline'));
-          const expected = (formalRehearsal ? args[1] : checkout) + relativePatch;
-          assert.deepEqual(args.slice(2), ['apply', '--check', expected]);
-          // The digest was checked before reaching this dry run.
-          return { code: 23, stdout: '' };
-        }
-      }
-      assert.fail('Unexpected command: ' + program + ' ' + args.join(' '));
+      assert.equal(command.program, 'docker');
+      const { args } = command;
+      if (args[0] === 'build') {
+        const patched = args.includes(`${baselinePatchLabel}=${config.reviewedPatchSha256}`);
+        tags.set(args[args.indexOf('-t') + 1]!, imageId(patched));
+        assert.equal(patched, args.at(-1)?.endsWith('/baseline'));
+      } else if (args[0] === 'image' && args[2] === '--format') {
+        return { code: 0, stdout: tags.get(args.at(-1)!)! };
+      } else if (args[0] === 'image') {
+        const pin = { revision: config.sha, imageId: args[2]!, ...(args[2] === baseline.imageId ? { patchSha256: config.reviewedPatchSha256 } : {}) };
+        const [image] = inspectImage(pin);
+        if (pin.patchSha256) Object.assign(image.Config.Labels, { [baselinePatchLabel]: pin.patchSha256 });
+        return { code: 0, stdout: JSON.stringify([image]) };
+      } else assert.equal(args[0], 'pull');
+      return { code: 0, stdout: '' };
     };
-    await assert.rejects(prepareImages(config, checkout, exec, undefined, {
-      platform: 'linux', freeBytes: () => 300 * GiB, dockerRoot: () => directory, device: () => 1,
-    }, () => 'a'.repeat(64)), /git failed \(exit 23\)/);
+    const pins = await prepareImages(config, checkout, exec, undefined, { platform: 'darwin', freeBytes: () => 300 * GiB });
+    assert.deepEqual(pins, {
+      candidate: { revision: config.sha, imageId: testImage.imageId },
+      baseline: { revision: config.sha, imageId: baseline.imageId, patchSha256: config.reviewedPatchSha256 },
+    });
   });
 }
+
+test('planning and preparation reject a reviewed patch that does not apply before Ubuntu work', async t => {
+  // The formal patch is reviewed but this earlier revision needs its own rehearsal patch.
+  const config = { ...comparison, sha: rehearsalSha, baselineSha: undefined, output: temporary(t) + '/output' };
+  const unused = () => assert.fail('An incompatible patch must fail before host work');
+  const startSpace = { platform: 'linux' as const, freeBytes: unused, dockerRoot: unused, device: unused };
+  const mismatch = /Cannot apply reviewed baseline patch to selected source/;
+  assert.throws(() => planRun(config, 'linux'), mismatch);
+  await assert.rejects(run(config, {
+    exec: unused, transfer: unused, on: unused, off: unused, readUbuntuMachine: unused, startSpace,
+  }), mismatch);
+  await assert.rejects(prepareImages({ ...config, prepareImage: true }, checkout, unused, undefined, startSpace, unused), mismatch);
+  assert.equal(existsSync(config.output), false);
+});

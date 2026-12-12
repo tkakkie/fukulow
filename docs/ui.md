@@ -6,10 +6,10 @@ Web UI rules (#200), superseding [A2 mockups](https://claude.ai/artifact/DsU9pFN
 - Left to right (§4 tokens): **rail** (`--rail-width`: logo, navigation, presence, settings, self), rounded **チャンネル column** (`--channel-col-width`, `--navbox`), fluid rounded **main** card (minimum `--main-min-width` only at widths >= 960px), rounded **right panel** card (`--panel-width`, opens/closes).
 - Separate surfaces by tone, radius and `--region-gap`, never lines.
 - Each チャンネル in the column is an accordion row. Open rows show that チャンネル's recent and Unread トピック first (up to 5), then `すべてのトピック(n)›` to open the panel's トピック tab.
-- Place Channel creation before the チャンネル list so loading rows cannot move the form under the pointer. Reserve space for the permission hint so revalidation cannot move the rows.
+- Place Channel creation before the list and reserve space for the permission hint to prevent layout shifts.
 - Main shows one **view** (a チャンネル's main timeline or one トピック view). Its Composer is part of that view and posts to it.
-- The panel holds one **layer** (tabs トピック / 概要 / メンバー or a 返信のつながり).
-- Each timeline in main or the panel has its own scroll container. The page never scrolls. Prevent text forcing width with `min-width: 0` on flex/grid children and `overflow-wrap: anywhere` in Message bodies.
+- The panel holds one **layer** (tabs トピック / 概要 / メンバー or 返信のつながり).
+- Each timeline scrolls independently. The page never scrolls. Use `min-width: 0` on flex/grid children and `overflow-wrap: anywhere` in Message bodies.
 
 ## 2. Navigation: トピック and 返信のつながり
 - Open a トピック view from a トピック in the チャンネル column, a トピック summary line, the panel's トピック tab or the command palette. It replaces the main timeline. Its header shows `# チャンネル ›` and a back button to the main timeline.
@@ -122,7 +122,7 @@ Render states consistently (A2-2); each fixed-copy state is one component and vi
 - One polite `role="status"` per page is the sole live region for these events. Banners have no live role. Announce each live Message from someone else in the current view once after its 2 s window closes (`田中 美咲: 本文の先頭 80 文字`, or `新着メッセージ n件` for several in that window). The up-to-2 s delay for a single Message avoids duplicates.
 - While sender lookup is pending, hold that Message and later Messages in the view until the ready prefix can enter the 2 s window. Settled omission or failure uses `メンバー`. View change or teardown drops deferred Messages.
 - Also announce view changes (§2) and connection changes (after the 2 s delay). Never announce initial history, older pages, gap fills, reconnect replay, reordering, summary moves, Unread badge or read-marker changes, own sends or their confirmations. Errors needing action use `role="alert"` once.
-- Full keyboard use (§9), visible focus (§4), action focus (§2, §5). After send, keep Composer focus. Enter never sends while composing (§9).
+- Follow §9 keyboard, §4 visible focus and §2/§5 action focus. Keep Composer focus after send.
 - Icon-only buttons include the shortcut in `aria-label`, e.g. `パネルを閉じる(Esc)`.
 
 ## 7. Theme and text size
@@ -158,7 +158,7 @@ Keyboard first: every action has a keyboard path; frequent ones have shortcuts a
 - Conflicts: browser, OS and screen-reader shortcuts are not overridden (`⌘W/T/N/L/R/F`, `⌘[ ]`, `Alt+←/→`, `Tab`, `F6`). One deliberate exception: `Ctrl+K`/`⌘K`, which Chrome on Windows uses for address-bar search; a chat convention, always paired with the visible 検索 button. Regions are reached by landmarks and the skip link, not by a shortcut.
 - Matching: exact modifiers only; ignore events with `defaultPrevented`; the IME wins while composing (`isComposing`, `keyCode 229`); in text fields text editing wins for every key without `⌘`, except `↑` in an empty Composer. Row keys act only when the row itself is the event target, never a control inside it.
 - One keymap module drives handlers, shortcut list, palette hints and labels. No remapping yet.
-- Palette: modal `dialog` with `combobox`/`listbox` (`aria-activedescendant`), grouped as チャンネル, トピック (loaded lists; server Search is separate) and 操作 with shortcuts. Traps focus; `Esc` restores invoker focus; moves apply §2 focus rules.
+- The palette (A2-1 Tweaks) uses a modal `dialog` with `combobox`/`listbox` (`aria-activedescendant`). It lists loaded チャンネル and トピック plus 操作 with shortcuts. Traps focus. `Esc` restores invoker focus. Navigation follows §2.
 
 ## 10. Japanese copy
 - Every Message view and announcement retains `名前（無効）` for deactivated authors (full-width parentheses, no space). Long names truncate with an ellipsis keeping `（無効）` visible, revealing the full name on hover, row focus and tap, and as ordinary accessible text. Never use colour alone.
@@ -166,7 +166,8 @@ Keyboard first: every action has a keyboard path; frequent ones have shortcuts a
 - Errors: what happened + what to do, for example `メッセージを読み込めませんでした。通信状況を確認して、もう一度お試しください。` Never show raw codes, HTTP status or English error values.
 - Desktop notifications (#413): `新しいダイレクトメッセージがあります` for DMs, else `新しいメンションがあります`; no body, sender, names or count.
 - Buttons are verbs: `送信`, `再試行`, `再送する`, `破棄`, `チャンネル一覧へ`.
-- Unread badges announce `未読 n件`, or `未読 n件（ミュート中）` with a `ミュート中` icon and `--muted` on `--bg`. Keep @ badges. Read markers show `未読`. Reaction chips announce `<label> n件` plus `（リアクション済み）` when own. Label the picker `リアクションを追加`.
-- 概要 and palette offer `ミュート` / `ミュートを解除` for active ordinary Channels. Show `このチャンネルはミュートできません。` only for `dm_channel_fixed`, `channel not found` and `channel_archived`; other failures get retry copy.
+- Unread badge `未読 n件` (muted: `未読 n件（ミュート中）`, `ミュート中` icon, `--muted` on `--bg`; keep @), read marker `未読`, Reaction chip `<label> n件` (add `（リアクション済み）` when own), picker `リアクションを追加`.
+- 概要 and palette offer `ミュート` / `ミュートを解除` for active ordinary Channels. Q11 refusals show `このチャンネルはミュートできません。`; other failures, retry copy.
 - Terms only from `docs/spec.md`; no synonyms (not スレッド for 返信のつながり, not ワークスペース for 組織).
-- Channel creation: `公開範囲` groups native radios `公開` (default) / `非公開`. `can_create_channels` gates the form (hidden for Guests). Success resets to `公開`; refusal keeps selection. Capability revalidation keeps an allowed form and input focus mounted while submission waits; a confirmed denial removes it.
+- Channel creation groups `公開` (default) and `非公開` radios under `公開範囲`. `can_create_channels` gates the form (hidden for Guests). Success resets to `公開`. A refusal keeps selection. During revalidation an allowed form keeps focus and submission waits. Confirmed denial removes it.
+- In a readable conversation, Message Search offers `検索範囲` with `組織全体` (default), `このチャンネル` (also Topic/Reply) or `このダイレクトメッセージ`. Changing scope clears results until submit. Denial shows `このチャンネルは利用できません`. Widening requires explicit selection.

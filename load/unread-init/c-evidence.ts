@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { noControl, type CControl } from './c-control.ts';
-import { cProbeTransactions } from './c-limits.ts';
+import { cLimits, cProbeTransactions } from './c-limits.ts';
 import type { Database, Session } from './database.ts';
 import { enableFrontierTracking } from './frontier-evidence.ts';
 import { accessChannelCount } from './paired-rules.ts';
@@ -90,8 +90,15 @@ export async function proveInitializer(db: Database, name: string, seed: string,
   }
 }
 
+export interface InitializerMargin {
+  trackFunctions: string;
+  statementCapMs: number;
+  roundTripMs: number;
+  remainingLowerBoundMs: number;
+}
+
 export async function proveInitializerOnClone(db: Database, name: string, p: CPoint, enabled: boolean,
-    control: CControl = noControl, fail?: RecordFailure) {
+    control: CControl = noControl, fail?: RecordFailure, recordMargin?: (margin: InitializerMargin) => void) {
   control.stage('initializer-setup');
   const state = switchState(db, name, enabled);
   enableFrontierTracking(db, name);
@@ -105,7 +112,25 @@ export async function proveInitializerOnClone(db: Database, name: string, p: CPo
     const tx = cProbeTransactions(p);
     const statements = p.operation === 'regrant' ? [revoke.replace(/;$/, ''), mutation(p)] : [mutation(p)];
     const finish = await beginPhase(session, observer);
-    const raw = documents(await session.query(`${tx.access}${statements.map(explainWriter).join('\n')} ${tx.endAccess} COMMIT;`));
+    const explain = statements.map(explainWriter).join('\n');
+    const runAccess = async () => {
+      if (!recordMargin) return session.query(`${tx.access}${explain} ${tx.endAccess} COMMIT;`);
+      if (!tx.accessStatementSetting || statements.length !== 1) throw new Error('initializer margin requires one dense access statement');
+      await session.query(tx.access);
+      const statementCapMs = cLimits.sql.denseAccess.statement;
+      const configuredMs = Number(await session.query("SELECT setting FROM pg_settings WHERE name='statement_timeout' AND unit='ms';"));
+      if (configuredMs !== statementCapMs) throw new Error('unexpected initializer access statement cap');
+      // The round trip includes result transfer, so the remaining margin is a lower bound.
+      const started = performance.now();
+      const result = await session.query(explain);
+      const roundTripMs = performance.now() - started;
+      await session.query(`${tx.endAccess} COMMIT;`);
+      recordMargin({ trackFunctions: role.trackFunctions, statementCapMs, roundTripMs, remainingLowerBoundMs: statementCapMs - roundTripMs });
+      return result;
+    };
+    const rawAccess = await runAccess();
+    if (recordMargin) control.stage('initializer-access-output');
+    const raw = documents(rawAccess);
     if (raw.length !== statements.length || raw.some(doc => !Array.isArray(doc) || doc.length !== 1)) {
       throw new Error('missing or partial initializer writer plans');
     }

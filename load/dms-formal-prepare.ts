@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { Config } from './dms-formal-config.ts';
 import { checked, execute, type Executor } from './dms-formal-exec.ts';
 import { baselinePatchLabel, imageIdPattern, localImageTargets, revisionLabel, ubuntuHostLabel, verifyImage, type ImagePin, type ImageTarget, type LocalImages } from './dms-formal-images.ts';
-import { applyBaselinePatch, checkoutSource, toolchainBases } from './dms-formal-source.ts';
+import { applyBaselinePatch, checkoutSource, reviewedPoolPatch, toolchainBases } from './dms-formal-source.ts';
 import { requireStartHeadroom, type StartSpaceProbe } from './dms-formal-storage.ts';
 import { localPlatform, localRunParent, ubuntuMachine } from './dms-formal-platform.ts';
 import { claimUbuntuHost, requireNativeDocker } from './dms-formal-ubuntu.ts';
@@ -18,6 +18,7 @@ export function prepareBuildArgs(source: string, tag: string, target: ImageTarge
 
 export async function prepareImages(config: Config, checkout: string, exec: Executor = execute, signal?: AbortSignal, startSpace?: StartSpaceProbe, readMachine = ubuntuMachine): Promise<LocalImages> {
   if (config.target !== 'local' || !config.prepareImage) throw new Error('Image preparation requires --prepare-image with the local target');
+  const patch = localImageTargets(config).baseline?.revision === config.sha ? reviewedPoolPatch(config, checkout).patch : undefined;
   requireStartHeadroom(config, startSpace);
   const platform = localPlatform(startSpace?.platform);
   const ubuntu = platform === 'linux';
@@ -29,7 +30,7 @@ export async function prepareImages(config: Config, checkout: string, exec: Exec
   const build = async (directory: string, role: 'candidate' | 'baseline', target: ImageTarget): Promise<ImagePin> => {
     const source = join(directory, role);
     await checkoutSource(exec, checkout, source, target.revision, true, signal);
-    if (target.patchSha256) await applyBaselinePatch(exec, source, join(config.formalRehearsal ? source : checkout, 'load/pool-overhead-baseline.patch'), target.patchSha256, signal);
+    if (role === 'baseline' && patch !== undefined) await applyBaselinePatch(exec, source, patch, target.patchSha256, signal);
     const tag = `dm-formal-prebuilt:${randomUUID()}`;
     await docker(prepareBuildArgs(source, tag, target));
     const imageId = await docker(['image', 'inspect', '--format', '{{.Id}}', tag]);

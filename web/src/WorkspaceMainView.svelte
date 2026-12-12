@@ -85,6 +85,7 @@
     topicInputRef = $bindable<HTMLInputElement | HTMLTextAreaElement | null>(null),
     timelineRef = $bindable<{ isPositioning(): boolean; canJumpFirstUnread(): boolean; jumpToFirstUnread(): Promise<boolean>; quoteMessage(message: Message): boolean; insertMention(memberId: string): boolean } | null>(null),
     onsearchinput,
+    onsearchscopechange,
     onsearchsubmit,
     onclosesearch,
     onopensearchresult,
@@ -169,6 +170,7 @@
     topicInputRef?: HTMLInputElement | HTMLTextAreaElement | null
     timelineRef?: { isPositioning(): boolean; canJumpFirstUnread(): boolean; jumpToFirstUnread(): Promise<boolean>; quoteMessage(message: Message): boolean; insertMention(memberId: string): boolean } | null
     onsearchinput?: (value: string) => void
+    onsearchscopechange?: (scoped: boolean) => void
     onsearchsubmit?: (value: string) => void
     onclosesearch?: () => void
     onopensearchresult?: (target: SearchTarget) => void
@@ -211,8 +213,10 @@
         value={searchState.input}
         open={searchOpen}
         disabled={searchDisabled}
+        scopeState={searchState}
         bind:inputRef={searchInputRef}
         oninput={onsearchinput}
+        onscopechange={onsearchscopechange}
         onsubmit={onsearchsubmit}
       />
     </div>

@@ -127,13 +127,13 @@ describe('createDefaultSearchSource', () => {
     })
     expect(await source.search({ q: 'テスト', channel_id: 'hidden' })).toEqual({
       ok: false,
-      failure: { kind: 'error', retryable: false },
+      failure: { kind: 'channel_unavailable' },
     })
     expect(onUnavailable).not.toHaveBeenCalled()
 
     expect(await source.search({ q: 'テスト' })).toEqual({
       ok: false,
-      failure: { kind: 'error', retryable: false },
+      failure: { kind: 'organization_unavailable' },
     })
     expect(onUnavailable).toHaveBeenCalledTimes(1)
 

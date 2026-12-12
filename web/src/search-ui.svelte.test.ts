@@ -22,6 +22,8 @@ function baseState(overrides: Partial<SearchState> = {}): SearchState {
   return {
     open: true,
     input: 'リリース',
+    conversation: null,
+    scope: null,
     submittedQuery: 'リリース',
     status: 'results',
     items: [],
@@ -164,6 +166,11 @@ describe('SearchResults a11y, states, and result opening', () => {
       expect(host.textContent).toContain('メッセージ検索は現在準備中です。')
       expect(host.querySelectorAll('button')).toHaveLength(0)
       expect(host.querySelector('[role="status"]')).toBeNull()
+
+      props.state = baseState({ status: 'channel-unavailable' })
+      flushSync()
+      expect(host.querySelector('[role="alert"]')?.textContent).toBe('このチャンネルは利用できません')
+      expect(host.querySelectorAll('button')).toHaveLength(0)
 
       // Inline openNotice when a hit's Channel cannot be opened: visual notice, no live region
       props.state = baseState({ status: 'results', openNotice: 'この検索結果のチャンネルは現在開けません。' })

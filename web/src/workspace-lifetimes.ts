@@ -3,7 +3,8 @@ import type { NavigationTarget, PanelTab } from './navigation-url'
 import { createSearchController, type SearchControllerOptions, type SearchTarget } from './search'
 import { createDefaultSearchSource, type SearchSource } from './search-source'
 
-type SearchScope = {
+type SearchLifetime = {
+  session: object
   organizationId: string
   source: SearchSource | undefined
 }
@@ -26,7 +27,7 @@ export function channelMemberTarget(
 }
 
 export function openWorkspaceSearch(
-  scope: SearchScope,
+  scope: SearchLifetime,
   options: {
     onOpenResult: (organizationId: string, target: SearchTarget) => boolean
     onAnnounce: SearchControllerOptions['onAnnounce']
@@ -40,8 +41,10 @@ export function openWorkspaceSearch(
   })
   const stopRevoke = options.onChannelRevoked(controller.revokeChannel)
   return {
-    read(current: SearchScope) {
-      if (current.organizationId === scope.organizationId && current.source === scope.source) return controller
+    read(current: SearchLifetime) {
+      if (current.session === scope.session && current.organizationId === scope.organizationId && current.source === scope.source) {
+        return controller
+      }
     },
     dispose() {
       stopRevoke?.()

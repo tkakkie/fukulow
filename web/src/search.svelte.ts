@@ -1,5 +1,5 @@
 import { createSubscriber } from 'svelte/reactivity'
-import type { SearchController, SearchState, SearchTarget } from './search'
+import type { SearchConversation, SearchController, SearchState, SearchTarget } from './search'
 
 export type { SearchState, SearchStatus, SearchTarget } from './search'
 
@@ -12,6 +12,9 @@ export function searchAdapter(controller: SearchController) {
       return controller.get()
     },
     setInput: (value: string) => controller.setInput(value),
+    setConversation: (conversation: SearchConversation | null) => controller.setConversation(conversation),
+    selectScope: (scoped: boolean) => controller.selectScope(scoped),
+    markOrganizationUnavailable: () => controller.markOrganizationUnavailable(),
     submit: (rawQuery?: string) => controller.submit(rawQuery),
     loadMore: () => controller.loadMore(),
     retry: () => controller.retry(),

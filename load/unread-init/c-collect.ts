@@ -4,13 +4,13 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { gzipSync } from 'node:zlib';
-import { retainAAEvidence, requireAAEvidence, requireAARehearsal, runAA } from './c-aa.ts';
+import { aaPoints, retainAAEvidence, requireAAEvidence, requireAARehearsal, runAA } from './c-aa.ts';
 import { costLabel, costReport } from './c-cost-report.ts';
 import { costTrial, type CostTrial } from './c-cost-trial.ts';
 import { restoreExtension, type CResults, type PointResult } from './c-extension.ts';
-import { proveAcl, proveInitializer, switchState } from './c-evidence.ts';
+import { proveAcl, proveInitializer, switchState, type InitializerMargin } from './c-evidence.ts';
 import { recordFailure } from './c-fail-fast.ts';
-import { cFixture, pointId } from './c-fixture.ts';
+import { cFixture, pointId, type CPoint } from './c-fixture.ts';
 import { compareOracles, cOrder, requireOracles, scorePoint, type Arm, type CPair, type TrialMetrics } from './c-gates.ts';
 import { cReadSources, cReadSql } from './c-read-sql.ts';
 import { measureLifecycle } from './c-lifecycle.ts';
@@ -21,6 +21,8 @@ import { cTrial } from './c-trial.ts';
 import { reviewTimedPair, type CapturedTrial } from './c-timed-review.ts';
 import { nestedInitializer } from './c-nested-writer.ts';
 import { reviewPlan, reviewPlanSeries } from './c-match-review.ts';
+import { initializerMarginPoints, initializerMarginProblem, rehearsalBudget, rehearsalLabel, rehearsalPlan, tinyLabel, rehearsalReads,
+  runRehearsal, type InitializerMargins } from './c-rehearsal.ts';
 import { Database, docker, image } from './database.ts';
 import { grantsFile, resolveArm, sha256 } from './paired-arms.ts';
 import { combined, inconclusive } from './paired-gates.ts';
@@ -58,11 +60,21 @@ export function timedResult(scores: PointResult[], rehearsal: boolean, tiny: boo
 
 export async function collectC(argv: string[], capture: Capture, guard: ReturnType<typeof cHostGuard>, control: CControl) {
   const { args, cost, planOnly, rehearsal, points } = cOptions(argv);
-  const { repo, out, temp, revision, pinnedNode, dirty } = capture;
+  const diagnostic = rehearsal || Boolean(args.tiny);
+  const { repo, out, temp, revision } = capture;
+  const command = (name: string, ...argv: string[]) => execFileSync(name, argv, { encoding: 'utf8' }).trim();
+  if (rehearsal) control.stage('checkout-preflight');
+  const pinnedNode = rehearsal ? readFileSync('.node-version', 'utf8').trim() : capture.pinnedNode;
+  const dirty = rehearsal ? command('git', 'status', '--short') : capture.dirty;
+  if (rehearsal && (process.platform !== 'linux' || !/^[0-9a-f]{40}$/.test(revision) || dirty ||
+      revision !== command('git', 'rev-parse', 'HEAD') || process.version !== `v${pinnedNode}`)) {
+    throw new Error('rehearsal requires the registered clean HEAD SHA on Ubuntu with pinned Node');
+  }
+  if (rehearsal) control.stage('session-setup');
   mkdirSync(temp);
   const extension = args.extend ? restoreExtension(args.extend, args.points!, revision) : undefined;
-  const look = rehearsal || planOnly || cost ? null : extension?.look ?? lookSchedule[0];
-  const repetitions = planOnly ? plansPerCell : rehearsal ? 3 : fullReadRepetitions;
+  const look = diagnostic || planOnly || cost ? null : extension?.look ?? lookSchedule[0];
+  const repetitions = planOnly ? plansPerCell : diagnostic ? rehearsalReads : fullReadRepetitions;
   const selected = extension?.selected ?? points.map(pointId);
   const json = (object: unknown) => JSON.stringify(object, null, 2) + '\n';
   const write = (file: string, bytes: string | Buffer) => {
@@ -75,14 +87,16 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
     settings: [`lock_timeout=${cLimits.sql.ordinary.lock}`, `statement_timeout=${cLimits.sql.ordinary.statement}`],
     reportError: control.sqlFailure,
   }});
-  const label = cost ? costLabel : planOnly ? planLabel : rehearsal ? 'REHEARSAL / NOT EVIDENCE' : 'HYBRID C PAIRED MEASUREMENT';
+  const label = cost ? costLabel : planOnly ? planLabel : rehearsal ? rehearsalLabel : args.tiny ? tinyLabel : 'HYBRID C PAIRED MEASUREMENT';
   const check = guard.check;
-  const command = (name: string, ...argv: string[]) => execFileSync(name, argv, { encoding: 'utf8' }).trim();
   if (extension) control.ceiling(cSessionCap(false, points, selected, extension.look.index));
-  const results: CResults = { complete: false, rehearsal, points, look, lookSchedule, readRepetitions: repetitions,
-    selected, records: { ...extension?.source.records }, parent: extension?.parent };
+  const results: CResults & { label?: string } = { complete: false, rehearsal, points, look, lookSchedule, readRepetitions: repetitions,
+    selected, records: { ...extension?.source.records }, parent: extension?.parent, ...(diagnostic && { label }) };
   const scores = () => Object.values(results.records).map(record => record.score);
   const planRecords: Record<string, ReturnType<typeof planPoint>> = {};
+  const planPoints = rehearsal ? rehearsalPlan : points;
+  const planFile = rehearsal ? 'plan.json' : 'results.json';
+  const margins: InitializerMargins = {};
   const costTrials: Partial<Record<Arm, CostTrial>> = {};
   const saveCost = (complete: boolean) => {
     if (cost) save('cost.json', costReport(cost.point, cost.index, revision, cost.capSeconds, costTrials, complete));
@@ -132,7 +146,9 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
     save('host-before.json', hostState());
     console.log(`${label} · ${out} · owned container ${db.name}`);
     control.stage('postgres-start');
+    if (rehearsal) check();
     db.start();
+    if (rehearsal) control.stage('postgres-ready');
     await db.ready();
     control.stage('postgres-migrate');
     db.migrate('c_base', join(temp, 'server/migrations'), join(temp, grantsFile), roles);
@@ -148,7 +164,8 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
       docker: JSON.parse(docker('info', '--format', '{"version":{{json .ServerVersion}},"cpus":{{json .NCPU}},"memory":{{json .MemTotal}}}')),
       readSqlHash: sha256(json(readSql)),
       ...(aaEvidence ? { aaEvidence } : {}),
-      fixtureHashes: Object.fromEntries(points.map(point => [pointId(point), sha256(cFixture(point))])),
+      fixtureHashes: Object.fromEntries((rehearsal ? [...rehearsalPlan, ...points] : points)
+        .map(point => [pointId(point), sha256(cFixture(point))])),
       settings: JSON.parse(db.sql(`SELECT json_object_agg(name,setting) FROM pg_settings WHERE name IN
         ('shared_buffers','work_mem','jit','synchronous_commit','fsync','full_page_writes','max_connections','wal_level',
          'checkpoint_timeout','max_wal_size','autovacuum','wal_compression','wal_sync_method','track_counts','track_functions'${cost ? '' : ",'lock_timeout','statement_timeout'"})`, 'c_base')),
@@ -157,65 +174,65 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
     };
     if (extension && !isDeepStrictEqual(pins, extension.pins)) throw new Error('extension pins differ from the parent run');
     save('pins.json', pins);
-    save('metadata.json', { label, dirty, start: new Date().toISOString(), parent: extension?.parent, points, selected, look });
-    const aa = rehearsal && !args.tiny ? await runAA(db, readSql, control, check, (file, evidence) => {
-      const bytes = file.endsWith('.gz') ? gzipSync(json(evidence)) : json(evidence);
-      write(file, bytes);
-      return sha256(bytes);
-    }) : undefined;
-    if (aa && aa.some(point => !point.pass)) return withhold('A/A readiness failed; see aa.json and the retained plans');
+    save('metadata.json', { label, dirty, start: new Date().toISOString(), parent: extension?.parent, points, selected, look,
+      ...(rehearsal && { budget: rehearsalBudget() }) });
     for (const old of extension?.inherited ?? []) {
       write(`${old.name}-pairs.json`, old.pairText);
       write(`${old.name}-paths.json`, old.pathText);
     }
-    for (const [index, point] of points.entries()) {
+    const fixture = (point: CPoint, index: number, stem: string, plan: boolean) => {
       const id = pointId(point);
-      if (!selected.includes(id)) continue;
-      control.stage('point-output', { point: id });
+      control.stage(plan && rehearsal ? 'plan-point-output' : 'point-output', { point: id });
       check();
-      const caps = cPointCaps(point);
-      console.log(`Point ${index + 1}/${points.length} ${id}`);
+      console.log(rehearsal ? `Point ${id}` : `Point ${index + 1}/${points.length} ${id}`);
       const seed = cFixture(point);
-      write(`${id}-fixture.sql`, seed);
-      save(`${id}-workload.json`, { mutation: point.operation === 'regrant' ? [revoke, mutation(point)] : [mutation(point)],
-        ...(planOnly || cost ? { postAccessMessage: sender } : { sender }) });
-      if (cost) {
-        for (const arm of cOrder(cost.index, 0)) {
-          check();
-          const topicFile = (stage: string) => join(out, `${id}-${arm}-${stage}-topic-positions.jsonl.gz`);
-          costTrials[arm] = await costTrial(db, point, seed, arm, readSql, cost.capSeconds, topicFile);
-          saveCost(false);
-        }
-        continue;
+      write(`${stem}-fixture.sql`, seed);
+      save(`${stem}-workload.json`, { mutation: point.operation === 'regrant' ? [revoke, mutation(point)] : [mutation(point)],
+        ...(plan || cost ? { postAccessMessage: sender } : { sender }) });
+      return seed;
+    };
+    const saveMargins = () => save('initializer-margin.json', { label, expectedPoints: initializerMarginPoints, records: margins });
+    const collectPlan = async (point: CPoint, index: number) => {
+      const id = pointId(point);
+      const stem = rehearsal ? `plan-${id}` : id;
+      const seed = fixture(point, index, stem, true);
+      const caps = cPointCaps(point);
+      const order = cOrder(index, 0);
+      const trials = new Map<Arm, Awaited<ReturnType<typeof planTrial>>>();
+      for (const arm of order) {
+        check();
+        const prefix = `${stem}-${arm}`;
+        const topicFile = (stage: string) => join(out, `${prefix}-${stage}-topic-positions.jsonl.gz`);
+        await control.within('plan arm', caps.setup, { phase: 'plan', point: id, arm, repeat: 0 }, async () => {
+          const fail = recordFailure(control, evidence => save(`${prefix}-gate-failure.json`, { point, arm, evidence }));
+          const recordMargin = rehearsal && margins[id] ? (margin: InitializerMargin) => {
+            control.stage('initializer-margin-output');
+            margins[id][arm] = margin;
+            saveMargins();
+          } : undefined;
+          const trial = await planTrial(db, point, seed, arm === 'c', readSql, topicFile, check, control, fail,
+            join(out, `${prefix}-nested-initializer.log.gz`), recordMargin);
+          control.stage('plan-output');
+          write(`${prefix}-plans.json.gz`, gzipSync(json({ label, point, arm, ...trial })));
+          trials.set(arm, trial);
+        });
       }
-      if (planOnly) {
-        const order = cOrder(index, 0);
-        const trials = new Map<Arm, Awaited<ReturnType<typeof planTrial>>>();
-        for (const arm of order) {
-          check();
-          const prefix = `${id}-${arm}`;
-          const topicFile = (stage: string) => join(out, `${prefix}-${stage}-topic-positions.jsonl.gz`);
-          await control.within('plan arm', caps.setup, { phase: 'plan', point: id, arm, repeat: 0 }, async () => {
-            const fail = recordFailure(control, evidence => save(`${prefix}-gate-failure.json`, { point, arm, evidence }));
-            const trial = await planTrial(db, point, seed, arm === 'c', readSql, topicFile, check, control, fail, join(out, `${prefix}-nested-initializer.log.gz`));
-            control.stage('plan-output');
-            write(`${prefix}-plans.json.gz`, gzipSync(json({ label, point, arm, ...trial })));
-            trials.set(arm, trial);
-          });
-        }
-        const eager = trials.get('eager')!;
-        const c = trials.get('c')!;
-        for (const trial of [eager, c]) requireOracles({ ...point, lifecycle: false }, trial.oracle);
-        const record = planPoint(point, order, { eager, c });
-        const reason = `${id} oracle differences: ${record.oracleDifferences.join(', ')}`;
-        if (record.oracleDifferences.length) control.validFailure(reason);
-        planRecords[id] = record;
-        save('results.json', planReport(points, planRecords, false));
-        if (record.oracleDifferences.length) {
-          throw new Error(reason);
-        }
-        continue;
+      const eager = trials.get('eager')!;
+      const c = trials.get('c')!;
+      for (const trial of [eager, c]) requireOracles({ ...point, lifecycle: false }, trial.oracle);
+      const record = planPoint(point, order, { eager, c });
+      const reason = `${id} oracle differences: ${record.oracleDifferences.join(', ')}`;
+      if (record.oracleDifferences.length) control.validFailure(reason);
+      planRecords[id] = record;
+      save(planFile, planReport(planPoints, planRecords, false));
+      if (record.oracleDifferences.length) {
+        throw new Error(reason);
       }
+    };
+    const collectTimed = async (point: CPoint, index: number, pairCount: number) => {
+      const id = pointId(point);
+      const seed = fixture(point, index, id, false);
+      const caps = cPointCaps(point);
       const paths: Partial<Record<Arm, Awaited<ReturnType<typeof proveInitializer>> &
         { nested?: Awaited<ReturnType<typeof nestedInitializer>> }>> = {};
       for (const arm of ['eager', 'c'] as const) {
@@ -238,7 +255,7 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
         });
       }
       const pairs = extension?.inherited.find(old => old.name === id)?.pairs ?? [];
-      for (let repeat = pairs.length; repeat < (look?.cumulativePairs ?? pilotPairs); repeat++) {
+      for (let repeat = pairs.length; repeat < pairCount; repeat++) {
         await control.within('timed pair', caps.pair, { phase: 'timed-pair', point: id, repeat }, async () => {
           const order = cOrder(index, repeat);
           const trials = new Map<Arm, CapturedTrial & { metrics: TrialMetrics; oracle: Record<string, unknown> }>();
@@ -295,10 +312,10 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
           if (differences.length) throw new Error(`${id} repeat ${repeat} oracle differences: ${differences.join(', ')}`);
         });
       }
-      results.records[id] = { score: scorePoint(point, index, pairs, look, repetitions),
+      results.records[id] = { score: scorePoint(point, index, pairs, look, repetitions, rehearsal ? pairCount : undefined),
         pairHash: sha256(json(pairs)), pathHash: sha256(readFileSync(join(out, `${id}-paths.json`))) };
       if (rejectedScore(results.records[id].score)) {
-        const summary = timedResult(scores(), rehearsal, Boolean(args.tiny));
+        const summary = timedResult(scores(), diagnostic, Boolean(args.tiny));
         const reason = summary.evaluation.reasons[0];
         control.validFailure(reason);
         save('results.json', { ...results, ...summary });
@@ -306,7 +323,82 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
       }
       save('results.json', results);
       control.stage('point-cleanup');
-      for (const arm of ['eager', 'c']) db.drop(`c_seed_${arm}`);
+      for (const arm of ['eager', 'c'] as const) {
+        if (rehearsal) control.stage('point-cleanup', { arm });
+        db.drop(`c_seed_${arm}`);
+      }
+      if (rehearsal) control.stage('point-complete', { arm: undefined, repeat: undefined });
+    };
+    if (rehearsal) {
+      save(planFile, planReport(planPoints, planRecords, false));
+      for (const id of initializerMarginPoints) margins[id] = {};
+      saveMargins();
+      let planWarnings: string[] = [];
+      await runRehearsal({
+        stage: phase => control.stage(phase, { point: undefined, arm: undefined, repeat: undefined }),
+        withhold,
+        plan: collectPlan,
+        planReadiness() {
+          const report = planReport(planPoints, planRecords, true);
+          save(planFile, report);
+          const marginProblem = initializerMarginProblem(margins);
+          if (marginProblem) return marginProblem;
+          if (Object.values(planRecords).some(({ writer, cells }) => writer.temp.length || cells.some(cell => cell.review.temp.length))) {
+            return 'plan pass requires temporary I/O review; see plan.json';
+          }
+          planWarnings = report.evaluation.pending;
+        },
+        async aa() {
+          const aa = await runAA(db, readSql, control, check, (file, evidence) => {
+            const bytes = file.endsWith('.gz') ? gzipSync(json(evidence)) : json(evidence);
+            write(file, bytes);
+            return sha256(bytes);
+          });
+          return aa.length === aaPoints.length && aa.every(point => point.pass);
+        },
+        timed: collectTimed,
+        aggregate() {
+          const summary = timedResult(scores(), true, false);
+          if (planWarnings.length) {
+            summary.complete = false;
+            summary.rehearsalGate = 'inconclusive';
+            summary.evaluation.reasons.push(...planWarnings.map(warning => `unresolved C-specific warning: ${warning}`));
+          }
+          return summary;
+        },
+        report(summary) {
+          save('host-after.json', hostState());
+          save(summary.complete ? 'results.pending.json' : 'results.json', { ...results, ...summary });
+          const reasons = summary.evaluation.reasons.map(reason => `- ${reason.replaceAll('\n', '\n  ')}`);
+          const marginRows = Object.entries(margins).flatMap(([point, arms]) => Object.entries(arms).map(([arm, margin]) =>
+            `| ${point} | ${arm} | ${(margin.roundTripMs / 1000).toFixed(3)} | ${(margin.remainingLowerBoundMs / 1000).toFixed(3)} |`));
+          write('report.md', [`# ${label}`, '', `The readiness gate is ${summary.rehearsalGate}.`, '',
+            `Completed all ${rehearsalPlan.length} plan pairs, the three A/A controls, and ${scores().length} timed points.`,
+            'See `plan.json`, `aa.json` and `results.json` for the matched records.', '', ...reasons, '',
+            'Initializer access used `track_functions=pl` with a 3,000 s statement cap.', '',
+            '| Point | Arm | Round trip (s) | Remaining margin, lower bound (s) |', '|---|---|---:|---:|', ...marginRows, ''].join('\n'));
+          console.log(`${label} · ${summary.rehearsalGate} · ${join(out, 'results.json')}`);
+          if (!summary.complete) withhold('timed rehearsal readiness did not pass; see report.md and results.json');
+        },
+      });
+      return;
+    }
+    for (const [index, point] of points.entries()) {
+      const id = pointId(point);
+      if (!selected.includes(id)) continue;
+      if (cost) {
+        const seed = fixture(point, index, id, false);
+        for (const arm of cOrder(cost.index, 0)) {
+          check();
+          const topicFile = (stage: string) => join(out, `${id}-${arm}-${stage}-topic-positions.jsonl.gz`);
+          costTrials[arm] = await costTrial(db, point, seed, arm, readSql, cost.capSeconds, topicFile);
+          saveCost(false);
+        }
+      } else if (planOnly) {
+        await collectPlan(point, index);
+      } else {
+        await collectTimed(point, index, look?.cumulativePairs ?? pilotPairs);
+      }
     }
     control.stage('session-output', { point: undefined });
     check();
@@ -321,7 +413,7 @@ export async function collectC(argv: string[], capture: Capture, guard: ReturnTy
       console.log(`${label} · ${join(out, 'results.json')}\n${planSummaryTable(points, report.summary)}`);
     } else {
       const pointScores = scores();
-      const summary = timedResult(pointScores, rehearsal, Boolean(args.tiny));
+      const summary = timedResult(pointScores, diagnostic, Boolean(args.tiny));
       save('host-after.json', hostState());
       save(summary.complete ? 'results.pending.json' : 'results.json', { ...results, ...summary });
       console.log(`${label} · ${summary.rehearsalGate ?? summary.verdict} · ${join(out, 'results.json')}`);

@@ -85,6 +85,17 @@ test('A/A drops its template if a read fails', async () => {
   assert.deepEqual(events, ['build', 'read', 'drop']);
 });
 
+test('A/A drops the template after failed readiness and starts no later point', async () => {
+  const events: string[] = [];
+  await collectAA(noControl, {
+    async build(point) { events.push(pointId(point)); },
+    async read() {},
+    finish() { events.push('failed readiness'); return false; },
+    drop() { events.push('drop'); },
+  });
+  assert.deepEqual(events, [pointId(aaPoints[0]), 'failed readiness', 'drop']);
+});
+
 function passingAA(captureHash: string) {
   const points = aaPoints.map(point => {
     const pairs = pairsFor(point);
