@@ -252,7 +252,7 @@
   let muteError = $state<string | undefined>()
 
   $effect(() => {
-    // A refusal belongs to the current Organization and Channel.
+    // A mute error belongs to the current Organization and Channel.
     void session.sections
     void selected?.id
     muteError = undefined
