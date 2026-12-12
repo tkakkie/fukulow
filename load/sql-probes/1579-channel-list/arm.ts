@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { movePlacement } from '../../move/placement.ts';
 import { plan } from '../../move/plan.ts';
-import { docker, startStack } from '../../slice5/stack.ts';
+import { docker, startStack, type ComposeContext } from '../../slice5/stack.ts';
 import { captureErrorDetail } from '../519-unread-counts/counts-explain-error.ts';
 import { capture, logOptions } from './capture.ts';
 import { checkDescriptions, fillDescriptions, seedList } from './fixture.ts';
@@ -10,6 +10,7 @@ import { httpLane } from './http-lane.ts';
 import type { Arm } from './judge.ts';
 import type { Measure } from './host.ts';
 import type { Reader } from './http-samples.ts';
+import { launchEvidence } from './launch-evidence.ts';
 import type { Workload } from './options.ts';
 import { files } from './report.ts';
 import { sqlLane } from './sql-lane.ts';
@@ -24,9 +25,12 @@ export async function measureArm(o: {
   const placement = o.smoke ? undefined : movePlacement('linux', join(o.dir, 'placement.json'));
   const { burst, refill } = plan(o.smoke);
   let stage = 'stack launch';
+  let launchDetail: string | undefined, composeContext: ComposeContext | undefined;
   try {
     const stack = await startStack({ id: 'db', project: o.project, source: o.source.source, image: o.source.tag, privateDir: o.scratch,
-      burst, refill, labels: { 'io.fukulow.1579': o.project }, port: '0', ubuntu: placement, dbOptions: logOptions });
+      burst, refill, labels: { 'io.fukulow.1579': o.project }, port: '0', ubuntu: placement, dbOptions: logOptions,
+      onLaunchFailure(error, context) { launchDetail = launchEvidence(o.dir, error, context); } });
+    composeContext = stack;
     const image = (container: string) => docker('inspect', '--format', '{{.Image}}', container);
     const verifyImages = (app: string) => {
       if (image(app) !== o.image.id || image(stack.dc('ps', '--all', '-q', 'migrate')) !== o.image.id || image(stack.db) !== o.pgId)
@@ -81,6 +85,9 @@ export async function measureArm(o: {
     }
     return result;
   } catch (error) {
-    throw new Error(stage + ' · ' + captureErrorDetail(error), { cause: error });
+    const detail = stage === 'stack launch'
+      ? launchDetail ?? launchEvidence(o.dir, error, composeContext)
+      : captureErrorDetail(error);
+    throw new Error(stage + ' · ' + detail, { cause: error });
   }
 }
