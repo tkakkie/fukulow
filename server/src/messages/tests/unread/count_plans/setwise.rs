@@ -41,8 +41,8 @@ fn collect_join_inputs<'a>(node: &'a Value, nodes: &mut Vec<&'a Value>) {
 }
 
 fn topic_append_join(node: &Value) -> Option<(&Value, &Value)> {
-    // Find the append relation on the opposite input from unread_topics.
-    // The Channel lateral's scalar SubPlan is outside these join inputs.
+    // Find the Topic append relation on the opposite input from unread_topics.
+    // Main counts use a scalar subplan outside these join inputs.
     let inputs: Vec<_> = children(node)
         .filter(|child| is_join_input(child))
         .collect();
@@ -67,13 +67,16 @@ fn assert_setwise_plan(root: &Value, mode: &str, large: bool) {
     let mut nodes = Vec::new();
     collect(root, &mut nodes);
     let scans: Vec<_> = nodes.iter().copied().filter(|n| is_candidate(n)).collect();
-    // This guard relies on unread_topics AS MATERIALIZED. Prove that the
-    // producer also contains the only scan of topics, rather than just naming a CTE.
+    // D-100 has sequence rows only for the four hot Channels.
+    let active_channels = if large { 200 } else { 4 };
     assert_eq!(scans.len(), 1, "{mode}: {root:#}");
-    assert_eq!(scans[0]["Actual Loops"], 1, "{mode}: {root:#}");
+    assert_eq!(
+        scans[0]["Actual Loops"], active_channels,
+        "{mode}: {root:#}"
+    );
     let unread = 108;
     assert_eq!(
-        scans[0]["Actual Rows"].as_f64().unwrap(),
+        scans[0]["Actual Rows"].as_f64().unwrap() * f64::from(active_channels),
         unread as f64,
         "{mode}: {root:#}"
     );
@@ -88,6 +91,14 @@ fn assert_setwise_plan(root: &Value, mode: &str, large: bool) {
     assert_eq!(
         producer_nodes.iter().copied().filter(reads_topics).count(),
         1
+    );
+    assert_eq!(
+        nodes
+            .iter()
+            .filter(|n| n["Relation Name"] == "channel_read_positions")
+            .count(),
+        1,
+        "{mode}: Topic candidates must reuse the outer Channel position"
     );
 
     let (join, append_input) =
@@ -118,7 +129,8 @@ fn assert_setwise_plan(root: &Value, mode: &str, large: bool) {
         .collect();
     assert!(
         append_scans.iter().all(|n| {
-            n["Node Type"] != "Seq Scan" || (!large && n["Actual Loops"].as_i64().unwrap() <= 1)
+            n["Node Type"] != "Seq Scan"
+                || (!large && n["Actual Loops"].as_i64().unwrap() <= i64::from(active_channels))
         }),
         "{mode}: {append_scans:#?}"
     );
@@ -218,10 +230,13 @@ async fn assert_fixture(pool: &PgPool, large: bool) {
         .collect::<Vec<_>>()
         .join(",");
     let execute = format!("EXECUTE setwise_counts('{org}','{viewer}',0,ARRAY[{binds}]::uuid[])");
-    let (ctes, _) = LIST_COUNTS_SQL
-        .split_once("\nSELECT c.channel_id,")
-        .unwrap();
-    let others_type = format!("{ctes} SELECT pg_typeof(others)::text FROM topic_unread LIMIT 1");
+    // Use the Topic drift flag to surface the intermediate type through the list.
+    let check_others = LIST_COUNTS_SQL.replace(
+        "u.unread_count < 0",
+        "pg_typeof(t.others) <> 'bigint'::regtype",
+    );
+    assert_ne!(check_others, LIST_COUNTS_SQL);
+    let check_others = format!("SELECT bool_or(count_drift) FROM ({check_others}) counts");
     for mode in MODES {
         crate::database::organization_read_only(&app, org, async |tx| {
             sqlx::query(&format!("SET LOCAL plan_cache_mode={mode}")).execute(&mut *tx).await?;
@@ -244,9 +259,9 @@ async fn assert_fixture(pool: &PgPool, large: bool) {
             assert_eq!(cached, if mode == MODES[0] { (1, 0) } else { (0, 1) });
             sqlx::query("DEALLOCATE setwise_counts").execute(&mut *tx).await?;
             assert_setwise_plan(&plan[0]["Plan"], mode, large);
-            let ty: String = sqlx::query_scalar(&others_type).bind(org).bind(viewer)
+            let wrong_type: bool = sqlx::query_scalar(&check_others).bind(org).bind(viewer)
                 .bind(0_i64).bind(&ids).fetch_one(tx).await?;
-            assert_eq!(ty, "bigint", "{mode}");
+            assert!(!wrong_type, "{mode}: Topic append totals must be bigint");
             Ok::<_, sqlx::Error>(())
         }).await.unwrap();
     }

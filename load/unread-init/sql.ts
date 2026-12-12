@@ -155,7 +155,7 @@ export function readQueries(lazy: boolean) {
   const counts = countSql(), projection = projectionSql();
   if (!lazy) return { counts, projection };
   return {
-    counts: inheritTopicOrdinals(counts, 't.id', 'p', '    WHERE t.organization_id = $1 AND t.channel_id = ANY($4)'),
+    counts: inheritTopicOrdinals(counts, 't.id', 'p', '        WHERE t.organization_id = $1 AND t.channel_id = c.channel_id'),
     projection: inheritTopicOrdinals(projection, 'p.topic_id', 'cr', '        OFFSET 0\n    ) decorated'),
   };
 }

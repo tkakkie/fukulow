@@ -139,7 +139,7 @@ async fn unread_cancelled_counts_discard_context_and_recover_in_each_plan_mode(p
         // authentication, local context setup and the visible-list read.
         wait_blocked(
             &pool,
-            Blocked::PidLockQuery(pid, "%WITH unread_topics%"),
+            Blocked::PidLockQuery(pid, "%AS main_unread_count,%"),
             Count::AtLeast(1),
             Duration::from_secs(5),
         )

@@ -24,6 +24,7 @@ test('SQL buckets recognize source shapes, including mixed statements and normal
     'SELECT id,name,deactivated_at IS NOT NULL AS deactivated FROM users WHERE organization_id=$1 AND id=ANY($2)': 'snapshot authors',
     'SELECT c.id, c.name, c.visibility, u.role FROM users u LEFT JOIN channels c ON c.organization_id=$1': 'snapshot Channel list',
     'WITH unread_topics AS MATERIALIZED (SELECT * FROM topics t JOIN channel_read_positions p ON p.channel_id=t.channel_id) SELECT * FROM unread_topics': 'snapshot Channel list',
+    'SELECT c.channel_id, COALESCE(s.seq, $5) AS as_of_seq, GREATEST(main.unread_count, $6) AS main_unread_count': 'snapshot Channel list',
     'SELECT history_generation FROM organizations WHERE organization_id=$1': 'snapshot history generation',
     ['  ' + begin + '\n']: 'transaction control',
     'COMMIT;': 'transaction control',
