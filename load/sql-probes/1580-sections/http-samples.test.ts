@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
-import { summarizeHttp } from '../1579-channel-list/http-samples.ts';
+import type { Sample } from '../1579-channel-list/http-samples.ts';
 import { selectMembers } from '../1579-channel-list/members.ts';
 import { fixtureChannelIds } from './fixture.ts';
-import { layoutStatus, sampleSections } from './http-samples.ts';
+import { sampleSections, summarizeSections } from './http-samples.ts';
 
 test('the sections sampler keeps Member sessions distinct and counts unexpected W1 2xx statuses', async () => {
   const [one, two] = selectMembers(4);
@@ -21,7 +21,7 @@ test('the sections sampler keeps Member sessions distinct and counts unexpected 
   try {
     const window = { clients: 2, duration: 0, warmups: 0, serial: 2 };
     const raw = await sampleSections({ url: 'http://fixture/me/sections', channels, variant: 'W1' }, members, window);
-    const result = summarizeHttp(raw, window, layoutStatus('W1'));
+    const result = summarizeSections(raw, window, 'W1');
     assert.deepEqual([...calls.keys()], ['Bearer one', 'Bearer two']);
     assert.equal(result.bad200, 1);
     assert.equal(result.statuses['204'], 1);
@@ -31,4 +31,31 @@ test('the sections sampler keeps Member sessions distinct and counts unexpected 
   } finally {
     fetch.mock.restore();
   }
+});
+
+test('sections latencies exclude non-2xx, transport errors, timeouts and warm-ups', () => {
+  const samples: Sample[] = [[500, 1, 0], [200, 2, null, 'transport'], [null, 1000, null, 'timeout'],
+    [200, 10, 100], [201, 20, 100]];
+  const raw = { completedInWindow: 2, memberSamples: [{ memberId: 'reader', warmups: [[500, 3, 0]] as Sample[],
+    samples, bodies: [], problems: [] }] };
+  const serial = { clients: 1, duration: 0 }, level = { clients: 1, duration: 30 };
+  for (const [variant, window] of [['base', serial], ['W0', serial], ['W0', level], ['W1', serial]] as const) {
+    const result = summarizeSections(raw, window, variant);
+    assert.deepEqual(result.latency, { p50: 10, p95: 20, p99: 20 });
+    assert.deepEqual(result.statuses, { '200': 1, '201': 1, '500': 2, transport: 1, timeout: 1 });
+    assert.equal(result.failures, 4);
+    assert.equal(result.sampleCount, 5);
+    assert.equal(result.warmupCount, 1);
+  }
+  const concurrent = summarizeSections(raw, level, 'W1');
+  assert.deepEqual(concurrent.latency, { p50: 10, p95: 10, p99: 10 });
+  assert.equal(concurrent.bad200, 4);
+});
+
+test('a W1 level with no HTTP 200 successes has no latency statistics', () => {
+  const samples: Sample[] = [[201, 10, 100], [500, 20, 0], [200, 1000, null, 'timeout']];
+  const raw = { completedInWindow: 1, memberSamples: [{ memberId: 'reader', warmups: [], samples, bodies: [], problems: [] }] };
+  const result = summarizeSections(raw, { clients: 1, duration: 30 }, 'W1');
+  assert.equal(result.latency, null);
+  assert.equal(result.bad200, samples.length);
 });

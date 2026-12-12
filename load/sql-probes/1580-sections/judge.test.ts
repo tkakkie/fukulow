@@ -108,18 +108,59 @@ for (const [i, level] of clients.entries()) test('one non-200 W1 HTTP response f
   assert.equal(judge(e).verdict, 'FAIL');
 });
 
-test('reported metrics and candidate status outside W1 concurrent windows add no gates', () => {
+test('a W1 level with all requests unsuccessful still fails the HTTP 200 gate', () => {
+  const e = evidence();
+  const window = variant(e, 'W1').http.levels[0];
+  window.bad200 = window.failures = window.sampleCount;
+  window.latency = null;
+  window.tps = 0;
+  window.statuses = { '500': window.sampleCount };
+  window.memberResults[0].successes = 0;
+  window.memberResults[0].bodies = [];
+  const result = judge(e);
+  assert.equal(result.verdict, 'FAIL');
+  assert.deepEqual(result.invalid, []);
+  assert.deepEqual(result.fails, ['Pair 1 W1 HTTP 1 clients missed 100% HTTP 200']);
+  assert.equal(result.medians, null);
+});
+
+test('reported metrics and W1 serial 2xx statuses add no gates', () => {
   const e = evidence();
   for (const i of [0, 1, 2]) {
     const w0 = variant(e, 'W0', i), w1 = variant(e, 'W1', i);
-    w0.http.serial.failures = 1;
-    w1.http.serial.failures = 1;
+    w1.http.serial.bad200 = 1;
+    w1.http.serial.statuses['200']--;
+    w1.http.serial.statuses['201'] = 1;
+    w1.http.serial.memberResults[0].successes--;
+    w1.http.serial.latency!.p95 = 999;
     w1.sql.serial.plain.p50 = 999;
     for (const row of w1.sql.levels) { row.tps = 1; row.latency.p95 = 999; }
     for (const row of w0.http.levels) row.latency!.p99 = 999;
     for (const row of w1.http.levels) { row.tps = 1; row.latency!.p99 = 999; }
   }
   assert.equal(judge(e).verdict, 'PASS');
+});
+
+const candidateErrorWindows: [string, (e: Evidence) => void][] = [
+  ['W0 HTTP serial', e => { variant(e, 'W0').http.serial.failures = 1; }],
+  ...clients.map((level, i): [string, (e: Evidence) => void] => [
+    `W0 HTTP ${level} clients`, e => { variant(e, 'W0').http.levels[i].failures = 1; },
+  ]),
+  ['W1 HTTP serial', e => { variant(e, 'W1').http.serial.failures = 1; }],
+  ['W0 HTTP capture non-2xx', e => { variant(e, 'W0').capture = { sample: [500, 1, 0], evidence: null }; }],
+  ['W0 HTTP capture timeout after status', e => {
+    variant(e, 'W0').capture = { sample: [200, 1000, null, 'timeout'], evidence: null };
+  }],
+];
+for (const [name, mutate] of candidateErrorWindows) test(name + ' with an HTTP error is INVALID', () => {
+  const e = evidence();
+  mutate(e);
+  const result = judge(e);
+  assert.equal(result.verdict, 'INVALID');
+  assert.match(result.invalid.join('\n'), /non-2xx response or transport failure/);
+  assert.deepEqual(result.fails, []);
+  assert.equal(result.pairs[0], undefined);
+  assert.equal(result.medians, null);
 });
 
 const invalidCases: [string, (e: Evidence) => void, RegExp][] = [
@@ -138,6 +179,7 @@ const invalidCases: [string, (e: Evidence) => void, RegExp][] = [
   ['missing variant', e => { delete e.pairs[0][1].measurements.W1; }, /W1 measurement missing/],
   ['missing SQL level', e => { variant(e, 'W1').sql.levels.pop(); }, /pgbench level/],
   ['missing HTTP level', e => { variant(e, 'W0').http.levels.pop(); }, /HTTP level/],
+  ['missing W1 level latency with a successful sample', e => { variant(e, 'W1').http.levels[0].latency = null; }, /HTTP level/],
   ['missing plain transaction sample', e => { variant(e, 'W0').sql.serial.plainSamples.pop(); }, /SQL serial/],
   ['missing EXPLAIN sample', e => { variant(e, 'W1').sql.serial.statements[5].explainMs.pop(); }, /SQL serial/],
   ['missing HTTP serial sample', e => { variant(e, 'W1').http.serial.sampleCount--; }, /HTTP serial/],

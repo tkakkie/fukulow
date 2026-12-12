@@ -65,7 +65,8 @@ export async function sampleRequests<T>(url: string, members: HttpMember[], wind
   return { memberSamples, completedInWindow };
 }
 
-export function summarizeHttp<T>(raw: Awaited<ReturnType<typeof sampleRequests<T>>>, window: Pick<HttpWindow, 'clients' | 'duration'>, bodyStatus = is2xx) {
+export function summarizeHttp<T>(raw: Awaited<ReturnType<typeof sampleRequests<T>>>, window: Pick<HttpWindow, 'clients' | 'duration'>,
+  bodyStatus = is2xx, latencyStatus?: (status: number | null) => boolean) {
   const statuses: Record<string, number> = {};
   let failures = 0;
   let warmupCount = 0;
@@ -82,9 +83,11 @@ export function summarizeHttp<T>(raw: Awaited<ReturnType<typeof sampleRequests<T
   });
   const samples = raw.memberSamples.flatMap(row => row.samples);
   const bad200 = samples.filter(sample => sample[0] !== 200 || sample[3]).length;
+  const timings = (latencyStatus ? samples.filter(([status, , , error]) => !error && latencyStatus(status)) : samples)
+    .map(sample => sample[1]);
   return { ...window, sampleCount: samples.length, warmupCount, failures, bad200,
     statuses,
-    latency: samples.length ? latency(samples.map(sample => sample[1])) : null,
+    latency: timings.length ? latency(timings) : null,
     tps: window.duration ? raw.completedInWindow / window.duration : null, memberResults };
 }
 export type HttpResult<T = BodyEvidence> = ReturnType<typeof summarizeHttp<T>>;

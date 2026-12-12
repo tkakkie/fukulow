@@ -19,7 +19,7 @@ export async function measureHttp<Input extends { url: string }, Body>(stack: St
   list: Input, members: HttpMember[], plan: Workload, nodeImage: string | undefined, artifacts: Artifacts,
   signal: AbortSignal, measure: Measure, verify: VerifyPlacement | undefined, sampler: string,
   sample: (list: Input, selected: HttpMember[], window: Omit<HttpWindow, 'completedInWindow'>, signal?: AbortSignal) =>
-    ReturnType<typeof sampleRequests<Body>>, bodyStatus?: (status: number | null) => boolean) {
+    ReturnType<typeof sampleRequests<Body>>, summarize = summarizeHttp<Body>) {
   const run = async (label: string, window: Omit<HttpWindow, 'completedInWindow'>) => {
     console.log('HTTP ' + label);
     const selected = members.slice(0, window.clients);
@@ -42,7 +42,7 @@ export async function measureHttp<Input extends { url: string }, Body>(stack: St
       }
     });
     artifacts.text('http-' + label + '.json', JSON.stringify(raw) + '\n');
-    return summarizeHttp(raw, window, bodyStatus);
+    return summarize(raw, window);
   };
   const serial = await run('serial', { clients: 1, duration: 0, warmups: plan.httpWarmups, serial: plan.httpSerial });
   const levels = [];

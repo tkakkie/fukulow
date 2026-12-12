@@ -12,8 +12,9 @@ type ReportMeasurement = Pick<MetricMeasurement, 'http'> & { capture?: Measureme
 type ReportEvidence = Pick<Evidence, 'mode' | 'base' | 'candidate'> & {
   pairs: { measurements: Partial<Record<'base' | 'W0' | 'W1', ReportMeasurement>> }[][];
 };
+type ReportResult = Pick<ReturnType<typeof judge>, 'verdict' | 'invalid' | 'fails' | 'medians'>;
 
-export function summary(evidence: ReportEvidence, result: ReturnType<typeof judge>, title = '#1579 Channel list') {
+export function summary(evidence: ReportEvidence, result: ReportResult, title = '#1579 Channel list') {
   const lines = ['# ' + title + ' · ' + result.verdict, '', 'Mode ' + evidence.mode + '.',
     'Base `' + evidence.base + '`, candidate `' + evidence.candidate + '`.'];
   for (const reason of [...result.invalid, ...result.fails]) lines.push('', '- ' + reason);

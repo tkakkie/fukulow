@@ -37,25 +37,28 @@ function inspectMeasurement(m: Measurement, variant: Variant, invalid: string[],
   if (!complete(serial.plainSamples) || !validLatency(serial.plain) || serial.statements.length !== (base ? 5 : 6) ||
     serial.statements.some(s => !complete(s.plainMs) || !complete(s.explainMs) || !validLatency(s.execution)))
     invalid.push(variant + ' SQL serial statement or transaction samples missing or unusable');
-  inspectWindows(m, variant, plan, invalid);
-  const comparable = invalid.length === start;
+  // A W1 level with attempts but no HTTP 200s fails the status gate and has no latency to compare.
+  inspectWindows(m, variant, plan, invalid, variant === 'W1' ? row => row.bad200 === row.sampleCount : undefined);
 
   if (!roleChecked) invalid.push(variant + ' role or RLS check failed');
   const windows = [hs, ...levels];
   if ((variant !== 'W1') !== Boolean(m.capture)) invalid.push(variant + ' capture missing or unexpected');
   const captureError = m.capture && (!is2xx(m.capture.sample[0]) || m.capture.sample[3]);
-  if (base && (captureError || windows.some(row => row.failures !== 0)))
-    invalid.push('Base arm has a non-2xx response or transport failure');
+  if (captureError) invalid.push(variant + ' HTTP capture has a non-2xx response or transport failure');
   if (variant === 'W1') {
     for (const row of levels) if (row.bad200 !== 0) fails.push('W1 HTTP ' + row.clients + ' clients missed 100% HTTP 200');
   }
 
   const bodies = new Map<string, LayoutEvidence>();
-  if (m.capture?.evidence) bodies.set(expectedMembers[0], m.capture.evidence);
-  else if (m.capture && !captureError) invalid.push(variant + ' successful capture body missing');
+  if (m.capture && !captureError) {
+    if (m.capture.evidence) bodies.set(expectedMembers[0], m.capture.evidence);
+    else invalid.push(variant + ' successful capture body missing');
+  }
   for (const [i, row] of windows.entries()) {
     const level = i === 0 ? 1 : clients[i - 1];
     const label = variant + ' HTTP ' + (i === 0 ? 'serial' : level + ' clients');
+    if ((variant !== 'W1' || i === 0) && row.failures !== 0)
+      invalid.push(label + ' has a non-2xx response or transport failure');
     if (!sameMembers(row.memberResults.map(member => member.memberId), expectedMembers.slice(0, level)))
       invalid.push(label + ' Member order or set differs');
     if (row.memberResults.reduce((sum, member) => sum + member.sampleCount, 0) !== row.sampleCount)
@@ -73,7 +76,7 @@ function inspectMeasurement(m: Measurement, variant: Variant, invalid: string[],
     }
   }
   for (const member of expectedMembers) if (!bodies.has(member)) invalid.push(variant + ' body sample missing for Member ' + member);
-  return { bodies, comparable };
+  return { bodies, comparable: invalid.length === start && levels.every(row => row.latency !== null) };
 }
 
 export function inspectPair(pair: Arm[], expected: readonly string[], evidence: Evidence) {
@@ -129,7 +132,8 @@ export function judge(evidence: Evidence) {
     W0: aggregate(pairs.map(pair => pair!.W0)), W1: aggregate(pairs.map(pair => pair!.W1)),
   } : null;
   if (evidence.mode !== 'formal') return { verdict: 'NOT EVIDENCE', invalid, fails, pairs, medians } as const;
-  if (invalid.length || !medians) return { verdict: 'INVALID', invalid, fails, pairs, medians } as const;
+  if (invalid.length || (!medians && !fails.length)) return { verdict: 'INVALID', invalid, fails, pairs, medians } as const;
+  if (!medians) return { verdict: 'FAIL', invalid, fails, pairs, medians } as const;
   const { W0, W1 } = medians;
   if (W0.serial.httpP50 > limits.w0Serial) fails.push('W0 HTTP serial p50 ratio exceeds 1.05');
   if (W0.serial.sqlPlainP50 > limits.w0Serial) fails.push('W0 SQL serial transaction median ratio exceeds 1.05');

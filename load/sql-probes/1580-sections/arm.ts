@@ -9,7 +9,7 @@ import { captureErrorDetail } from '../519-unread-counts/counts-explain-error.ts
 import { checkLayout, type LayoutEvidence } from './body.ts';
 import { capture } from './capture.ts';
 import { checkEmptyMutes, fillMutes, layoutRelations, seedSections, type Variant } from './fixture.ts';
-import { layoutStatus, sampleSections, type ReaderInput } from './http-samples.ts';
+import { sampleSections, summarizeSections, type ReaderInput } from './http-samples.ts';
 import { probe } from './options.ts';
 import { sqlLane } from './sql-lane.ts';
 
@@ -66,7 +66,8 @@ export async function measureArm(o: ArmOptions): Promise<ArmResult> {
       stage = variant + ' HTTP lane';
       startApp();
       const http = await measureHttp(stack, o.source.source, scratch, { url: url(), channels: fixture.channels, variant }, members,
-        o.workload, o.nodeId, artifacts, o.signal, measured, placement?.verify, '1580-sections/http-samples.ts', sampleSections, layoutStatus(variant));
+        o.workload, o.nodeId, artifacts, o.signal, measured, placement?.verify, '1580-sections/http-samples.ts', sampleSections,
+        (raw, window) => summarizeSections(raw, window, variant));
       artifacts.json('http.json', http);
       arm.measurements[variant] = { sql, http, ...(variant === initial && { capture: captureEvidence }) };
     }

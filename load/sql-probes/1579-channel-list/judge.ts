@@ -39,7 +39,8 @@ export type MetricMeasurement<T = BodyEvidence> = {
   http: { serial: HttpResult<T>; levels: HttpResult<T>[] };
 };
 
-export function inspectWindows(m: MetricMeasurement<unknown>, variant: Variant, plan: ReturnType<typeof workload>, invalid: string[]) {
+export function inspectWindows(m: MetricMeasurement<unknown>, variant: Variant, plan: ReturnType<typeof workload>, invalid: string[],
+  allowMissingHttpLevelLatency?: (row: HttpResult<unknown>) => boolean) {
   const base = variant === 'base';
   if (base && !positive(m.sql.serial.plain.p50)) invalid.push('Base SQL serial timing cannot be used as a ratio denominator');
   const { levels } = m.sql;
@@ -56,7 +57,8 @@ export function inspectWindows(m: MetricMeasurement<unknown>, variant: Variant, 
   if (hl.length !== clients.length || clients.some((level, i) => {
     const row = hl[i];
     return !row || row.clients !== level || row.duration !== plan.seconds || !Number.isSafeInteger(row.sampleCount) ||
-      row.sampleCount < 1 || row.warmupCount !== 0 || !validLatency(row.latency) ||
+      row.sampleCount < 1 || row.warmupCount !== 0 ||
+      !(validLatency(row.latency) || (row.latency === null && allowMissingHttpLevelLatency?.(row))) ||
       !(base ? positive(row.tps) && positive(row.latency?.p95) : finite(row.tps));
   })) invalid.push(variant + ' HTTP level or latency samples missing or unusable');
 }
