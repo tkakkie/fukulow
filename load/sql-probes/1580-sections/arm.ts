@@ -25,10 +25,9 @@ type ArmResult = {
 };
 
 export async function measureArm(o: ArmOptions): Promise<ArmResult> {
-  let stage = 'stack launch';
+  const { stack, startApp, placement } = await startArm(o, probe);
+  let stage = 'D-100 r1 seed';
   try {
-    const { stack, startApp, placement } = await startArm(o, probe);
-    stage = 'D-100 r1 seed';
     const { data, members, evidence: fixture } = await seedSections(stack, o.kind);
     const arm: ArmResult = { kind: o.kind, sha: o.source.sha, revision: o.image.revision, imageId: o.image.id,
       loadSha256: o.source.loadSha256, fixture, measurements: {} };

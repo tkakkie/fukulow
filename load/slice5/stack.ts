@@ -25,6 +25,7 @@ const port = '18515';
 
 export type Seeded = { organization: string; otherOrganization: string; reader: string; channels: string[]; tokens: string[]; password: string };
 export type Stack = Awaited<ReturnType<typeof startStack>>;
+export type ComposeContext = { compose: string[]; env: NodeJS.ProcessEnv };
 
 // The db command keeps load/compose.yml's arguments and adds the Q2 control settings.
 export function dbCommand(logAutovacuum = false) {
@@ -46,6 +47,7 @@ export async function startStack(o: { arm?: Arm; id: string; project: string; so
   burst: number; refill: number; labels?: Record<string, string>; port?: string; diagnostic?: boolean; largerAppLogs?: boolean;
   appEnvironment?: Record<string, string>; dbOptions?: string[];
   prepareDatabase?: (sql: (query: string) => string) => void;
+  onLaunchFailure?: (error: unknown, context: ComposeContext) => void;
   ubuntu?: { placement?: { cgroup_parent: string; cpuset: string };
     verify: (name: string, role: Parameters<VerifyPlacement>[1], service?: 'app' | 'db' | 'migrate') => void;
     verifyMigration?: boolean;
@@ -83,15 +85,20 @@ export async function startStack(o: { arm?: Arm; id: string; project: string; so
   // The arm's own load/compose.yml, so ../deploy is that arm's deploy/.
   const compose = ['compose', '--env-file', '/dev/null', '-p', env.LOAD_PROJECT!, '-f', `${o.source}/load/compose.yml`, '-f', override];
   const dc = (...args: string[]) => command('docker', [...compose, ...args], undefined, env);
-  o.ubuntu?.checkCompose?.(dc('config', '--format', 'json'));
   const down = () => dc('down', '--volumes', '--remove-orphans');
+  const downBestEffort = () => {
+    try { down(); } catch { /* reported by the caller's cleanup */ }
+  };
   const up = ['up', '-d', '--no-build', '--wait', ...(o.labels || o.ubuntu ? ['--pull', 'never', '--wait-timeout', '90'] : [])];
   const sql = (query: string) => command('docker', [...compose, 'exec', '-T', 'db', 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'fukulow', '-d', 'fukulow', '-At'], query, env);
-  let app: string, db: string;
   const ubuntu = o.ubuntu;
-  if (migrationGate && ubuntu) {
-    // Compose normally waits for migrate to exit, which would lose its live cgroup readback.
-    try {
+  let downOnFailure: (() => void) | undefined;
+  try {
+    ubuntu?.checkCompose?.(dc('config', '--format', 'json'));
+    let app: string, db: string;
+    if (migrationGate && ubuntu) {
+      // Compose normally waits for migrate to exit, which would lose its live cgroup readback.
+      downOnFailure = downBestEffort;
       dc(...up, 'db');
       db = dc('ps', '-q', 'db');
       ubuntu.verify(db, 'server', 'db');
@@ -99,12 +106,8 @@ export async function startStack(o: { arm?: Arm; id: string; project: string; so
       dc(...up, '--no-deps', 'app');
       app = dc('ps', '-q', 'app');
       ubuntu.verify(app, 'server', 'app');
-    } catch (error) {
-      try { down(); } catch { /* reported by the caller's cleanup */ }
-      throw error;
-    }
-  } else {
-    try {
+    } else {
+      downOnFailure = o.labels ? undefined : downBestEffort;
       if (o.prepareDatabase) {
         dc(...up, 'db');
         await waitReady(() => {
@@ -114,22 +117,20 @@ export async function startStack(o: { arm?: Arm; id: string; project: string; so
         o.prepareDatabase(sql);
         dc(...up, '--no-deps', 'app');
       } else dc(...up);
-    } catch (error) {
-      if (!o.labels) try { down(); } catch { /* reported by the caller's cleanup */ }
-      throw error;
-    }
-    try {
+      downOnFailure = ubuntu ? down : undefined;
       app = dc('ps', '-q', 'app'); db = dc('ps', '-q', 'db');
-      o.ubuntu?.verify(app, 'server', 'app');
-      o.ubuntu?.verify(db, 'server', 'db');
-    } catch (error) {
-      if (o.ubuntu) down();
-      throw error;
+      ubuntu?.verify(app, 'server', 'app');
+      ubuntu?.verify(db, 'server', 'db');
     }
+    downOnFailure = undefined;
+    const address = o.port === '0' ? dc('port', 'app', '8080') : `127.0.0.1:${env.LOAD_PORT}`;
+    const base = `http://${address}`;
+    return { env, compose, dc, down, app, db, sql, base, network: `${env.LOAD_PROJECT}_default` };
+  } catch (error) {
+    try { o.onLaunchFailure?.(error, { compose, env }); } catch { /* preserve the launch failure */ }
+    downOnFailure?.();
+    throw error;
   }
-  const address = o.port === '0' ? dc('port', 'app', '8080') : `127.0.0.1:${env.LOAD_PORT}`;
-  const base = `http://${address}`;
-  return { env, compose, dc, down, app, db, sql, base, network: `${env.LOAD_PROJECT}_default` };
 }
 
 async function post(base: string, path: string, body: unknown, expected: number, token?: string) {

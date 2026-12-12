@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, copyFileSync, cpSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync,
+import { chmodSync, closeSync, copyFileSync, cpSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync,
   realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,6 +32,14 @@ function archive(target: string, sha: string, ...paths: string[]) {
     closeSync(fd);
     rmSync(tar);
   }
+}
+
+export function archiveRuntime(target: string, sha: string) {
+  archive(target, sha, 'deploy');
+  // The PostgreSQL image reads these bind mounts as its own UID on native Docker.
+  chmodSync(join(target, 'deploy/init-db-roles.sh'), 0o755);
+  for (const name of ['db-roles.sql', 'db-role-settings.sql', 'db-grants.sql'])
+    chmodSync(join(target, 'deploy', name), 0o644);
 }
 
 function entries(root: string, dir = root): string[] {
@@ -82,8 +90,10 @@ export function prepareSources(o: SourceOptions, scratch: string, build: boolean
     throw new Error('Checkout load/ bytes differ from the pinned archive');
   const stage = (sha: string, arm: string) => {
     const source = join(scratch, arm);
-    archive(source, sha, ...(build ? [] : ['deploy']));
-    if (build) renameSync(join(source, 'load'), join(scratch, arm + '-original-load'));
+    if (build) {
+      archive(source, sha);
+      renameSync(join(source, 'load'), join(scratch, arm + '-original-load'));
+    } else archiveRuntime(source, sha);
     cpSync(load, join(source, 'load'), { recursive: true, verbatimSymlinks: true });
     const armLoadSha256 = digest(join(source, 'load'));
     if (armLoadSha256 !== loadSha256) throw new Error(arm + ' load/ differs from the harness snapshot');
