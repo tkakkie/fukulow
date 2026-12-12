@@ -3,7 +3,9 @@ import { Agent } from 'node:http';
 import { setImmediate } from 'node:timers/promises';
 import type { startStartupProxy } from '../../web/scripts/first-paint-startup-fault.ts';
 import { httpRead, openProxySession, proxyRead } from './http.ts';
-import { channel, endpoints, requestPath, routes, type Arm, type Endpoint, type Replay } from './plan.ts';
+import { channel, endpoints, replayEndpoints, requestPath, routes, timingEndpoints,
+  type Arm, type Endpoint, type Replay, type TimingReplay } from './plan.ts';
+import { timingProxyRecord, type TimingProxyRecord } from './timing-proxy.ts';
 
 export type StartProxy = typeof startStartupProxy;
 type Navigation = ReturnType<Awaited<ReturnType<StartProxy>>['beginNavigation']>;
@@ -15,6 +17,7 @@ export type RequestSample = {
   end: number;
   bytes: number;
   proxy?: ProxyRecord;
+  timing?: Awaited<ReturnType<typeof httpRead>>['timing'];
 };
 export type Sample = Replay & { round: number; warmup: boolean; requests: RequestSample[] };
 
@@ -40,19 +43,24 @@ export async function replayer(input: { direct: URL; caddy: URL; cookie: string 
   const agent = new Agent({ keepAlive: true, maxSockets: 3 });
   try {
     const session = await openProxySession(new URL(proxy.origin), signal);
-    async function direct(route: Replay['route'], endpoint: Endpoint, capture = false, paced = false) {
+    async function direct(route: Replay['route'], endpoint: Endpoint, capture = false, paced = false, timing = false) {
       const read = await httpRead(input.direct, requestPath(route, endpoint),
-        { cookie: input.cookie, capture, paced, signal }, agent);
+        { cookie: input.cookie, capture, paced, signal, timing }, agent);
       assert.equal(read.status, 200, `Direct ${route} ${endpoint}`);
       assert.ok(read.bytes > 0, `Empty body for direct ${route} ${endpoint}`);
       return read;
     }
     return {
       direct,
-      async preflight() {
+      async preflight(timing?: TimingReplay['timing']) {
         for (const route of routes) {
-          for (const endpoint of endpoints(arm)) {
-            const { body } = await direct(route, endpoint, true);
+          const reads = timing ? [...timingEndpoints.A, ...timingEndpoints.Aprime] : endpoints(arm);
+          for (const endpoint of reads) {
+            const { body, timing: observed } = await direct(route, endpoint, true, false, !!timing);
+            if (timing === 'on' && (!observed?.requestId || !observed.app)) {
+              throw new Error('Missing or malformed timing preflight headers');
+            }
+            if (timing === 'off' && observed?.present) throw new Error('Timing headers present on the off stack');
             const json = JSON.parse(body ?? '');
             if (endpoint === 'T' || endpoint === 'startup') {
               assert.equal(json.timeline?.channel_id, channel, `${arm} ${route} resolved a different Channel`);
@@ -61,33 +69,36 @@ export async function replayer(input: { direct: URL; caddy: URL; cookie: string 
             if (endpoint === 'L' || endpoint === 'startup') assert.equal(json.channel_list?.channels?.length, 50);
             if (endpoint === 'L') assert.equal(json.timeline, null);
           }
+          if (timing) continue;
           await this.replay({ arm, route, target: 'caddy', mode: 'parallel', drain: 'fast' });
           await this.replay({ arm, route, target: 'caddy', mode: 'parallel', drain: 'paced' });
           await this.replay({ arm, route, target: 'direct', mode: 'parallel', drain: 'paced' });
         }
       },
-      async replay(row: Replay): Promise<RequestSample[]> {
+      async replay(row: Replay | TimingReplay, captureTimingProxy?: (rows: TimingProxyRecord[]) => void): Promise<RequestSample[]> {
         signal.throwIfAborted();
         const nav = row.target === 'caddy' ? proxy.beginNavigation() : undefined;
         const paced = row.drain === 'paced';
+        const timing = 'timing' in row;
         const requests: RequestSample[] = [];
         const read = async (endpoint: Endpoint): Promise<RequestSample> => {
           const path = requestPath(row.route, endpoint);
-          const result = nav ? await proxyRead(session, path, { cookie: input.cookie, paced, signal }) :
-            await direct(row.route, endpoint, false, paced);
+          const result = nav ? await proxyRead(session, path, { cookie: input.cookie, paced, signal, timing }) :
+            await direct(row.route, endpoint, false, paced, timing);
           assert.equal(result.status, 200, `${row.target} ${path}`);
           assert.ok(result.bytes > 0, `Empty body for ${path}`);
-          return { endpoint, start: result.start, headers: result.headers, end: result.end, bytes: result.bytes };
+          return { endpoint, start: result.start, headers: result.headers, end: result.end, bytes: result.bytes,
+            ...(timing ? { timing: result.timing } : {}) };
         };
         let requestFailure: { error: unknown } | undefined;
         try {
           if (row.mode === 'parallel') {
-            for (const result of await Promise.allSettled(endpoints(arm).map(read))) {
+            for (const result of await Promise.allSettled(replayEndpoints(row).map(read))) {
               if (result.status === 'rejected') throw result.reason;
               requests.push(result.value);
             }
           } else {
-            for (const endpoint of row.mode === 'serial' ? endpoints(arm) : [row.mode]) requests.push(await read(endpoint));
+            for (const endpoint of replayEndpoints(row)) requests.push(await read(endpoint));
           }
           if (nav) await setImmediate();
         } catch (error) {
@@ -96,7 +107,14 @@ export async function replayer(input: { direct: URL; caddy: URL; cookie: string 
         } finally {
           if (nav) {
             try {
-              finishCapture(nav, row.route, requests);
+              if (timing) {
+                const capture = nav.end();
+                assert.equal(capture.heldRequests, 0, 'Timing replay retained proxy requests');
+                if (capture.transportErrors.length) throw new Error('Timing replay proxy transport failed');
+                captureTimingProxy?.(capture.proxyRequests.flatMap(timingProxyRecord));
+              } else {
+                finishCapture(nav, row.route, requests);
+              }
             } catch (error) {
               if (!requestFailure) throw error;
               const original = requestFailure.error;

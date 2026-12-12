@@ -1,0 +1,77 @@
+{
+	servers {
+		strict_sni_host on
+	}
+}
+
+(browser_headers) {
+	header >Permissions-Policy "accelerometer=(), autoplay=(), camera=(), clipboard-read=(), clipboard-write=(self), display-capture=(), encrypted-media=(), fullscreen=(), geolocation=(), gyroscope=(), hid=(), idle-detection=(), magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(), screen-wake-lock=(), serial=(), usb=(), web-share=(), xr-spatial-tracking=()"
+	header >Cross-Origin-Opener-Policy "same-origin"
+}
+
+:80 {
+	abort
+}
+
+http://{$FUKULOW_DOMAIN:localhost} {
+	import browser_headers
+	route {
+		respond /.well-known/acme-challenge/* 404
+		redir https://{$FUKULOW_DOMAIN:localhost}{uri} 308
+	}
+}
+
+{$FUKULOW_DOMAIN:localhost} {
+	@outside_timing not path /api/v1/orgs/*/startup /api/v1/orgs/*/initial-timeline
+	log_skip @outside_timing
+	log {
+		output file /diag-log/caddy-timing.jsonl {
+			roll_disabled
+		}
+		format filter {
+			wrap json {
+				time_key ""
+				level_key ""
+				name_key ""
+				message_key ""
+				duration_format ms
+			}
+			fields {
+				request delete
+				resp_headers delete
+				bytes_read delete
+				user_id delete
+				write_error delete
+			}
+		}
+	}
+	log_append upstream_latency_ms {http.reverse_proxy.upstream.latency_ms}
+	log_append upstream_duration_ms {http.reverse_proxy.upstream.duration_ms}
+	log_append request_id {http.response.header.X-Fukulow-Request-Id}
+	log_append server_timing {http.response.header.Server-Timing}
+
+	import browser_headers
+	@api path /api /api/*
+	header @api ?Cache-Control "no-store"
+	# The app negotiates precompressed Brotli; preserve identity responses too.
+	@hsts {
+		protocol https
+		not host localhost 127.0.0.1 [::1]
+	}
+	header @hsts Strict-Transport-Security "max-age=31536000"
+	respond /api/v1/ready 404
+	reverse_proxy app:8080 {
+		flush_interval -1
+		transport http {
+			dial_timeout 5s
+			read_timeout 3600s
+			write_timeout 3600s
+		}
+	}
+	# Upstream connection errors execute a separate route chain.
+	handle_errors {
+		import browser_headers
+		header @api >Cache-Control "no-store"
+		respond "{err.status_code} {err.status_text}" {err.status_code}
+	}
+}

@@ -11,6 +11,11 @@ export const config = {
   foreignHash: '1b56223858161ae1465b5b75786b784315717ae9aba7a3e54c7c6559ab1344ab',
   postgres: 'postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328',
   caddy: 'caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b',
+  timingImage: {
+    tag: 'fukulow-1367:timing',
+    source: '8401ff73e0a559db833f4406ee2207c00c722793',
+    digest: 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
+  },
   images: {
     A: {
       tag: 'fukulow-1173:A',
@@ -57,6 +62,28 @@ export type Replay = {
   mode: Endpoint | 'serial' | 'parallel';
   drain: 'fast' | 'paced';
 };
+
+export type TimingReplay = Replay & { timing: 'on' | 'off' };
+
+export const timingEndpoints = {
+  A: ['startup'],
+  Aprime: ['L', 'T'],
+} as const satisfies Record<Arm, readonly Endpoint[]>;
+
+export function replayEndpoints(row: Replay | TimingReplay): readonly Endpoint[] {
+  if (row.mode !== 'serial' && row.mode !== 'parallel') return [row.mode];
+  return 'timing' in row ? timingEndpoints[row.arm] : endpoints(row.arm);
+}
+
+export function timingPlan(): TimingReplay[] {
+  const main = plan('fast').filter(({ arm, mode }) =>
+    mode !== 'me' && (arm === 'Aprime' || mode === 'startup'));
+  return [
+    ...main.map((row) => ({ ...row, timing: 'on' as const })),
+    ...main.filter(({ target, mode }) => target === 'direct' && mode !== 'parallel' && mode !== 'serial')
+      .map((row) => ({ ...row, timing: 'off' as const })),
+  ];
+}
 
 export function plan(drain: Replay['drain']): Replay[] {
   return arms.flatMap((arm) => routes.flatMap((route) => targets.flatMap((target) => {

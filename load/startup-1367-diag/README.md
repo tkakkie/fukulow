@@ -42,6 +42,40 @@ A runs `/me` and one `/startup`. A′ runs `/me`, L (`/startup?timeline=false`) 
 - **Residual** is uninstrumented isolated direct mean TTFB minus attributed DB mean executor time. It can include connection or pool waits, DB round-trip and planning time, SQL result transfer, handler work and JSON serialization. Separate passes, background activity, measurement noise and incomplete SQL attribution can also shift it.
 - **Counterfactual estimate** has two bases, reported in separate rows. The **guarantee-preserving** saving is the measured SQL cost of T’s repeated Session lookup plus one read-only `BEGIN`/tenant/`ROLLBACK` envelope each for that lookup and the separate page transaction. It keeps the pre-barrier visibility check, the snapshot Session recheck, page visibility, the watermark barrier, snapshot consistency and read work. The **theoretical upper bound** also removes the Channel route's pre-barrier visibility statement. Today's authorization order needs that statement, so the bound is not achievable without a separate authorization design. Root keeps its pre-barrier candidate lookup in both bases. The report shows the isolated and parallel T TTFB, subtracts the savings from T's upstream contribution (capped at that contribution) before taking replay p50, and applies the same savings to the existing rehearsal medians for context. A missing expected statement count leaves the corresponding estimate blank. Each route/profile uses the original `max(A × 1.10, A + 3 ms)` formula with its named A baseline. Gap is estimate minus bound. The rehearsal column maps paced replay to the original throttled cell only for that estimate. Executor costs do not resolve how much the wall clock would change under concurrency, and the estimate assumes no change to transfer or contention. Auth, authorization, the watermark barrier and snapshot consistency are exercised by the original images. C1–C6 and the formal C7 definition are outside the diagnostic judgement.
 
+## Option (b) timing diagnostic
+
+**DIAGNOSTIC / NOT EVIDENCE.** One pinned candidate serves the Root and
+Channel cases over the direct and Caddy paths. Fast replay uses the same
+seed, 20 warm-ups and 50 samples. It runs one isolated `/startup`, isolated
+L and T, and serial and parallel L+T. The matrix omits `/me` to focus on the
+startup split. Serial and parallel are equivalent for one `/startup`.
+The off/on comparison pairs direct requests by round and sums isolated L and T.
+
+```sh
+./load/startup-1367-diag/waiter.sh --timing --check
+```
+
+Fill the candidate image ID in `plan.ts` and have the image available locally
+with the pinned source revision label. For the approved Mac run, launch
+from the repository root. Allow roughly **8–14 minutes** once the host is
+quiet, including the three-minute quiet window, two seeds and 1,820 sets.
+
+```sh
+nohup ./load/startup-1367-diag/waiter.sh --timing > ../../../runs/1367-timing-waiter.out 2>&1 &
+```
+
+Under `chain-1367-timing-*`, `timing.jsonl` joins the client, capture proxy,
+`caddy/caddy-timing.jsonl` and app by server UUID. The split uses header
+latency differences. Proxy→Caddy includes Caddy work outside the upstream
+round trip. The remainder includes capture-proxy work around that round
+trip. Differences stay signed. Pool wait is part of app time, and hold
+bounds DB time. The Caddy log also records full durations.
+`summary.md` reports p50, p90, means and paired parallel deltas.
+
+A missing or ambiguous scored join, incomplete scored replay, pin or
+preflight failure, invalid Caddy log schema, or ownership or teardown
+failure makes the run **INVALID**. Off/on overhead coverage is report-only.
+
 ## Option (d) browser-path diagnostic
 
 **DIAGNOSTIC / NOT EVIDENCE.** Check the schedule without starting Docker or Chromium:

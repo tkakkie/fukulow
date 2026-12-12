@@ -7,9 +7,9 @@ import { timelineSavings } from './statements.ts';
 
 const present = (values: Array<number | null | undefined>) =>
   distribution(values.filter((value): value is number => value != null));
-const fmt = (value: number | undefined | null) => value == null ? '—' : value.toFixed(3);
+export const fmt = (value: number | undefined | null) => value == null ? '—' : value.toFixed(3);
 const metric = (value: ReturnType<typeof distribution>) => value === null ? '—' : `${fmt(value.p50)} / ${fmt(value.p95)}`;
-const table = (headers: string[], rows: Array<Array<string | number>>) => [
+export const table = (headers: string[], rows: Array<Array<string | number>>) => [
   `| ${headers.join(' | ')} |`,
   `| ${headers.map(() => '---').join(' | ')} |`,
   ...rows.map((row) => `| ${row.join(' | ')} |`),
