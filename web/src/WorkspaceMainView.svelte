@@ -1,5 +1,5 @@
 <script lang="ts">
-  import ChannelMuteRefusal from './ChannelMuteRefusal.svelte'
+  import ChannelMuteError from './ChannelMuteError.svelte'
   import type { Channel, DmDiscovery, Member, Message, ReactionEmoji, SavedMessage, SearchHit } from './api'
   import type { MessageEditAdapter } from './message-edit.svelte'
   import type { ReactionsAdapter } from './reactions.svelte'
@@ -68,7 +68,7 @@
     reconnecting = false,
     channelListStatus,
     panelOpen = false,
-    muteRefused = false,
+    muteError,
     mainViewSelected = true,
     awaitingInitialSenders = false,
     members = [],
@@ -152,7 +152,7 @@
     reconnecting?: boolean
     channelListStatus: 'loading' | 'ready' | 'error'
     panelOpen?: boolean
-    muteRefused?: boolean
+    muteError?: string
     mainViewSelected?: boolean
     awaitingInitialSenders?: boolean
     members?: readonly Member[]
@@ -302,8 +302,8 @@
       {/if}
     </div>
   </div>
-  {#if muteRefused}
-    <ChannelMuteRefusal />
+  {#if muteError}
+    <ChannelMuteError message={muteError} />
   {/if}
 </header>
 

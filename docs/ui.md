@@ -167,6 +167,6 @@ Keyboard first: every action has a keyboard path; frequent ones have shortcuts a
 - Desktop notifications (#413): `新しいダイレクトメッセージがあります` for DMs, else `新しいメンションがあります`; no body, sender, names or count.
 - Buttons are verbs: `送信`, `再試行`, `再送する`, `破棄`, `チャンネル一覧へ`.
 - Unread badges announce `未読 n件`, or `未読 n件（ミュート中）` with a `ミュート中` icon and `--muted` on `--bg`. Keep @ badges. Read markers show `未読`. Reaction chips announce `<label> n件` plus `（リアクション済み）` when own. Label the picker `リアクションを追加`.
-- 概要 and palette offer `ミュート` / `ミュートを解除` for active ordinary Channels. Show `このチャンネルはミュートできません。` on refusal.
+- 概要 and palette offer `ミュート` / `ミュートを解除` for active ordinary Channels. Show `このチャンネルはミュートできません。` only for `dm_channel_fixed`, `channel not found` and `channel_archived`; other failures get retry copy.
 - Terms only from `docs/spec.md`; no synonyms (not スレッド for 返信のつながり, not ワークスペース for 組織).
 - Channel creation: `公開範囲` groups native radios `公開` (default) / `非公開`. `can_create_channels` gates the form (hidden for Guests). Success resets to `公開`; refusal keeps selection. Capability revalidation keeps an allowed form and input focus mounted while submission waits; a confirmed denial removes it.

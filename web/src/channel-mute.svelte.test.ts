@@ -100,6 +100,13 @@ it('mutes from 概要 and keeps the badge count and Mention when another tab rec
   await settle()
   expect(first.querySelector(`${rowSelector} [aria-label="ミュート中"]`)).toBeNull()
 
+  otherTab.sectionsApi.setChannelMuted.mockResolvedValueOnce(http(503, 'lock_contention'))
+  buttonsByText(second, 'ミュート')[0]!.click()
+  await settle()
+  const transient = second.querySelectorAll('[role="alert"]')
+  expect(transient.filter(el => el.textContent?.includes('他の更新と重なった'))).toHaveLength(1)
+  expect(transient.filter(el => el.textContent?.includes('このチャンネルはミュートできません。'))).toHaveLength(0)
+
   otherTab.sectionsApi.setChannelMuted.mockResolvedValueOnce(http(409, 'channel_archived'))
   buttonsByText(second, 'ミュート')[0]!.click()
   await settle()

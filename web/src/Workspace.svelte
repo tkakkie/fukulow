@@ -10,6 +10,7 @@
   import { formatQuotedMessage } from './message-quote'
   import { matchesPaletteQuoteView, type PaletteQuoteView } from './message-quote-composer'
   import { senderName } from './authors'
+  import { channelMuteError } from './channel-mute-error'
   import type { Channel, ChannelVisibility, DmDiscovery, Identity, Message, ReactionEmoji, SavedMessage } from './api'
   import type { ChannelCreationBlocked } from './channel-creation'
   import Logo from './Logo.svelte'
@@ -239,22 +240,22 @@
     return { channelId: id, muted: sectionsState.mutedChannelIds.has(id) }
   })
   const muteDisabled = $derived(Boolean(sectionsState?.writing || sectionsState?.reconnecting))
-  let muteRefused = $state(false)
+  let muteError = $state<string | undefined>()
 
   $effect(() => {
     // A refusal belongs to the current Organization and Channel.
     void session.sections
     void selected?.id
-    muteRefused = false
+    muteError = undefined
   })
 
   async function handleSetChannelMuted(channelId: string, muted: boolean) {
     const sections = session.sections
     if (!sections || channelMute?.channelId !== channelId || muteDisabled) return
-    muteRefused = false
+    muteError = undefined
     const result = await sections.setChannelMuted(channelId, muted)
     if (session.sections === sections && selected?.id === channelId) {
-      muteRefused = !result.ok
+      muteError = result.ok ? undefined : channelMuteError(result)
     }
   }
   const canDeleteAny = $derived(
@@ -1763,7 +1764,7 @@
       reconnecting={announcementView.reconnecting}
       channelListStatus={s.status}
       {panelOpen}
-      muteRefused={muteRefused && !panelOpen}
+      muteError={panelOpen ? undefined : muteError}
       {mainViewSelected}
       {awaitingInitialSenders}
       members={members?.state.members ?? []}
@@ -1871,7 +1872,7 @@
           {reactionRemoveDisabled}
           {selectedArchived}
           {archiveStatePending}
-          {muteRefused}
+          {muteError}
           mute={channelMute && { muted: channelMute.muted, disabled: muteDisabled }}
           onsetmute={channelMute ? (muted) => {
             if (channelMute) void handleSetChannelMuted(channelMute.channelId, muted)
