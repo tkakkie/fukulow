@@ -90,8 +90,11 @@ export async function replayer(input: { direct: URL; caddy: URL; cookie: string 
 
         // Caddy can finish writing the access log after the client has drained the response.
         const logSignal = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
+        const id = requests[0].timing?.requestId;
+        assert.ok(id, 'Caddy preflight response has no request id');
         let contents = await readFile(options.logPath, { encoding: 'utf8', signal: logSignal });
-        while (!contents.endsWith('\n')) {
+        // Wait for the preflight's own complete row, not just any complete line.
+        while (!contents.endsWith('\n') || !contents.includes(id)) {
           await delay(25, undefined, { signal: logSignal });
           contents = await readFile(options.logPath, { encoding: 'utf8', signal: logSignal });
         }
