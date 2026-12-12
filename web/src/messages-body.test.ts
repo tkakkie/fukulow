@@ -38,6 +38,12 @@ describe('message body validation', () => {
     expect(messageBodyError('a\udfffb')).not.toBeNull()
   })
 
+  it('reports NUL before a lone surrogate, and a lone surrogate before length', () => {
+    const tooLong = 'a'.repeat(MESSAGE_BODY_MAX + 1)
+    expect(messageBodyError(`${tooLong}\ud800\0`)).toMatch(/NUL/)
+    expect(messageBodyError(`${tooLong}\ud800`)).toBe('メッセージに使用できない文字が含まれています。')
+  })
+
   it('keeps draft text and skips HTTP when Composer validation fails, then clears on valid submit', async () => {
     const sendMessage = vi.fn<TimelineApi['sendMessage']>().mockImplementation(async (_channel, req) => ({
       ok: true,
