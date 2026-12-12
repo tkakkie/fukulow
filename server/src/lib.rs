@@ -16,6 +16,8 @@ mod static_assets;
 #[cfg(test)]
 mod pool_stats_tests;
 #[cfg(test)]
+mod server_timing_tests;
+#[cfg(test)]
 mod sql_fragment_tests;
 #[cfg(test)]
 mod test_support;
@@ -171,6 +173,7 @@ pub struct ServeOptions {
     pub(crate) delete_writes: bool,
     pub search_engine: messages::search::SearchEngine,
     pub allowed_host: AllowedHost,
+    pub measurement_server_timing: bool,
 }
 
 pub fn app(
@@ -182,6 +185,7 @@ pub fn app(
         delete_writes,
         search_engine,
         allowed_host,
+        measurement_server_timing,
     }: ServeOptions,
 ) -> Router {
     state.session_changes.set_activity(std::sync::Arc::new(
@@ -218,7 +222,7 @@ pub fn app(
     } else {
         axum::routing::post(messages::mutation_handlers::writes_disabled)
     };
-    attachments::handler::mount(Router::new(), state.attachment_uploads.is_some())
+    let router = attachments::handler::mount(Router::new(), state.attachment_uploads.is_some())
         .route("/api/v1/health", get(health::health))
         .route("/api/v1/ready", get(health::ready).with_state(readiness))
         .route("/api/v1/setup", get(auth::setup_status).post(auth::setup))
@@ -403,8 +407,34 @@ pub fn app(
             cookie_secure,
             security_headers::security_headers,
         ))
-        .layer(middleware::from_fn(observability::request))
-        .with_state(state)
+        .with_state(state);
+    if measurement_server_timing {
+        database::enable_checkout_timing();
+        router.layer(middleware::from_fn(timed_request))
+    } else {
+        router.layer(middleware::from_fn(observability::request))
+    }
+}
+
+async fn timed_request(request: axum::extract::Request, next: Next) -> axum::response::Response {
+    let started = std::time::Instant::now();
+    observability::observe_request(request, async move |request, request_id| {
+        let ((mut response, elapsed), checkouts) = database::measure_checkouts(request_id, async {
+            let response = next.run(request).await;
+            (response, started.elapsed())
+        })
+        .await;
+        observability::add_timing_headers(
+            &mut response,
+            request_id,
+            elapsed,
+            checkouts.wait,
+            checkouts.count,
+            checkouts.hold,
+        );
+        response
+    })
+    .await
 }
 
 pub(crate) async fn reject_new_requests(

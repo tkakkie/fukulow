@@ -5,10 +5,11 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { config, requestPath } from './plan.ts';
+import { channel, config, requestPath } from './plan.ts';
 import { gitFile, proxyFiles } from './check.ts';
 import { httpRead, openProxySession, proxyRead } from './http.ts';
 import { replayer, type StartProxy } from './replay.ts';
+import { annotateTimingProxy, type TimingProxyRecord } from './timing-proxy.ts';
 
 async function loopback(t: TestContext, handler: RequestListener) {
   const server = createServer(handler);
@@ -20,10 +21,13 @@ async function loopback(t: TestContext, handler: RequestListener) {
   return new URL(`http://localhost:${address.port}`);
 }
 
-async function pinnedProxy(t: TestContext): Promise<StartProxy> {
+async function pinnedProxy(t: TestContext, timing = false): Promise<StartProxy> {
   const directory = mkdtempSync(join(tmpdir(), 'fukulow-diag-unit-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  for (const file of proxyFiles) writeFileSync(join(directory, file), gitFile(`web/scripts/${file}`));
+  for (const file of proxyFiles) {
+    const source = gitFile(`web/scripts/${file}`);
+    writeFileSync(join(directory, file), timing && file === proxyFiles[0] ? annotateTimingProxy(source.toString()) : source);
+  }
   const { startStartupProxy } = await import(join(directory, proxyFiles[0])) as { startStartupProxy: StartProxy };
   return startStartupProxy;
 }
@@ -57,6 +61,67 @@ test('loopback fixture drains the same complete body direct and through the pinn
   assert.equal(capture.proxyRequests.length, 1);
   assert.equal(capture.proxyRequests[0].outcome, 'response');
   assert.ok((capture.proxyRequests[0].upstreamMs ?? 0) > 0);
+});
+
+test('timing replay collects the app id independently on each side of the pinned proxy', async (t) => {
+  const paths: string[] = [];
+  const ids = ['abcdef00-0000-4000-8000-000000000001', 'abcdef00-0000-4000-8000-000000000002'];
+  const origin = await loopback(t, (req, res) => {
+    paths.push(req.url ?? '');
+    res.writeHead(200, {
+      'x-fukulow-request-id': req.url === requestPath('root', 'L') ? ids[0] : ids[1],
+      'server-timing': 'app;dur=12.000, pool;dur=3.000;desc="2", hold;dur=7.000',
+      'set-cookie': 'unrelated=secret',
+    }).end('test payload');
+  });
+  const client = await replayer({ direct: origin, caddy: origin, cookie: 'fixture=only' },
+    'A', await pinnedProxy(t, true), AbortSignal.timeout(5000));
+  t.after(() => client.close());
+  const captured: TimingProxyRecord[] = [];
+  const requests = await client.replay({
+    arm: 'Aprime', route: 'root', target: 'caddy', drain: 'fast', mode: 'parallel', timing: 'on',
+  }, (rows) => captured.push(...rows));
+  assert.deepEqual(paths.sort(), [requestPath('root', 'L'), requestPath('root', 'T')].sort());
+  assert.deepEqual(requests.map((row) => row.timing?.requestId), ids);
+  assert.deepEqual(captured.map(({ requestId }) => requestId).sort(), ids);
+  assert.ok(captured.every((row) => row.timing && row.timing.upstreamMs > 0));
+  assert.equal(requests[0].timing?.app?.appMs, 12);
+  assert.doesNotMatch(JSON.stringify([requests, captured]), /unrelated|secret|fixture|payload/);
+});
+
+test('timing-on preflight requires the Caddy access-log row to parse and join', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'fukulow-diag-preflight-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const logPath = join(directory, 'caddy-timing.jsonl');
+  const id = 'abcdef00-0000-4000-8000-000000000001';
+  const timing = 'app;dur=12, pool;dur=3;desc="2", hold;dur=7';
+  const headers = { 'x-fukulow-request-id': id, 'server-timing': timing };
+  const direct = await loopback(t, (req, res) => {
+    res.writeHead(200, headers).end(JSON.stringify({
+      channel_list: { channels: Array(50).fill({}) },
+      timeline: req.url?.endsWith('?timeline=false') ? null : { channel_id: channel, page: {}, authors: [] },
+    }));
+  });
+  const body = 'startup payload';
+  const access = { request_id: id, server_timing: timing, status: 200, size: Buffer.byteLength(body),
+    duration: 20, upstream_latency_ms: '15.5', upstream_duration_ms: '18' };
+  let log: object = access;
+  const paths: string[] = [];
+  const caddy = await loopback(t, (req, res) => {
+    paths.push(req.url ?? '');
+    res.writeHead(200, headers).end(body);
+    writeFileSync(logPath, JSON.stringify(log) + '\n');
+  });
+  const client = await replayer({ direct, caddy, cookie: 'fixture=only' },
+    'A', await pinnedProxy(t, true), AbortSignal.timeout(5000));
+  t.after(() => client.close());
+  const preflight = () => client.preflight({ timing: 'on', logPath });
+  await preflight();
+  log = { ...access, size: 0 };
+  await assert.rejects(preflight(), /Caddy preflight request did not join/);
+  log = { ...access, resp_headers: {} };
+  await assert.rejects(preflight(), /Invalid Caddy preflight access-log schema/);
+  assert.deepEqual(paths, Array(3).fill(requestPath('root', 'startup')));
 });
 
 test('direct and replay reject a non-200 response or empty body', async (t) => {

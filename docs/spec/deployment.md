@@ -29,7 +29,7 @@ Standalone: set `FUKULOW_ADDR=127.0.0.1:8080`, `FUKULOW_HTTP_TRIAL=true` and `FU
 
 Errors name the setting and fix while hiding secrets and raw DB errors. Before upgrading, set a private random `FUKULOW_SETUP_TOKEN` if absent or empty. Standalone needs `DATABASE_URL` and `migrate roles` needs `POSTGRES_APP_PASSWORD`. Check the named URL's syntax, credentials and reachability. Unset `FUKULOW_RECEIPT_PURGE_DATABASE_URL` to reuse the app pool.
 
-Use the mode's bind, Host, cookie, Origin and proxy settings. The trial overlay sets `FUKULOW_HTTP_TRIAL_LOOPBACK_PUBLISH`. Pool, limiter, Search, `TOKIO_WORKER_THREADS` and `FUKULOW_MEASUREMENT_SNDBUF` errors list allowed values. `FUKULOW_REVOCATION_MEASUREMENT`, `FUKULOW_REVOCATION_TRACE_EVENTS` and `FUKULOW_RECEIPT_PURGE_MEASUREMENT` take 0 or 1. `FUKULOW_REVOCATION_TRACE_PATH` needs a new file in a writable directory.
+Use the mode's bind, Host, cookie, Origin and proxy settings. The trial overlay sets `FUKULOW_HTTP_TRIAL_LOOPBACK_PUBLISH`. `FUKULOW_REVOCATION_MEASUREMENT`, `FUKULOW_REVOCATION_TRACE_EVENTS` and `FUKULOW_RECEIPT_PURGE_MEASUREMENT` take 0 or 1. `FUKULOW_REVOCATION_TRACE_PATH` needs a new file in a writable directory. `FUKULOW_MEASUREMENT_SERVER_TIMING=on`, for test hosts only, adds `X-Fukulow-Request-Id` and `Server-Timing`; pool and hold exclude work spawned off the request task.
 
 ## Database deployment and upgrade (#194 B)
 - Require UTF-8 PostgreSQL 18.6–18.x, Unicode 16.0 and Search writer parity. Compose migrates as owner `fukulow` before app starts as `fukulow_app`.

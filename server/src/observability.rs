@@ -447,3 +447,6 @@ pub use watermark_timing::benchmark_stage;
 pub fn with_benchmark_subscriber<T>(body: impl FnOnce() -> T) -> T {
     tracing::subscriber::with_default(subscriber(std::io::sink, false, false), body)
 }
+
+mod response_timing;
+pub(crate) use response_timing::{add_timing_headers, observe_request};

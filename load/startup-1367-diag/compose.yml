@@ -3,6 +3,8 @@ services:
   app:
     image: ${DIAG_IMAGE:?}
     restart: "no"
+    environment:
+      FUKULOW_MEASUREMENT_SERVER_TIMING:
     ports: !override
       - "127.0.0.1::8080"
   migrate:
@@ -17,3 +19,6 @@ services:
     restart: "no"
     ports: !override
       - "127.0.0.1::443"
+    volumes:
+      - ${DIAG_CADDYFILE:-./deploy/Caddyfile}:/etc/caddy/Caddyfile:ro
+      - ${DIAG_CADDY_LOG_DIR:-caddy_data}:/diag-log
