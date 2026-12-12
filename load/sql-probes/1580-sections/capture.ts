@@ -12,8 +12,19 @@ type LoggedStatement = { sql: string; detail?: string; plan?: CapturedPlan };
 type Expected = { organization: string; member: string; revision: string; candidate: boolean };
 
 const contextSql = "SELECT set_config('fukulow.organization_id', $1, true)";
+const memberSql = 'SELECT id, membership_revision, role FROM users WHERE organization_id = $1 AND deactivated_at IS NULL AND id = $2 AND membership_revision = $3';
+const roleSql = `SELECT role FROM (${memberSql}) u`;
+const generationSql = 'SELECT generation FROM member_section_generations WHERE organization_id=$1 AND member_id=$2';
 const muteSql = 'SELECT channel_id FROM channel_mutes WHERE organization_id=$1 AND member_id=$2';
 const sectionSql = 'SELECT id, name FROM member_sections WHERE organization_id=$1 AND member_id=$2 ORDER BY position, id';
+const visibleSql = `SELECT c.id, p.section_id FROM (${memberSql}) u
+         JOIN channels c ON c.organization_id=$1 AND c.kind='channel'
+         LEFT JOIN LATERAL (
+             SELECT section_id, position FROM member_section_placements
+             WHERE organization_id=$1 AND member_id=$2 AND channel_id=c.id OFFSET 0
+         ) p ON true
+         WHERE ((c.kind='channel' AND c.visibility = 'public' AND u.role IN ('owner','admin','member')) OR (u.role IN ('owner','admin','member','guest') AND EXISTS (SELECT 1 FROM channel_members cm WHERE cm.organization_id = c.organization_id AND cm.channel_id = c.id AND cm.member_id = u.id AND cm.membership_revision = u.membership_revision AND (c.kind='channel' OR u.id IN(c.lower_member_id,c.higher_member_id))))) AND c.archived_at IS NULL
+         ORDER BY p.position NULLS LAST, CASE WHEN p.position IS NULL THEN lower(c.name COLLATE "C") END, c.id`;
 
 function layoutTransactions(log: string) {
   const active = new Map<string, LoggedStatement[]>();
@@ -31,6 +42,7 @@ function layoutTransactions(log: string) {
     if (sql) {
       transaction.push({ sql, detail });
       if (sql === rollback || sql === 'COMMIT') {
+        // Authentication also opens a read-only snapshot for the Member lookup.
         if (transaction.some(statement => statement.sql === sectionSql)) layouts.push(transaction);
         active.delete(session);
       }
@@ -55,22 +67,21 @@ export function parseCapture(log: string, { organization, member, revision, cand
   const orgMember = [organization, member];
   const memberBind = [...orgMember, revision];
   const expected = [
-    { matches: (sql: string) => sql === contextSql, args: [organization] },
-    { matches: (sql: string) => sql.startsWith('SELECT role FROM (SELECT id, membership_revision, role FROM users '), args: memberBind },
-    { matches: (sql: string) => sql === 'SELECT generation FROM member_section_generations WHERE organization_id=$1 AND member_id=$2', args: orgMember },
-    { matches: (sql: string) => sql === sectionSql, args: orgMember },
-    ...(candidate ? [{ matches: (sql: string) => sql === muteSql, args: orgMember }] : []),
-    { matches: (sql: string) => sql.startsWith('SELECT c.id, p.section_id FROM (') &&
-      sql.includes('FROM member_section_placements') && sql.includes('ORDER BY p.position NULLS LAST'), args: memberBind },
+    { sql: contextSql, args: [organization] },
+    { sql: roleSql, args: memberBind },
+    { sql: generationSql, args: orgMember },
+    { sql: sectionSql, args: orgMember },
+    ...(candidate ? [{ sql: muteSql, args: orgMember }] : []),
+    { sql: visibleSql, args: memberBind },
   ];
   if (layout.at(-1)?.sql !== rollback || statements.length !== expected.length)
     throw new Error('Layout snapshot is incomplete or does not end in ROLLBACK');
   return {
     begin: layout[0].sql, rollback: layout[layout.length - 1].sql,
     queries: statements.map(({ sql, detail, plan }, i) => {
-      const { matches, args } = expected[i];
+      const { sql: expectedSql, args } = expected[i];
       const parameters = args.map((arg, j) => `$${j + 1} = '${arg}'`).join(', ');
-      if (!matches(sql) || detail !== 'parameters: ' + parameters || !plan?.Plan || plan['Query Parameters'] !== parameters)
+      if (sql !== expectedSql || detail !== 'Parameters: ' + parameters || !plan?.Plan?.['Node Type'] || plan['Query Parameters'] !== parameters)
         throw new Error('Layout statement, parameters or auto_explain plan differs at statement ' + (i + 1));
       return { sql, args, plan };
     }),
