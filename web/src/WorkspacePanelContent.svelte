@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ChannelMuteError from './ChannelMuteError.svelte'
   import type { Channel, DmDiscovery, Member, Message, ReactionEmoji } from './api'
   import type { MessageEditAdapter } from './message-edit.svelte'
   import type { ReactionsAdapter } from './reactions.svelte'
@@ -53,6 +54,9 @@
     reactionRemoveDisabled,
     selectedArchived = false,
     archiveStatePending = false,
+    muteError,
+    mute,
+    onsetmute,
     members = [],
     resolveSenderName,
     resolveMentionName,
@@ -111,6 +115,9 @@
     reactionRemoveDisabled?: boolean
     selectedArchived?: boolean
     archiveStatePending?: boolean
+    muteError?: string
+    mute?: { muted: boolean; disabled: boolean }
+    onsetmute?: (muted: boolean) => void
     members?: Member[]
     resolveSenderName?: (senderId: string) => string
     resolveMentionName?: MentionName
@@ -141,6 +148,10 @@
 
   const channelUnavailable = $derived(organizationUnavailable || currentTimelineUnavailable)
 </script>
+
+{#if muteError}
+  <ChannelMuteError message={muteError} />
+{/if}
 
 {#if mode === 'reply'}
   {#if currentReplies && currentChannel && selected && activeReplyMessageId}
@@ -227,6 +238,8 @@
       channel={selected}
       unavailable={channelUnavailable}
       pending={archiveStatePending}
+      {mute}
+      {onsetmute}
       {onrename}
       {onarchive}
       {onrestore}

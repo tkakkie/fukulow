@@ -182,7 +182,7 @@ test('Organization switch shows only that Organization list in 保存済み', as
     const path = new URL(route.request().url()).pathname
     if (path.endsWith('/me')) return route.fulfill({ json: { ...member, organization: otherOrganization } })
     if (path.endsWith('/me/sections')) return route.fulfill({
-      json: { generation: '0', sections: [], other_channel_ids: [] } satisfies components['schemas']['SectionLayout'],
+      json: { generation: '0', sections: [], muted_channel_ids: [], other_channel_ids: [] } satisfies components['schemas']['SectionLayout'],
     })
     if (path.endsWith('/startup')) return route.fulfill({
       json: { channel_list: otherChannels, timeline: null } satisfies components['schemas']['StartupResponse'],

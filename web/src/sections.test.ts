@@ -22,7 +22,7 @@ afterEach(() => {
 
 it('intersects complete snapshots by id and preserves section and Other Channels order', async () => {
   const db = database()
-  db.layout = { generation: '0', sections: [], other_channel_ids: ['A', 'z', 'Á', 'á'] }
+  db.layout = { generation: '0', sections: [], muted_channel_ids: [], other_channel_ids: ['A', 'z', 'Á', 'á'] }
   db.rows = [row('A'), row('z'), row('Á'), row('á')]
   const c = await boot(db)
   expect(c.groups()).toEqual([[null, ['A', 'z', 'Á', 'á']]])
@@ -32,7 +32,7 @@ it('intersects complete snapshots by id and preserves section and Other Channels
       { id: 'second', name: 'Duplicate', channel_ids: ['hidden', 'z', 'A'] },
       { id: 'first', name: 'Duplicate', channel_ids: [] },
     ],
-    other_channel_ids: ['archived', 'á', 'Á'],
+    muted_channel_ids: [], other_channel_ids: ['archived', 'á', 'Á'],
   }
   db.rows = [row('A', { name: 'Current name' }), row('list-only'), row('z'), row('Á'), row('á'), row('archived', { archived: true })]
   c.event({ type: 'channel_list_changed' })
@@ -40,7 +40,7 @@ it('intersects complete snapshots by id and preserves section and Other Channels
   expect(c.groups()).toEqual([['second', ['z', 'A']], ['first', []], [null, ['á', 'Á']]])
   expect(c.sections.get().groups[0]).toMatchObject({ name: 'Duplicate', channels: [{ id: 'z' }, { id: 'A', name: 'Current name' }] })
   expect(JSON.stringify(c.sections.get())).not.toMatch(/"id":"(hidden|archived|list-only)"/)
-  db.layout = { generation: '2', sections: [], other_channel_ids: ['z', 'A', 'Á', 'á'] }
+  db.layout = { generation: '2', sections: [], muted_channel_ids: [], other_channel_ids: ['z', 'A', 'Á', 'á'] }
   c.event({ type: 'sections_changed', generation: '2' })
   await advance()
   expect(c.groups()).toEqual([[null, ['z', 'A', 'Á', 'á']]])
@@ -156,7 +156,7 @@ it('Channel creation refetches only the Channel list and sections layout', async
   c.getLayout.mockClear()
   c.list.mockClear()
   c.db.rows = [row('A'), row('new')]
-  c.db.layout = { ...c.db.layout, other_channel_ids: ['new'] }
+  c.db.layout = { ...c.db.layout, muted_channel_ids: [], other_channel_ids: ['new'] }
   await expect(c.session.channels.create({ name: 'new', visibility: 'public' })).resolves.toMatchObject({ channel: { id: 'new' } })
   expect(c.session.channels.authorizedList.get().current).toBe(false)
   expect(c.groups()).toEqual([['S', ['A']], [null, []]])
@@ -333,7 +333,7 @@ it('refreshes after unknown outcomes and order conflicts without retrying defini
   await advance()
   expect(c.getLayout).not.toHaveBeenCalled()
   c.sectionsApi.delete.mockResolvedValueOnce(network)
-  c.db.layout = { generation: '2', sections: [], other_channel_ids: ['A'] }
+  c.db.layout = { generation: '2', sections: [], muted_channel_ids: [], other_channel_ids: ['A'] }
   await expect(c.sections.delete('S')).resolves.toEqual(network)
   await expect(c.sections.delete('S')).resolves.toMatchObject({ kind: 'reconciling' })
   await advance()

@@ -12,7 +12,7 @@ async fn layout_lifecycle(pool: PgPool) {
     let lower = f.channel("ä", "public").await;
     assert_eq!(
         f.get(SECTIONS).await,
-        json!({"generation":"0","sections":[],"other_channel_ids":[a,z,accented,lower]})
+        json!({"generation":"0","sections":[],"muted_channel_ids":[],"other_channel_ids":[a,z,accented,lower]})
     );
     let no_op = f
         .send("PUT", &placement_path(z), json!({"section_id":null}))
@@ -115,7 +115,7 @@ async fn layout_lifecycle(pool: PgPool) {
     let deleted = f.get(SECTIONS).await;
     assert_eq!(
         deleted,
-        json!({"generation":"10","sections":[{"id":second,"name":"Same　name","channel_ids":[]}],"other_channel_ids":[z,a,accented,lower]})
+        json!({"generation":"10","sections":[{"id":second,"name":"Same　name","channel_ids":[]}],"muted_channel_ids":[],"other_channel_ids":[z,a,accented,lower]})
     );
     denied(
         f.send("POST", SECTIONS, json!({"id":first,"name":"Same　name"}))
@@ -497,7 +497,7 @@ async fn full_channel_order_accepts_twenty_thousand_ids(pool: PgPool) {
         .await;
     assert_eq!(
         f.get(SECTIONS).await,
-        json!({"generation":"1","sections":[],"other_channel_ids":ids})
+        json!({"generation":"1","sections":[],"muted_channel_ids":[],"other_channel_ids":ids})
     );
 
     let late = f.channel("Aardvark", "public").await;
@@ -520,6 +520,6 @@ async fn full_channel_order_accepts_twenty_thousand_ids(pool: PgPool) {
     assert_eq!(f.get(SECTIONS).await, before);
     assert_eq!(
         before,
-        json!({"generation":"1","sections":[],"other_channel_ids":ids})
+        json!({"generation":"1","sections":[],"muted_channel_ids":[],"other_channel_ids":ids})
     );
 }

@@ -88,7 +88,7 @@ describe('Channel read-reason instrumentation regressions (#983)', () => {
         const archived = url.searchParams.get('archived') === 'true'
         return json({ history_generation: GEN, channels: [channelRow(archived ? ARCHIVED : CHANNEL, archived)] })
       }
-      return json({ history_generation: GEN, channels: [], dms: [], next_cursor: null, sections: [], other_channel_ids: [], generation: '1', caught_up: true })
+      return json({ history_generation: GEN, channels: [], dms: [], next_cursor: null, sections: [], muted_channel_ids: [], other_channel_ids: [], generation: '1', caught_up: true })
     }))
 
     const session = createSession({ selfId: SELF, organizationId: ORG, onEnded: () => {} })

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ChannelMuteError from './ChannelMuteError.svelte'
   import type { Channel, DmDiscovery, Member, Message, ReactionEmoji, SavedMessage, SearchHit } from './api'
   import type { MessageEditAdapter } from './message-edit.svelte'
   import type { ReactionsAdapter } from './reactions.svelte'
@@ -67,6 +68,7 @@
     reconnecting = false,
     channelListStatus,
     panelOpen = false,
+    muteError,
     mainViewSelected = true,
     awaitingInitialSenders = false,
     members = [],
@@ -151,6 +153,7 @@
     reconnecting?: boolean
     channelListStatus: 'loading' | 'ready' | 'error'
     panelOpen?: boolean
+    muteError?: string
     mainViewSelected?: boolean
     awaitingInitialSenders?: boolean
     members?: readonly Member[]
@@ -303,6 +306,9 @@
       {/if}
     </div>
   </div>
+  {#if muteError}
+    <ChannelMuteError message={muteError} />
+  {/if}
 </header>
 
 {#if searchOpen && searchState && onopensearchresult && onloadmoresearch && onretrysearch}

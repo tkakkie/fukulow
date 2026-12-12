@@ -10,6 +10,7 @@
   import { formatQuotedMessage } from './message-quote'
   import { matchesPaletteQuoteView, type PaletteQuoteView } from './message-quote-composer'
   import { senderName } from './authors'
+  import { channelMuteError } from './channel-mute-error'
   import type { Channel, ChannelVisibility, DmDiscovery, Identity, Message, ReactionEmoji, SavedMessage } from './api'
   import type { ChannelCreationBlocked } from './channel-creation'
   import Logo from './Logo.svelte'
@@ -240,6 +241,32 @@
       : '',
   )
   const organizationUnavailable = $derived(session.sync.unavailable)
+  const channelMute = $derived.by(() => {
+    const id = selected?.id
+    if (selected?.kind !== 'channel' || !id || selectedArchived || archiveStatePending ||
+        organizationUnavailable || currentChannel?.revoked || currentTimeline?.status === 'unavailable' ||
+        !sectionsState?.groups.some(group => group.channels.some(channel => channel.id === id))) return
+    return { channelId: id, muted: sectionsState.mutedChannelIds.has(id) }
+  })
+  const muteDisabled = $derived(Boolean(sectionsState?.writing || sectionsState?.reconnecting))
+  let muteError = $state<string | undefined>()
+
+  $effect(() => {
+    // A mute error belongs to the current Organization and Channel.
+    void session.sections
+    void selected?.id
+    muteError = undefined
+  })
+
+  async function handleSetChannelMuted(channelId: string, muted: boolean) {
+    const sections = session.sections
+    if (!sections || channelMute?.channelId !== channelId || muteDisabled) return
+    muteError = undefined
+    const result = await sections.setChannelMuted(channelId, muted)
+    if (session.sections === sections && selected?.id === channelId) {
+      muteError = result.ok ? undefined : channelMuteError(result)
+    }
+  }
   const canDeleteAny = $derived(
     canDeleteAnyMessage({
       channel: selected,
@@ -1449,6 +1476,8 @@
       ...(includeUnread
         ? {
             channelUnreadCounts: captureChannelUnreadCounts(),
+            channelMentionUnreadCount,
+            mutedChannelIds: sectionsState?.mutedChannelIds,
             topicUnreadCounts: selectedChannelUnreadState?.topics,
           }
         : {}),
@@ -1472,6 +1501,9 @@
       currentTopics: currentTopicsState?.topics,
       dmRows: dmState?.rows,
       channelUnreadCounts: captureChannelUnreadCounts(),
+      channelMentionUnreadCount,
+      mutedChannelIds: sectionsState?.mutedChannelIds,
+      channelMute: muteDisabled ? undefined : channelMute,
       topicUnreadCounts: selectedChannelUnreadState?.topics,
       canOpenSaved: Boolean(currentOrganizationId && !organizationUnavailable && session.savedMessages),
       canTogglePanel: canTogglePanel(),
@@ -1487,6 +1519,7 @@
     openPalette: () => openPalette(null),
     closePalette,
     openSaved: handleOpenSaved,
+    setChannelMuted: (channelId, muted) => { void handleSetChannelMuted(channelId, muted) },
     openShortcuts: () => { shortcutListOpen = true },
     copyMessageLink: () => {
       const target = paletteFocusedMessage
@@ -1519,6 +1552,10 @@
     const returnTarget = paletteReturnFocusTarget
     dispatchWorkspacePaletteCommand(command, snapshot, {
       ...commandActions,
+      setChannelMuted: (channelId, muted) => {
+        if (returnTarget) focusIfVisible(returnTarget)
+        void handleSetChannelMuted(channelId, muted)
+      },
       copyMessageLink: () => {
         if (!focused) return
         void handleCopyMessageLink(focused.channelId, focused.message, returnTarget instanceof HTMLElement ? returnTarget : null)
@@ -1740,6 +1777,7 @@
       reconnecting={announcementView.reconnecting}
       channelListStatus={s.status}
       {panelOpen}
+      muteError={panelOpen ? undefined : muteError}
       {mainViewSelected}
       {awaitingInitialSenders}
       members={members?.state.members ?? []}
@@ -1861,6 +1899,11 @@
           {reactionRemoveDisabled}
           {selectedArchived}
           {archiveStatePending}
+          {muteError}
+          mute={channelMute && { muted: channelMute.muted, disabled: muteDisabled }}
+          onsetmute={channelMute ? (muted) => {
+            if (channelMute) void handleSetChannelMuted(channelMute.channelId, muted)
+          } : undefined}
           members={members?.state.members ?? []}
           resolveSenderName={resolveSender}
           {resolveMentionName}
