@@ -22,27 +22,27 @@ export type Evidence = {
   errors: string[]; claimed: boolean; released: boolean; placement: boolean; frequency: boolean; cleaned: boolean;
 };
 
-const finite = (n: number | null | undefined) => n != null && Number.isFinite(n) && n >= 0;
+export const finite = (n: number | null | undefined) => n != null && Number.isFinite(n) && n >= 0;
 const positive = (n: number | null | undefined) => finite(n) && n! > 0;
-const validLatency = (value: Latency | null) =>
+export const validLatency = (value: Latency | null) =>
   value !== null && finite(value.p50) && finite(value.p95) && finite(value.p99);
-const expectedMembers = selectMembers(clients[3]).map(member => member.memberId);
-const sameMembers = (actual: readonly string[], expected: readonly string[]) =>
+export const expectedMembers = selectMembers(clients[3]).map(member => member.memberId);
+export const sameMembers = (actual: readonly string[], expected: readonly string[]) =>
   actual.length === expected.length && expected.every((id, i) => actual[i] === id);
 const median = (values: number[]) => {
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.floor(sorted.length / 2)];
 };
 
-function inspectMeasurement(m: Measurement, variant: Variant, plan: ReturnType<typeof workload>, invalid: string[], fails: string[]) {
-  const before = invalid.length;
-  const { serial, levels } = m.sql;
-  if (serial.plainSamples.length !== plan.sqlPairs || serial.explainSamples.length !== plan.sqlPairs ||
-      ![...serial.plainSamples, ...serial.explainSamples].every(finite) ||
-      ![serial.plain, serial.explain, serial.execution].every(validLatency))
-    invalid.push(variant + ' SQL serial samples missing or unusable');
+export type MetricMeasurement<T = BodyEvidence> = {
+  sql: { serial: { plain: Latency }; levels: Bench[] };
+  http: { serial: HttpResult<T>; levels: HttpResult<T>[] };
+};
+
+export function inspectWindows(m: MetricMeasurement<unknown>, variant: Variant, plan: ReturnType<typeof workload>, invalid: string[]) {
   const base = variant === 'base';
-  if (base && !positive(serial.plain.p50)) invalid.push('Base SQL serial timing cannot be used as a ratio denominator');
+  if (base && !positive(m.sql.serial.plain.p50)) invalid.push('Base SQL serial timing cannot be used as a ratio denominator');
+  const { levels } = m.sql;
   if (levels.length !== clients.length || clients.some((level, i) => {
     const row = levels[i];
     return !row || row.clients !== level || row.seconds !== plan.seconds || !Number.isSafeInteger(row.transactions) || row.transactions < 1 ||
@@ -59,7 +59,17 @@ function inspectMeasurement(m: Measurement, variant: Variant, plan: ReturnType<t
       row.sampleCount < 1 || row.warmupCount !== 0 || !validLatency(row.latency) ||
       !(base ? positive(row.tps) && positive(row.latency?.p95) : finite(row.tps));
   })) invalid.push(variant + ' HTTP level or latency samples missing or unusable');
+}
 
+function inspectMeasurement(m: Measurement, variant: Variant, plan: ReturnType<typeof workload>, invalid: string[], fails: string[]) {
+  const before = invalid.length;
+  const { serial } = m.sql;
+  if (serial.plainSamples.length !== plan.sqlPairs || serial.explainSamples.length !== plan.sqlPairs ||
+      ![...serial.plainSamples, ...serial.explainSamples].every(finite) ||
+      ![serial.plain, serial.explain, serial.execution].every(validLatency))
+    invalid.push(variant + ' SQL serial samples missing or unusable');
+  inspectWindows(m, variant, plan, invalid);
+  const base = variant === 'base', { serial: hs, levels: hl } = m.http;
   const comparable = invalid.length === before;
   if (!m.roleChecked) invalid.push(variant + ' role or RLS check failed');
   const badCapture = !is2xx(m.capture.sample[0]) || m.capture.sample[3];
@@ -96,7 +106,7 @@ function inspectMeasurement(m: Measurement, variant: Variant, plan: ReturnType<t
   return { bodies, comparable };
 }
 
-function ratios(baseline: Measurement, candidate: Measurement) {
+export function ratios(baseline: MetricMeasurement<unknown>, candidate: MetricMeasurement<unknown>) {
   return {
     serial: {
       httpP50: candidate.http.serial.latency!.p50 / baseline.http.serial.latency!.p50,
@@ -146,7 +156,7 @@ export function inspectPair(pair: Arm[], expected: readonly string[], evidence: 
   return { invalid, fails, ratios: base && W0 && W1 ? { W0: ratios(base, W0), W1: ratios(base, W1) } : undefined };
 }
 
-function aggregate(pairs: ReturnType<typeof ratios>[]) {
+export function aggregate(pairs: ReturnType<typeof ratios>[]) {
   const lane = (name: 'http' | 'pgbench') => clients.map((level, i) => ({
     clients: level,
     tps: median(pairs.map(r => r[name][i].tps)),
@@ -159,8 +169,8 @@ function aggregate(pairs: ReturnType<typeof ratios>[]) {
   };
 }
 
-export function judge(evidence: Evidence) {
-  const invalid = [...evidence.errors], fails: string[] = [];
+export function runInvalid(evidence: Omit<Evidence, 'pairs'> & { pairs: unknown[][] }) {
+  const invalid = [...evidence.errors];
   const expected = order(evidence.mode);
   if (evidence.pairs.length !== expected.length) invalid.push('Pair missing or unexpected');
   if (!evidence.cleaned) invalid.push('Containers left or cleanup unconfirmed');
@@ -169,6 +179,12 @@ export function judge(evidence: Evidence) {
     if (!evidence.placement) invalid.push('#796 placement check failed');
     if (!evidence.frequency) invalid.push('#796 frequency check failed');
   }
+  return invalid;
+}
+
+export function judge(evidence: Evidence) {
+  const invalid = runInvalid(evidence), fails: string[] = [];
+  const expected = order(evidence.mode);
   const pairs = expected.map((arms, i) => {
     const result = inspectPair(evidence.pairs[i] ?? [], arms, evidence);
     invalid.push(...result.invalid.map(reason => 'Pair ' + (i + 1) + ' ' + reason));

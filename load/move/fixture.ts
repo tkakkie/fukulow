@@ -31,9 +31,9 @@ export type Fixture = {
 export type Seeded = { data: Fixture; tokens: string[] };
 
 export async function buildFixture(stack: FixtureStack, p: Plan, step: Step,
-  memberIds?: { reader: string; members: readonly string[] }): Promise<Seeded & { password: string }> {
+  memberIds?: { reader: string; members: readonly string[]; channels?: readonly string[] }): Promise<Seeded & { password: string }> {
   // The reader Account has a different Member identity in each Organization.
-  const seeded = await seed(stack, { members: p.members - 2, channels: p.channels, memberIds: memberIds?.members });
+  const seeded = await seed(stack, { members: p.members - 2, channels: p.channels, memberIds: memberIds?.members, channelIds: memberIds?.channels });
   const org = checked(seeded.organization), otherOrganization = checked(seeded.otherOrganization);
   const channels = seeded.channels.map(checked);
   const reader = checked(stack.sql(`INSERT INTO users (organization_id, id, account_id, name, role)

@@ -16,33 +16,41 @@ import { sqlLane } from './sql-lane.ts';
 import type { prepareSources } from './sources.ts';
 
 type ArmSource = ReturnType<typeof prepareSources>['arms']['base'];
-export async function measureArm(o: {
+export type ArmOptions = {
   kind: Arm['kind']; source: ArmSource; image: { id: string; revision: string }; pgImage: string; pgId: string;
   nodeId?: string; dir: string; scratch: string; project: string; scope: string; smoke: boolean; workload: Workload;
   signal: AbortSignal; guard: (project?: string) => void; measure: (dir: string) => Measure;
-}): Promise<Arm> {
+};
+
+export async function startArm(o: ArmOptions, probe = '1579') {
   const placement = o.smoke ? undefined : movePlacement('linux', join(o.dir, 'placement.json'));
   const { burst, refill } = plan(o.smoke);
+  const stack = await startStack({ id: 'db', project: o.project, source: o.source.source, image: o.source.tag,
+    privateDir: o.scratch, burst, refill, labels: { ['io.fukulow.' + probe]: o.project }, port: '0',
+    ubuntu: placement, dbOptions: logOptions });
+  const image = (container: string) => docker('inspect', '--format', '{{.Image}}', container);
+  const verifyImages = (app: string) => {
+    if (image(app) !== o.image.id || image(stack.dc('ps', '--all', '-q', 'migrate')) !== o.image.id || image(stack.db) !== o.pgId)
+      throw new Error('Running image differs from preflight image pin');
+    placement?.verify(app, 'server');
+  };
+  verifyImages(stack.app);
+  const startApp = () => {
+    stack.dc('up', '-d', '--wait', '--wait-timeout', '90', '--no-build', '--no-deps', '--pull', 'never', 'app');
+    verifyImages(stack.dc('ps', '-q', 'app'));
+  };
+  return { stack, startApp, placement };
+}
+
+export async function measureArm(o: ArmOptions): Promise<Arm> {
   let stage = 'stack launch';
   try {
-    const stack = await startStack({ id: 'db', project: o.project, source: o.source.source, image: o.source.tag, privateDir: o.scratch,
-      burst, refill, labels: { 'io.fukulow.1579': o.project }, port: '0', ubuntu: placement, dbOptions: logOptions });
-    const image = (container: string) => docker('inspect', '--format', '{{.Image}}', container);
-    const verifyImages = (app: string) => {
-      if (image(app) !== o.image.id || image(stack.dc('ps', '--all', '-q', 'migrate')) !== o.image.id || image(stack.db) !== o.pgId)
-        throw new Error('Running image differs from preflight image pin');
-      placement?.verify(app, 'server');
-    };
-    verifyImages(stack.app);
+    const { stack, startApp, placement } = await startArm(o);
     stage = 'D fixture seed';
     const { data, members, evidence } = await seedList(stack, o.smoke, o.workload);
     const result: Arm = { kind: o.kind, sha: o.source.sha, revision: o.image.revision, imageId: o.image.id,
       loadSha256: o.source.loadSha256, fixture: evidence, measurements: {} };
     files(o.dir).json('fixture.json', evidence);
-    const startApp = () => {
-      stack.dc('up', '-d', '--wait', '--wait-timeout', '90', '--no-build', '--no-deps', '--pull', 'never', 'app');
-      verifyImages(stack.dc('ps', '-q', 'app'));
-    };
     const listUrl = () => 'http://' + stack.dc('port', 'app', '8080') + '/api/v1/orgs/' + data.organization + '/channels';
     if (o.kind === 'candidate') checkDescriptions(stack, false);
     const variants = o.kind === 'candidate' ? ['W0', 'W1'] as const : ['base'] as const;

@@ -4,21 +4,36 @@ import { platform, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { docker } from '../../slice5/stack.ts';
 import { captureErrorDetail } from '../519-unread-counts/counts-explain-error.ts';
-import { measureArm } from './arm.ts';
+import { measureArm, type ArmOptions } from './arm.ts';
 import { claimHost, cleanup, idleContainers, idleWorkers, ubuntuHost, unmeasured } from './host.ts';
-import { inspectPair, judge, type Evidence } from './judge.ts';
+import { inspectPair, judge, type Arm, type Evidence } from './judge.ts';
 import { options, order, usage, workload, type Options } from './options.ts';
 import { files, summary } from './report.ts';
 import { appImage, checkRunsDir, imageId, nodeImage, prepareSources } from './sources.ts';
 
-async function run(o: Options) {
+export type RunEvidence<A> = Omit<Evidence, 'pairs'> & { pairs: A[][] };
+
+type PairedOptions = Omit<Options, 'base' | 'candidate'>;
+type RunConfig<A, R extends { verdict: string; invalid: string[] }> = {
+  probe: string; hostLabel: string; hostProbe: string;
+  resolveArms: () => Pick<Options, 'base' | 'candidate'>;
+  order: typeof order; workload: typeof workload;
+  measureArm: (options: ArmOptions) => Promise<A>;
+  inspectPair: (pair: A[], sequence: readonly string[], evidence: RunEvidence<A>) => { invalid: string[] };
+  judge: (evidence: RunEvidence<A>) => R;
+  summary: (evidence: RunEvidence<A>, result: R) => string;
+  provenance?: (evidence: RunEvidence<A>) => object;
+  verifyProvenance?: () => void;
+};
+
+export async function runPaired<A, R extends { verdict: string; invalid: string[] }>(o: PairedOptions, config: RunConfig<A, R>) {
   checkRunsDir(o.runsDir);
-  const id = randomUUID(), dir = join(o.runsDir, '1579-' + o.mode + '-' + id);
+  const id = randomUUID(), dir = join(o.runsDir, config.probe + '-' + o.mode + '-' + id);
   mkdirSync(dir, { mode: 0o700 });
   const artifacts = files(dir), smoke = o.mode === 'smoke', scope = o.mode === 'formal' ? 'FORMAL' : 'NOT EVIDENCE';
-  const evidence: Evidence = { mode: o.mode, base: o.base, candidate: o.candidate, pairs: [], errors: [],
+  const evidence: RunEvidence<A> = { mode: o.mode, base: '', candidate: '', pairs: [], errors: [],
     claimed: false, released: false, placement: false, frequency: false, cleaned: false };
-  const plan = workload(o.mode);
+  const plan = config.workload(o.mode);
   console.log(scope + ' · ' + dir);
   const abort = new AbortController();
   const stop = () => abort.abort();
@@ -36,35 +51,36 @@ async function run(o: Options) {
     if (rows.some(row => !project || row.split(' ')[1] !== project)) throw new Error('Other Docker containers are running');
   };
   try {
+    Object.assign(evidence, config.resolveArms());
     if (platform() !== (smoke ? 'darwin' : 'linux')) throw new Error(smoke ? 'Smoke requires macOS' : 'Measurement requires Ubuntu');
     if (!smoke) {
-      claim = claimHost(o.runsDir, id);
+      claim = claimHost(o.runsDir, id, config.hostLabel, config.hostProbe);
       evidence.claimed = true;
       idleContainers();
       guard();
       host = await ubuntuHost(dir, id, o.helper!, artifacts, abort.signal);
     }
-    scratch = mkdtempSync(join(smoke ? '/private/tmp' : realpathSync(tmpdir()), 'fk1579-'));
-    const sources = prepareSources(o, scratch, false);
+    scratch = mkdtempSync(join(smoke ? '/private/tmp' : realpathSync(tmpdir()), 'fk' + config.probe + '-'));
+    const sources = prepareSources({ ...o, base: evidence.base, candidate: evidence.candidate }, scratch, false, config.probe);
     evidence.loadSha256 = sources.loadSha256;
-    const image = { base: appImage(sources.arms.base), candidate: appImage(sources.arms.candidate) };
+    const image = { base: appImage(sources.arms.base, config.probe), candidate: appImage(sources.arms.candidate, config.probe) };
     const postgresId = imageId(sources.pgImage), httpClientId = smoke ? undefined : imageId(nodeImage);
     // PostgreSQL is referenced by its digest in compose. Clients may use the immutable image ID directly.
-    sourceRecord = { ...sources, image, postgresId, httpClientId, node: process.version };
+    sourceRecord = { ...sources, image, postgresId, httpClientId, node: process.version, ...config.provenance?.(evidence) };
     artifacts.json('sources.json', sourceRecord);
-    for (const [index, sequence] of order(o.mode).entries()) {
-      const pair: Evidence['pairs'][number] = [];
+    for (const [index, sequence] of config.order(o.mode).entries()) {
+      const pair: A[] = [];
       evidence.pairs.push(pair);
       for (const kind of sequence) {
         guard();
         const armName = 'pair-' + (index + 1) + '-' + kind;
-        const armDir = join(dir, armName), armScratch = join(scratch, armName), project = 'fk1579-' + id + '-' + armName;
+        const armDir = join(dir, armName), armScratch = join(scratch, armName), project = 'fk' + config.probe + '-' + id + '-' + armName;
         mkdirSync(armDir, { mode: 0o700 });
         mkdirSync(armScratch, { mode: 0o700 });
         console.log(scope + ' · ' + armName);
         startedArms = true;
         try {
-          const arm = await measureArm({ kind, source: sources.arms[kind], image: image[kind],
+          const arm = await config.measureArm({ kind, source: sources.arms[kind], image: image[kind],
             pgImage: postgresId, pgId: postgresId, nodeId: httpClientId, dir: armDir, scratch: armScratch, project,
             scope, smoke, workload: plan, signal: abort.signal, guard,
             measure: path => host?.measure(files(path)) ?? unmeasured });
@@ -78,10 +94,11 @@ async function run(o: Options) {
         }
         if (!clean) throw new Error('Arm teardown failed');
       }
-      const checked = inspectPair(pair, sequence, evidence);
+      const checked = config.inspectPair(pair, sequence, evidence);
       if (checked.invalid.length) break;
     }
     guard();
+    config.verifyProvenance?.();
     evidence.placement = !smoke;
   } catch (error) {
     evidence.errors.push(captureErrorDetail(error));
@@ -105,12 +122,21 @@ async function run(o: Options) {
     process.off('SIGTERM', stop);
     process.off('SIGINT', stop);
   }
-  const result = judge(evidence);
+  const result = config.judge(evidence);
   artifacts.json('results.json', { ...evidence, session: id, sources: sourceRecord, plan, result });
-  artifacts.text('summary.md', summary(evidence, result));
+  artifacts.text('summary.md', config.summary(evidence, result));
   console.log(result.verdict + (result.invalid.length ? ' · ' + result.invalid.join(' · ') : ''));
   if (result.invalid.length) process.exitCode = 1;
 }
 
-if (process.argv.slice(2).includes('--help')) console.log('run.ts ' + usage);
-else await run(options(process.argv.slice(2)));
+if (import.meta.main) {
+  if (process.argv.slice(2).includes('--help')) console.log('run.ts ' + usage);
+  else {
+    const o = options(process.argv.slice(2));
+    await runPaired<Arm, ReturnType<typeof judge>>(o, {
+      probe: '1579', hostLabel: 'channel-list', hostProbe: '1579-channel-list',
+      resolveArms: () => ({ base: o.base, candidate: o.candidate }),
+      order, workload, measureArm, inspectPair, judge, summary,
+    });
+  }
+}

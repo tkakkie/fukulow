@@ -26,19 +26,24 @@ export async function getList(reader: Pick<Reader, 'url' | 'token'>, signal?: Ab
 
 export const is2xx = (status: number | null) => status !== null && status >= 200 && status < 300;
 
-export async function sampleHttp(list: List, members: HttpMember[], window: Omit<HttpWindow, 'completedInWindow'>, signal?: AbortSignal) {
+export function sampleHttp(list: List, members: HttpMember[], window: Omit<HttpWindow, 'completedInWindow'>, signal?: AbortSignal) {
+  return sampleRequests(list.url, members, window, body => checkBody(body, list.fixture, list.variant), signal);
+}
+
+export async function sampleRequests<T>(url: string, members: HttpMember[], window: Omit<HttpWindow, 'completedInWindow'>,
+  check: (body: Buffer) => T, signal?: AbortSignal, bodyStatus = is2xx) {
   let completedInWindow = 0;
   const end = performance.now() + window.duration * 1000;
   const memberSamples = await Promise.all(members.map(async ({ memberId, token }) => {
     const problems = new Set<string>();
-    const bodies = new Map<string, BodyEvidence>();
+    const bodies = new Map<string, T>();
     let previous: Buffer | undefined;
     const request = async () => {
-      const { sample, body } = await getList({ url: list.url, token }, signal);
-      if (body && is2xx(sample[0]) && !previous?.equals(body)) {
+      const { sample, body } = await getList({ url, token }, signal);
+      if (body && bodyStatus(sample[0]) && !previous?.equals(body)) {
         previous = body;
         try {
-          const evidence = checkBody(body, list.fixture, list.variant);
+          const evidence = check(body);
           bodies.set(JSON.stringify(evidence), evidence);
         } catch (error) { problems.add(String(error)); }
       }
@@ -60,7 +65,7 @@ export async function sampleHttp(list: List, members: HttpMember[], window: Omit
   return { memberSamples, completedInWindow };
 }
 
-export function summarizeHttp(raw: Awaited<ReturnType<typeof sampleHttp>>, window: Pick<HttpWindow, 'clients' | 'duration'>) {
+export function summarizeHttp<T>(raw: Awaited<ReturnType<typeof sampleRequests<T>>>, window: Pick<HttpWindow, 'clients' | 'duration'>, bodyStatus = is2xx) {
   const statuses: Record<string, number> = {};
   let failures = 0;
   let warmupCount = 0;
@@ -70,7 +75,7 @@ export function summarizeHttp(raw: Awaited<ReturnType<typeof sampleHttp>>, windo
       const outcome = error ?? String(status);
       statuses[outcome] = (statuses[outcome] ?? 0) + 1;
       if (error || !is2xx(status)) failures++;
-      else successes++;
+      else if (bodyStatus(status)) successes++;
     }
     warmupCount += warmups.length;
     return { memberId, sampleCount: samples.length, successes, bodies, problems };
@@ -82,7 +87,7 @@ export function summarizeHttp(raw: Awaited<ReturnType<typeof sampleHttp>>, windo
     latency: samples.length ? latency(samples.map(sample => sample[1])) : null,
     tps: window.duration ? raw.completedInWindow / window.duration : null, memberResults };
 }
-export type HttpResult = ReturnType<typeof summarizeHttp>;
+export type HttpResult<T = BodyEvidence> = ReturnType<typeof summarizeHttp<T>>;
 
 if (import.meta.main) {
   const [input, output] = process.argv.slice(2);

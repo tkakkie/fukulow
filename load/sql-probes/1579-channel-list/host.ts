@@ -27,9 +27,9 @@ export function idleContainers() {
   if (docker('ps', '-q')) throw new Error('Other Docker containers are running');
 }
 
-export function claimHost(runsDir: string, session: string) {
+export function claimHost(runsDir: string, session: string, label = 'channel-list', probe = '1579-channel-list') {
   const file = join(runsDir, 'HOST-BUSY');
-  const marker = formatHostBusy('channel-list', ['1579-channel-list'], new Date(), session);
+  const marker = formatHostBusy(label, [probe], new Date(), session);
   writeFileSync(file, marker, { flag: 'wx', mode: 0o600 });
   const verify = () => {
     if (readFileSync(file, 'utf8') !== marker) throw new Error('HOST-BUSY was replaced');

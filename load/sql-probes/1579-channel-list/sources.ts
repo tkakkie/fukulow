@@ -11,7 +11,8 @@ import type { Options } from './options.ts';
 export const repo = realpathSync(fileURLToPath(new URL('../../..', import.meta.url)));
 const git = (...args: string[]) => command('git', ['-C', repo, ...args]);
 const revisionLabel = 'org.opencontainers.image.revision';
-const loadLabel = 'io.fukulow.1579.load-sha256';
+const defaultProbe = '1579';
+const loadLabel = (probe: string) => 'io.fukulow.' + probe + '.load-sha256';
 const requiredCandidate = 'c73f143117dc706d40aa7dc6f8ac048543ae2455';
 export const nodeImage = 'node:26.13.1-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5';
 
@@ -66,9 +67,10 @@ function localLoad(target: string) {
   }
 }
 
-export function prepareSources(o: Options, scratch: string, build: boolean) {
+export type SourceOptions = Pick<Options, 'base' | 'candidate' | 'harness'>;
+export function prepareSources(o: SourceOptions, scratch: string, build: boolean, probe = defaultProbe) {
   if (git('merge-base', o.candidate, 'origin/main') !== o.base) throw new Error('Base is not the current merge-base of candidate and origin/main');
-  if (git('merge-base', o.candidate, requiredCandidate) !== requiredCandidate) throw new Error('Candidate must contain c73f1431');
+  if (probe === defaultProbe && git('merge-base', o.candidate, requiredCandidate) !== requiredCandidate) throw new Error('Candidate must contain c73f1431');
   const harness = join(scratch, 'harness');
   if (o.harness) {
     if (git('rev-parse', 'HEAD') !== o.harness || git('status', '--porcelain', '--untracked-files=all', '--', 'load'))
@@ -85,7 +87,7 @@ export function prepareSources(o: Options, scratch: string, build: boolean) {
     cpSync(load, join(source, 'load'), { recursive: true, verbatimSymlinks: true });
     const armLoadSha256 = digest(join(source, 'load'));
     if (armLoadSha256 !== loadSha256) throw new Error(arm + ' load/ differs from the harness snapshot');
-    const tag = 'fukulow-1579:' + sha + '-' + loadSha256.slice(0, 16);
+    const tag = 'fukulow-' + probe + ':' + sha + '-' + loadSha256.slice(0, 16);
     return { sha, source, tag, loadSha256: armLoadSha256,
       serverTree: git('rev-parse', sha + ':server'), migrationTree: git('rev-parse', sha + ':server/migrations') };
   };
@@ -100,21 +102,21 @@ export function imageId(tag: string) {
   catch { throw new Error('Local image unavailable: ' + tag); }
 }
 
-export function appImage(arm: ReturnType<typeof prepareSources>['arms']['base']) {
+export function appImage(arm: ReturnType<typeof prepareSources>['arms']['base'], probe = defaultProbe) {
   let inspect: string;
   try { inspect = docker('image', 'inspect', '--format', '[{{json .Id}},{{json .Config.Labels}}]', arm.tag); }
   catch { throw new Error('Build the local image first: ' + arm.tag); }
   const [id, labels] = JSON.parse(inspect);
-  if (labels?.[revisionLabel] !== arm.sha || labels?.[loadLabel] !== arm.loadSha256)
+  if (labels?.[revisionLabel] !== arm.sha || labels?.[loadLabel(probe)] !== arm.loadSha256)
     throw new Error('Image ' + arm.tag + ' revision or load label differs from its source');
   return { id: id as string, revision: labels[revisionLabel] as string };
 }
 
-export function buildImages(sources: ReturnType<typeof prepareSources>, smoke: boolean) {
+export function buildImages(sources: ReturnType<typeof prepareSources>, smoke: boolean, probe = defaultProbe) {
   for (const arm of Object.values(sources.arms)) {
     execFileSync('docker', ['build', '--target', 'release', '--tag', arm.tag,
-      '--label', revisionLabel + '=' + arm.sha, '--label', loadLabel + '=' + arm.loadSha256, arm.source], { stdio: 'inherit' });
-    console.log(arm.sha + ' ' + appImage(arm).id);
+      '--label', revisionLabel + '=' + arm.sha, '--label', loadLabel(probe) + '=' + arm.loadSha256, arm.source], { stdio: 'inherit' });
+    console.log(arm.sha + ' ' + appImage(arm, probe).id);
   }
   for (const image of [sources.pgImage, ...(smoke ? [] : [nodeImage])]) {
     try { imageId(image); } catch { execFileSync('docker', ['pull', image], { stdio: 'inherit' }); }

@@ -7,21 +7,26 @@ import { checkBody } from './body.ts';
 import { getList, is2xx, type Reader } from './http-samples.ts';
 
 export const logOptions = ['-c', 'logging_collector=on', '-c', 'log_destination=jsonlog'];
-const captureSettings = {
+export const captureSettings = {
   session_preload_libraries: 'auto_explain', 'auto_explain.log_min_duration': '0',
   'auto_explain.log_analyze': 'on', 'auto_explain.log_buffers': 'on', 'auto_explain.log_verbose': 'on',
   'auto_explain.log_settings': 'on', 'auto_explain.log_format': 'json', 'auto_explain.log_parameter_max_length': '-1',
 };
 
-type CapturedPlan = { 'Query Text': string; 'Query Parameters': string; Plan: Explain['Plan'] };
+export type CapturedPlan = { 'Query Text': string; 'Query Parameters': string; Plan: Explain['Plan'] };
+export function loggedPlan(message: string): CapturedPlan | undefined {
+  const plan = /^duration: .*? ms\s+plan:\s+([\s\S]+)$/.exec(message);
+  if (!plan) return;
+  const raw = JSON.parse(plan[1]) as CapturedPlan | CapturedPlan[];
+  return Array.isArray(raw) ? raw[0] : raw;
+}
+
 export function listPlans(log: string): CapturedPlan[] {
   return log.split('\n').filter(Boolean).flatMap(line => {
     const { message } = JSON.parse(line) as { message?: string };
-    const plan = /^duration: .*? ms\s+plan:\s+([\s\S]+)$/.exec(message ?? '');
-    if (!plan) return [];
-    const raw = JSON.parse(plan[1]) as CapturedPlan | CapturedPlan[];
-    const value = Array.isArray(raw) ? raw[0] : raw;
-    const sql = value?.['Query Text'];
+    const value = loggedPlan(message ?? '');
+    if (!value) return [];
+    const sql = value['Query Text'];
     return sql?.startsWith('SELECT c.id, c.name,') &&
       sql.includes('LEFT JOIN channels c') && sql.includes('ORDER BY lower(c.name COLLATE "C"), c.id') ? [value] : [];
   });

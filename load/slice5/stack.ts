@@ -141,7 +141,7 @@ async function post(base: string, path: string, body: unknown, expected: number,
 
 // #196 B shape: 1 Organization, 4,000 Members with Sessions, 200 public Channels, a second-Organization reader.
 export async function seed(stack: Pick<Stack, 'base' | 'env' | 'sql'>,
-  shape: { members: number; channels: number; memberIds?: readonly string[] } = fixture): Promise<Seeded & { owner: string }> {
+  shape: { members: number; channels: number; memberIds?: readonly string[]; channelIds?: readonly string[] } = fixture): Promise<Seeded & { owner: string }> {
   const memberIds = shape.memberIds ?? [];
   if (memberIds.some(id => !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)))
     throw new Error('Invalid fixture Member ID');
@@ -167,6 +167,21 @@ export async function seed(stack: Pick<Stack, 'base' | 'env' | 'sql'>,
   for (let i = 0; i < shape.channels; i++) {
     const body: CreateChannelRequest = { name: `load-${i}`, visibility: 'public' };
     channels.push((await post(stack.base, `/api/v1/orgs/${organization}/channels`, body, 201, owner.token) as Channel).id);
+  }
+  if (shape.channelIds) {
+    if (shape.channelIds.length !== channels.length || new Set(shape.channelIds).size !== channels.length ||
+      [...channels, ...shape.channelIds].some(id => !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)))
+      throw new Error('Invalid fixture Channel IDs');
+    const ids = shape.channelIds;
+    const rows = channels.map((id, i) => `('${id}'::uuid, '${ids[i]}'::uuid)`).join(', ');
+    const updated = stack.sql(`WITH changed AS (
+      UPDATE channels c SET id = keys.fixed FROM (VALUES ${rows}) keys(original, fixed)
+      WHERE c.organization_id = '${organization}' AND c.id = keys.original
+      RETURNING c.id
+    )
+    SELECT count(*) FROM changed;`);
+    if (Number(updated) !== ids.length) throw new Error('Fixture Channel IDs were not set');
+    channels.splice(0, channels.length, ...ids);
   }
   return { organization, otherOrganization: reader.identity.organizations[0].organization_id, reader: reader.token, channels, tokens, password, owner: owner.token };
 }

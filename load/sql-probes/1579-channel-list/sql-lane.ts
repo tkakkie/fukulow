@@ -10,9 +10,9 @@ import type { Measure } from './host.ts';
 import type { Workload } from './options.ts';
 import { latency } from './stats.ts';
 
-const pgOptions = appOptions + ' -c plan_cache_mode=auto';
+export const pgOptions = appOptions + ' -c plan_cache_mode=auto';
 
-function psql(stack: Stack, input: string, signal: AbortSignal) {
+export function psql(stack: Stack, input: string, signal: AbortSignal) {
   const child = exec('docker', ['exec', '-i', '-e', 'PGPASSWORD', '-e', 'PGOPTIONS=' + pgOptions, '-e', 'LC_ALL=C',
     stack.db, 'psql', '-h', '127.0.0.1', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-U', appRole, '-d', 'fukulow', '-f', '/dev/stdin'],
   { env: { ...process.env, PGPASSWORD: stack.env.LOAD_APP_PASSWORD }, signal, timeout: 120_000, maxBuffer: 32 * 1024 * 1024 });
@@ -38,7 +38,7 @@ COMMIT;
   return { begin, prepare, execute, bench: script, bindings: ['-D', 'first=1'] };
 }
 
-function nodeTypes(plan: Explain['Plan']): string[] {
+export function nodeTypes(plan: Explain['Plan']): string[] {
   return [plan['Node Type'], ...(plan.Plans ?? []).flatMap(nodeTypes)];
 }
 

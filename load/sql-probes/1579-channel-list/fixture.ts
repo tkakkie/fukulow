@@ -8,11 +8,11 @@ import { clients, type Workload } from './options.ts';
 
 export const listRelations = ['users', 'channels', 'channel_members', ...countRelations];
 
-export async function seedList(stack: Stack, smoke: boolean, shape: Workload) {
+export async function seedList(stack: Stack, smoke: boolean, shape: Workload, channelIds?: readonly string[]) {
   const selected = selectMembers(clients[3]);
   const { data, password } = await buildFixture(stack, { ...plan(smoke), members: shape.members },
     { part: 'D', size: smoke ? 2 : 100, round: 1, arm: 'baseline' },
-    { reader: selected[0].memberId, members: selected.slice(1).map(member => member.memberId) });
+    { reader: selected[0].memberId, members: selected.slice(1).map(member => member.memberId), channels: channelIds });
   enableForceRls(stack, listRelations);
   const org = data.organization;
   const fixture = JSON.parse(stack.sql(`

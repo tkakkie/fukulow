@@ -1,15 +1,20 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Artifacts } from '../519-unread-counts/counts-explain-bench.ts';
-import type { Evidence, judge } from './judge.ts';
+import type { Evidence, judge, Measurement, MetricMeasurement } from './judge.ts';
 
 export function files(dir: string): Artifacts {
   const text = (name: string, contents: string) => writeFileSync(join(dir, name), contents, { mode: 0o600 });
   return { text, json: (name, result) => text(name, JSON.stringify(result, null, 2) + '\n') };
 }
 
-export function summary(evidence: Evidence, result: ReturnType<typeof judge>) {
-  const lines = ['# #1579 Channel list · ' + result.verdict, '', 'Mode ' + evidence.mode + '.',
+type ReportMeasurement = Pick<MetricMeasurement, 'http'> & { capture?: Measurement['capture'] };
+type ReportEvidence = Pick<Evidence, 'mode' | 'base' | 'candidate'> & {
+  pairs: { measurements: Partial<Record<'base' | 'W0' | 'W1', ReportMeasurement>> }[][];
+};
+
+export function summary(evidence: ReportEvidence, result: ReturnType<typeof judge>, title = '#1579 Channel list') {
+  const lines = ['# ' + title + ' · ' + result.verdict, '', 'Mode ' + evidence.mode + '.',
     'Base `' + evidence.base + '`, candidate `' + evidence.candidate + '`.'];
   for (const reason of [...result.invalid, ...result.fails]) lines.push('', '- ' + reason);
   if (result.medians) {
@@ -28,7 +33,7 @@ export function summary(evidence: Evidence, result: ReturnType<typeof judge>) {
     '|---:|---|---:|---|---|');
   for (const [i, pair] of evidence.pairs.entries()) for (const arm of pair) {
     for (const [variant, m] of Object.entries(arm.measurements)) {
-      const bytes = m.capture.evidence?.bytes ?? m.http.serial.memberResults[0]?.bodies[0]?.bytes ??
+      const bytes = m.capture?.evidence?.bytes ?? m.http.serial.memberResults[0]?.bodies[0]?.bytes ??
         m.http.levels.flatMap(row => row.memberResults[0]?.bodies ?? [])[0]?.bytes;
       const tails = m.http.levels.map(row => row.latency ? row.latency.p95.toFixed(2) + '/' + row.latency.p99.toFixed(2) : '—');
       const errors = [m.http.serial, ...m.http.levels].flatMap(row => Object.entries(row.statuses)
