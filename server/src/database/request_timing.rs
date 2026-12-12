@@ -36,7 +36,7 @@ pub(crate) async fn measure_checkouts<T>(
         .await
 }
 
-pub(super) fn record_wait(elapsed: impl FnOnce() -> Duration, checked_out: bool) -> Option<Uuid> {
+fn record_wait(elapsed: impl FnOnce() -> Duration, checked_out: bool) -> Option<Uuid> {
     if !ENABLED.load(Relaxed) {
         return None;
     }
@@ -51,20 +51,44 @@ pub(super) fn record_wait(elapsed: impl FnOnce() -> Duration, checked_out: bool)
         .ok()
 }
 
+pub(super) struct WaitTiming(Option<Instant>);
+
+impl WaitTiming {
+    pub(super) fn start() -> Self {
+        Self(ENABLED.load(Relaxed).then(Instant::now))
+    }
+
+    pub(super) fn complete(mut self, checked_out: bool) -> Option<HoldTiming> {
+        let started = self.0.take()?;
+        let request_id = record_wait(|| started.elapsed(), checked_out)?;
+        checked_out.then(|| HoldTiming::start(request_id))
+    }
+}
+
+impl Drop for WaitTiming {
+    fn drop(&mut self) {
+        if let Some(started) = self.0.take() {
+            record_wait(|| started.elapsed(), false);
+        }
+    }
+}
+
 pub(super) struct HoldTiming {
     request_id: Uuid,
     started: Instant,
 }
 
 impl HoldTiming {
-    pub(super) fn start(request_id: Uuid) -> Self {
+    fn start(request_id: Uuid) -> Self {
         Self {
             request_id,
             started: Instant::now(),
         }
     }
+}
 
-    pub(super) fn finish(self) {
+impl Drop for HoldTiming {
+    fn drop(&mut self) {
         let _ = REQUEST.try_with(|(request_id, timings)| {
             if *request_id == self.request_id {
                 let mut timing = timings.get();
@@ -99,7 +123,7 @@ mod tests {
         assert_eq!(first.wait, elapsed * 2);
         assert_eq!(first.hold, Duration::ZERO);
 
-        let ((), second) = measure_checkouts(Uuid::new_v4(), async { late_hold.finish() }).await;
+        let ((), second) = measure_checkouts(Uuid::new_v4(), async { drop(late_hold) }).await;
         assert_eq!(second.hold, Duration::ZERO);
     }
 }

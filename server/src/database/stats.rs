@@ -4,11 +4,9 @@ use sqlx::PgPool;
 
 mod checkout;
 mod peaks;
-mod request_timing;
 pub(crate) use checkout::Checkout;
 use checkout::StatsHandle;
 use peaks::Peaks;
-pub(crate) use request_timing::{enable_checkout_timing, measure_checkouts};
 use std::{
     sync::{
         LazyLock,
@@ -69,13 +67,12 @@ async fn acquire_with(stats: StatsHandle, pool: &PgPool) -> Result<Checkout, sql
     let mut in_flight = stats.enter();
     let mut wait = stats.wait();
     let result = pool.acquire().await;
-    let request_id = request_timing::record_wait(|| wait.start.elapsed(), result.is_ok());
     wait.complete(result.as_ref().err());
     let connection = result?;
     drop(wait);
     let armed = in_flight.convert();
     drop(in_flight);
-    Ok(Checkout::new(stats, armed, connection, request_id))
+    Ok(Checkout::new(stats, armed, connection))
 }
 
 struct Histogram(Box<[AtomicU64]>);
@@ -239,10 +236,10 @@ impl Drop for InFlight<'_> {
 
 impl Drop for Wait<'_> {
     fn drop(&mut self) {
-        let elapsed = self.start.elapsed();
-        self.stats.wait.record(WAIT_US, wait_us(elapsed));
+        self.stats
+            .wait
+            .record(WAIT_US, wait_us(self.start.elapsed()));
         if !self.completed {
-            request_timing::record_wait(|| elapsed, false);
             self.stats.cancelled.fetch_add(1, Relaxed);
         }
         self.stats.waiting.fetch_sub(1, Relaxed);
