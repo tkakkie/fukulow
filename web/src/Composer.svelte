@@ -1,5 +1,6 @@
 <script lang="ts">
   import { applyComposerFormat, type ComposerFormatKind } from './composer-format'
+  import { composerLengthHint } from './composer-length-hint'
   import {
     emojiKey,
     isImeComposing,
@@ -72,6 +73,7 @@
   )
   const emojiList = $derived(emojiActiveQuery ? emojiShortcodeCandidates(emojiActiveQuery.query) : [])
   const emojiOpen = $derived(!mentionOpen && emojiActiveQuery !== null && emojiList.length > 0)
+  const lengthHint = $derived(composerLengthHint(value))
   const activeCount = $derived(mentionOpen ? mentionList.length : emojiOpen ? emojiList.length : 0)
   const selected = $derived(Math.min(active, Math.max(0, activeCount - 1)))
   const activeListboxId = $derived(mentionOpen ? `${id}-mentions` : emojiOpen ? `${id}-emoji` : undefined)
@@ -326,10 +328,14 @@
         oncompositionend={compositionend}
         ariaControls={activeListboxId}
         ariaActiveDescendant={activeOptionId}
+        ariaDescribedBy={lengthHint ? `${id}-length` : undefined}
         onkeydown={keydown}
       />
     </div>
   </div>
+  {#if lengthHint}
+    <p id={id + '-length'} class={lengthHint.over ? 'composer__length composer__length--over' : 'composer__length'}>{lengthHint.text}</p>
+  {/if}
   {#if mentionOpen}
     <div bind:this={listRef} id={id + '-mentions'} role="listbox" aria-label="メンションするメンバー" class="composer__mentions">
       {#each mentionList as member, index (member.id)}
@@ -411,6 +417,13 @@
     flex: 1 1 0;
     min-width: 0;
   }
+  .composer__length {
+    margin: 0;
+    color: var(--text2);
+    font-size: var(--font-size-12);
+    text-align: right;
+  }
+  .composer__length--over { color: var(--danger); }
   .composer__actions {
     display: flex;
     justify-content: flex-end;

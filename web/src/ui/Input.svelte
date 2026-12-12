@@ -26,6 +26,7 @@
     oncompositionend,
     ariaControls,
     ariaActiveDescendant,
+    ariaDescribedBy,
   }: {
     label?: string
     ariaLabel?: string
@@ -53,6 +54,7 @@
     oncompositionend?: (event: CompositionEvent) => void
     ariaControls?: string
     ariaActiveDescendant?: string
+    ariaDescribedBy?: string
   } = $props()
 
   function handleInput(e: Event & { currentTarget: HTMLInputElement | HTMLTextAreaElement }) {
@@ -87,6 +89,7 @@
       aria-autocomplete={ariaControls ? 'list' : undefined}
       aria-controls={ariaControls}
       aria-activedescendant={ariaActiveDescendant}
+      aria-describedby={ariaDescribedBy}
     ></textarea>
   {:else}
     <input

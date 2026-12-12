@@ -9,15 +9,18 @@ export const TOPIC_NAME_MAX = 60
 /** Channel-scoped ASCII case fold matching the server's `to_ascii_lowercase()` Topic identity. */
 export const foldTopicName = (name: string): string => name.replace(/[A-Z]/g, ch => ch.toLowerCase())
 
+/** Message body length in Unicode scalar values, the unit of `MESSAGE_BODY_MAX` (a lone surrogate counts as one). */
+export function messageBodyLength(body: string): number {
+  let count = 0
+  for (const _ of body) count++
+  return count
+}
+
 /** Japanese message when the Message body violates API scalar/NUL rules, else null. */
 export function messageBodyError(body: string): string | null {
   if (body.includes('\0')) return 'メッセージにNUL文字は含められません。'
-  let count = 0
-  for (const ch of body) {
-    const cp = ch.codePointAt(0)!
-    if (cp >= 0xd800 && cp <= 0xdfff) return 'メッセージに使用できない文字が含まれています。'
-    if (++count > MESSAGE_BODY_MAX) return `メッセージは${MESSAGE_BODY_MAX}文字以内にしてください。`
-  }
+  if (/[\uD800-\uDFFF]/u.test(body)) return 'メッセージに使用できない文字が含まれています。'
+  if (messageBodyLength(body) > MESSAGE_BODY_MAX) return `メッセージは${MESSAGE_BODY_MAX}文字以内にしてください。`
   return null
 }
 
