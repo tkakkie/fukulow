@@ -31,8 +31,12 @@ type Bucket = 'Channel laterals' | 'Topic aggregation' | 'Mention ranges' | 'Unr
 type Sample = { path: string; description: string; bucket: Bucket; rlsExpressionFields: string[];
   exclusiveMs: number; loops: number; inclusiveBuffers: Record<string, number> };
 
-function contains(node: PlanNode, predicate: (child: PlanNode) => boolean): boolean {
-  return predicate(node) || (node.Plans ?? []).some(child => contains(child, predicate));
+function findNode(node: PlanNode, predicate: (child: PlanNode) => boolean): PlanNode | undefined {
+  if (predicate(node)) return node;
+  for (const child of node.Plans ?? []) {
+    const match = findNode(child, predicate);
+    if (match) return match;
+  }
 }
 
 const materializedTopics = (node: PlanNode) => node['Subplan Name'] === 'CTE unread_topics';
@@ -54,14 +58,14 @@ function nodes(node: PlanNode, topicProducerMs: number, parent = '', bucket: Buc
   else if (alias === 'main' || node['Node Type'] === 'Result' &&
     node.Output?.some(expression => expression.startsWith('CASE WHEN') && expression.includes('p.read_ordinal')))
     bucket = 'Channel laterals';
-  else if (alias === 'tc' || alias === 'topic' || topicScan(node) || aggregate && contains(node, topicScan))
+  else if (alias === 'tc' || alias === 'topic' || topicScan(node) || aggregate && findNode(node, topicScan))
     bucket = 'Topic aggregation';
-  if (mentionScan(node) || aggregate && node.Output?.includes('count(*)') && contains(node, mentionScan))
+  if (mentionScan(node) || aggregate && node.Output?.includes('count(*)') && findNode(node, mentionScan))
     bucket = 'Mention ranges';
   const quals = Object.entries(node).flatMap(([key, value]) =>
     typeof value === 'string' && /fukulow_current_org\(|current_setting\('fukulow\.organization_id'/.test(value)
       ? [key] : []);
-  // The materialized CTE is drawn as an InitPlan at the root, but runs inside its CTE Scan.
+  // EXPLAIN lists the producer as an InitPlan, but its time is included in the CTE Scan.
   const childrenMs = children.reduce((sum, child) => sum +
     (topicProducerMs && materializedTopics(child) ? 0 : total(child)), 0);
   const sample = {
@@ -75,7 +79,7 @@ function nodes(node: PlanNode, topicProducerMs: number, parent = '', bucket: Buc
 
 export function summarizePlans(plans: Explain[]) {
   const perRun = plans.map(({ Plan }) => {
-    const producer = Plan.Plans?.find(materializedTopics);
+    const producer = findNode(Plan, materializedTopics);
     return nodes(Plan, producer && topicScans(Plan) === 1 ? total(producer) : 0);
   });
   const byPath = new Map<string, Sample[]>();
