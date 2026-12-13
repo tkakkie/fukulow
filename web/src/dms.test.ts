@@ -129,6 +129,46 @@ it('rejects an oversized discovery page and applies a valid retry in the next de
   c.close()
 })
 
+it.each([
+  { next_cursor: 'bad', caught_up: undefined as unknown as boolean },
+  { next_cursor: 42 as unknown as string, caught_up: true },
+])('retires a discovery attempt with malformed continuation fields %j without applying its rows', async continuation => {
+  const c = client()
+  c.api.changes.mockResolvedValueOnce(ok({ ...continuation, dms: [dm('bad')] }))
+  await c.ready()
+  expect(c.dms.get()).toMatchObject({ rows: [], request: undefined, lanes: {
+    delta: { cursor: undefined, attempt: 1, error: true }, coverage: { cursor: 'coverage-cursor' },
+  } })
+  expect(c.processed).not.toHaveBeenCalled()
+  c.close()
+})
+
+it('rounds a fractional Retry-After up before passing it to the DM scheduler', async () => {
+  const c = client()
+  c.api.changes.mockResolvedValueOnce({ ok: false, kind: 'network', retryAfterMs: 2_000.5 })
+  await c.ready()
+  expect(c.dms.get().request).toBeUndefined()
+  expect(c.dms.get().lanes.delta.retryAt).toBe(2_201)
+  c.close()
+})
+
+it('plans, wakes and records a DM retry when a fake clock reports fractional milliseconds', async () => {
+  const start = 1_700_000_001_000
+  vi.setSystemTime(start)
+  const now = Date.now.bind(Date)
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + 0.5)
+  try {
+    const c = client()
+    c.api.changes.mockResolvedValueOnce({ ok: false, kind: 'network', retryAfterMs: 2_000 })
+    await c.ready()
+    expect(c.api.changes.mock.calls.map(([query]) => query.lane)).toEqual(['delta', 'coverage'])
+    expect(c.dms.get().lanes.delta.retryAt).toBe(start + 2_200)
+    c.close()
+  } finally {
+    clock.mockRestore()
+  }
+})
+
 it('unknown open outcome traverses authorized pages while definitive refusals never retry POST', async () => {
   const c = client(); await c.ready()
   c.api.open.mockResolvedValueOnce({ ok: false, kind: 'network' })
@@ -227,7 +267,7 @@ it('the fenced-open re-read falls back to list recovery and never leaves open() 
   c = client(); c.rows = [dm('A')]; await c.ready()
   c.dms.peerRefusal('A', { ok: false, kind: 'http', status: 409, error: 'dm_peer_access_lapsed' })
   await fencedOpen(c, 'A', true, { ok: false, kind: 'network' })
-  expect(c.select).not.toHaveBeenCalled(); expect(c.dms.get()).toMatchObject({ busy: false, recoveryPeer: 'peer-A', recoveryRenewed: true })
+  expect(c.select).not.toHaveBeenCalled(); expect(c.dms.get()).toMatchObject({ busy: false, recoveryPeer: 'peer-A' })
   expect(c.dms.get().message).toBe('')
   await vi.advanceTimersByTimeAsync(2000)
   expect(c.select).toHaveBeenCalledWith('A'); expect(c.dms.get().sendBlocks.A).toBeUndefined(); c.close()

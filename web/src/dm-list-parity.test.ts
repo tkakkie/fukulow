@@ -11,11 +11,11 @@ const requestView = (request?: DmRequest) => request && {
 function stateView(state: DmListState | reference.DmListState) {
   return {
     rows: state.rows.map(row => ({ identity: row.identity, baseline: row.baseline })),
-    selected: state.selected, lanes: state.lanes, round: state.round, needsRound: state.needsRound,
-    budget: state.budget, discoveryUsed: state.discoveryUsed, sharedUsed: state.sharedUsed, rotation: state.rotation,
+    selected: state.selected, lanes: state.lanes, round: state.round,
+    budget: state.budget,
     request: requestView(state.request), queued: state.queued, paused: state.paused, closed: state.closed,
     recoveryPeer: state.recoveryPeer, recovered: state.recovered,
-    recoveryAbsent: state.recoveryAbsent, recoveryRenewed: state.recoveryRenewed,
+    recoveryAbsent: state.recoveryAbsent,
     status: state.status, error: state.error, noticeDelta: state.noticeDelta, sendBlocks: state.sendBlocks,
   }
 }
@@ -61,7 +61,9 @@ function parity() {
 it('matches the DM reference through boundaries, recovery, renewal, duplicate rows, held omissions and history reset', () => {
   const { list, feed, wake, page, opening, step } = parity()
   const firstA = dm('A')
-  page(wake(), [firstA, dm('A', { peer: { ...firstA.peer, active: false } }), dm('B')])
+  const first = wake()
+  page(first, [firstA, dm('A', { peer: { ...firstA.peer, active: false } }), dm('B')], 'accepted-delta')
+  page(first, [dm('duplicate')], 'ignored-delta')
   page(wake(), [])
   const held = wake()
   expect(held.current.ids).toEqual(['A', 'B'])
@@ -88,7 +90,7 @@ it('matches the DM reference through boundaries, recovery, renewal, duplicate ro
   opening()(dm('A'), true)
 
   const failed = wake()
-  step({ type: 'failure', request: failed.current, retryAt: 2000, terminal: true },
+  step({ type: 'failure', request: failed.current, now: 0, after: 2000, draw: 0, terminal: true },
     { type: 'failure', request: failed.old, retryAt: 2000, terminal: true })
   feed({ type: 'pause' })
   feed({ type: 'resume' })

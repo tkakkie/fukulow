@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { Dm, DmChanges, DmDiscovery, DmList } from './api-schema'
-import { createDmList, dmNextWake, type DmInput, type DmLane, type DmRequest } from './dm-list'
+import { createDmList, type DmInput, type DmLane, type DmRequest } from './dm-list'
 
 import { dm } from './dm-test-helpers'
 
@@ -12,7 +12,7 @@ function client() {
   const result = (request: DmRequest, data: DmChanges | DmList) => feed({ type: 'result', request, data })
   const run = () => feed({ type: 'demand', boundary: true, periodic: true, replace: [] })
   const discovery = (rows: DmDiscovery[] = []) => { result(wake(), changes(rows)); result(wake(), changes()) }
-  return { get state() { return list.get() }, startOpen: list.startOpen, feed, wake, result, run, discovery }
+  return { get state() { return list.get() }, startOpen: list.startOpen, nextWake: list.nextWake, feed, wake, result, run, discovery }
 }
 
 it('stale list pages cannot add identities advance continuations or exhaust a traversal', () => {
@@ -80,7 +80,7 @@ it('five attempts include failures retries and user demands while every eligible
   const lanes: DmLane[] = []
   for (let i = 0; i < 5; i++) {
     const q = c.wake(); lanes.push(q.lane)
-    c.feed({ type: 'failure', request: q, retryAt: 0, terminal: false })
+    c.feed({ type: 'failure', request: q, now: 0, after: 0, draw: 0, terminal: false })
   }
   expect(new Set(lanes)).toEqual(new Set(['delta', 'coverage', 'held', 'browse', 'recovery']))
   for (let i = 0; i < 100; i++) { c.feed({ type: 'browse' }); c.feed({ type: 'demand', boundary: true, replace: [] }); expect(c.wake()).toBeUndefined() }
@@ -190,7 +190,7 @@ it('O5 fences a delayed continuation without rewinding its accepted boundary or 
 it('later demand reopens a refused lane without clearing its error budget continuation or backoff', () => {
   const c = client(); c.discovery([dm('A')])
   const refused = c.wake(); expect(refused.lane).toBe('held')
-  c.feed({ type: 'failure', request: refused, retryAt: 20_000, terminal: true })
+  c.feed({ type: 'failure', request: refused, now: 0, after: 20_000, draw: 0, terminal: true })
   c.feed({ type: 'browse' }); c.result(c.wake(), { history_generation: '00000000-0000-4000-8000-000000000515', dms: [], next_cursor: null })
   expect(c.state.status).toBe('error') // Successful discovery/browsing cannot hide a failed lane.
   expect(c.state.error).toBe(true)
@@ -265,7 +265,7 @@ it('transitions preserve frozen prior state and input across retained rows reque
   expect(state.round).toHaveLength(3)
   feed({ type: 'browse' })
   feed({ type: 'wake', now: 1000 })
-  feed({ type: 'failure', request: state.request!, retryAt: 2000, terminal: true })
+  feed({ type: 'failure', request: state.request!, now: 0, after: 2000, draw: 0, terminal: true })
   feed({ type: 'access', id: '200', revoked: false })
   feed({ type: 'access', id: '200', revoked: true })
   expect(state.sendBlocks).toEqual({})
@@ -288,10 +288,10 @@ it('a notice after the run delta slot gets one delta beyond the five-attempt all
   notice(); expect(c.wake()?.lane).not.toBe('delta')
   // A spent allowance still leaves the notice delta, and only O5 re-arms it.
   const d = client(); d.discovery(); d.feed({ type: 'browse' }); d.feed({ type: 'recover', peer: 'absent' })
-  for (let i = 0; i < 3; i++) d.feed({ type: 'failure', request: d.wake(), retryAt: 0, terminal: false })
+  for (let i = 0; i < 3; i++) d.feed({ type: 'failure', request: d.wake(), now: 0, after: 0, draw: 0, terminal: false })
   expect(d.state.budget).toBe(0)
   d.feed({ type: 'demand', boundary: true, notice: true, replace: [] })
-  d.feed({ type: 'failure', request: d.wake(), retryAt: 0, terminal: false })
+  d.feed({ type: 'failure', request: d.wake(), now: 0, after: 0, draw: 0, terminal: false })
   d.feed({ type: 'demand', boundary: true, notice: true, replace: [] }); expect(d.wake()).toBeUndefined()
   d.run(); d.discovery(); d.feed({ type: 'demand', boundary: true, notice: true, replace: [] }); expect(d.wake()?.lane).toBe('delta')
 })
@@ -308,13 +308,13 @@ it('a notice before the run delta slot is used is served by that slot and arms n
 
 it('an armed notice delta schedules a wake even with no other pending lane or attempt left (#956)', () => {
   const c = client(); c.discovery()
-  expect(dmNextWake(c.state, 1000)).toBeUndefined()
+  expect(c.nextWake(1000)).toBeUndefined()
   c.feed({ type: 'demand', boundary: true, notice: true, replace: [] })
-  expect(dmNextWake(c.state, 1000)).toBe(1000)
+  expect(c.nextWake(1000)).toBe(1000)
   const d = client(); d.discovery(); d.feed({ type: 'browse' }); d.feed({ type: 'recover', peer: 'absent' })
-  for (let i = 0; i < 3; i++) d.feed({ type: 'failure', request: d.wake(), retryAt: 0, terminal: false })
+  for (let i = 0; i < 3; i++) d.feed({ type: 'failure', request: d.wake(), now: 0, after: 0, draw: 0, terminal: false })
   d.feed({ type: 'demand', boundary: true, notice: true, replace: [] })
-  expect(dmNextWake(d.state, 1000)).toBe(1000)
+  expect(d.nextWake(1000)).toBe(1000)
 })
 
 it('a non-boundary notice while the run delta is in flight still gets the notice delta after that delta returns (#956)', () => {
@@ -333,16 +333,16 @@ it('a non-boundary notice while the run delta is in flight still gets the notice
 it('an armed notice delta waits out delta backoff with and without attempts left (#956)', () => {
   for (const exhaust of [false, true]) {
     const c = client()
-    c.feed({ type: 'failure', request: c.wake(), retryAt: 5000, terminal: false })
+    c.feed({ type: 'failure', request: c.wake(), now: 0, after: 5000, draw: 0, terminal: false })
     c.result(c.wake(), changes())
     if (exhaust) {
       c.feed({ type: 'browse' }); c.feed({ type: 'recover', peer: 'absent' })
-      for (let i = 0; i < 3; i++) c.feed({ type: 'failure', request: c.wake(), retryAt: 0, terminal: false })
+      for (let i = 0; i < 3; i++) c.feed({ type: 'failure', request: c.wake(), now: 0, after: 0, draw: 0, terminal: false })
       expect(c.state.budget).toBe(0)
     }
     c.feed({ type: 'demand', boundary: false, notice: true, replace: [] })
     expect(c.state.noticeDelta).toBe('armed')
-    expect(dmNextWake(c.state, 1000)).toBe(5000)
+    expect(c.nextWake(1000)).toBe(5000)
     c.feed({ type: 'wake', now: 4999 }); expect(c.state.request).toBeUndefined()
     c.feed({ type: 'wake', now: 5000 }); expect(c.state.request?.lane).toBe('delta')
     expect(c.state.noticeDelta).toBe('spent')

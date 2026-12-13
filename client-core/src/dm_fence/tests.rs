@@ -1,7 +1,11 @@
 use super::*;
 
 fn start(fence: &mut DmFence, kind: RequestKind) -> Token {
-    let effects = fence.step(Input::Start(kind));
+    // These fencing and row tests control list issuance independently of lane eligibility.
+    let effects = match kind {
+        RequestKind::List => fence.issue_request(kind),
+        RequestKind::Open => fence.step(Input::StartOpen),
+    };
     assert_eq!(effects.decision, Decision::Apply);
     effects.ticket
 }
@@ -11,12 +15,23 @@ fn row(slot: Slot) -> Entry {
         slot,
         active: true,
         baseline: None,
-        recovery: Recovery::None,
+        peer: 0,
     }
 }
 
 fn page(fence: &mut DmFence, id: Token, entries: &[Entry], held: &[Slot]) -> Effects {
-    fence.step(Input::Page { id, entries, held })
+    if !held.is_empty() {
+        fence.schedule.lane = HELD;
+        fence.schedule.batch = held.to_vec();
+    }
+    let effects = fence.step(Input::Page {
+        id,
+        entries,
+        cursor: 0.0,
+        done: false,
+    });
+    fence.schedule.lane = 0;
+    effects
 }
 
 fn opened(fence: &mut DmFence, id: Token, entry: Entry, renewed: bool) -> Effects {
@@ -28,7 +43,14 @@ fn access(fence: &mut DmFence, slot: Slot, revoked: bool) -> Effects {
 }
 
 fn fail(fence: &mut DmFence, kind: RequestKind, id: Token, terminal: bool) -> Decision {
-    fence.step(Input::Failed { kind, id, terminal }).decision
+    fence
+        .step(Input::Failed {
+            kind,
+            id,
+            terminal,
+            retry: None,
+        })
+        .decision
 }
 
 #[test]
@@ -36,7 +58,11 @@ fn a_boundary_rejects_old_pages_and_open_snapshots() {
     let mut fence = DmFence::new(false);
     let old_list = start(&mut fence, RequestKind::List);
     let old_open = start(&mut fence, RequestKind::Open);
-    fence.step(Input::Boundary(&[]));
+    fence.step(Input::Demand {
+        replace: Some(&[]),
+        periodic: false,
+        notice: false,
+    });
 
     let stale = page(&mut fence, old_list, &[row(1)], &[2]);
     assert_eq!(stale.decision, Decision::Stale);
@@ -112,7 +138,11 @@ fn late_terminals_cannot_close_after_retirement() {
         assert_eq!(fail(&mut fence, kind, current, false), Decision::Apply);
 
         let current = start(&mut fence, kind);
-        fence.step(Input::Boundary(&[]));
+        fence.step(Input::Demand {
+            replace: Some(&[]),
+            periodic: false,
+            notice: false,
+        });
         assert_eq!(fail(&mut fence, kind, current, true), Decision::Close);
         assert_eq!(fence.step(Input::Resume).decision, Decision::Ignore);
     }
@@ -132,10 +162,7 @@ fn disconnect_retires_list_work_but_preserves_a_confirmed_open_for_reread() {
         opened(&mut fence, open, row(1), false).decision,
         Decision::Stale
     );
-    assert_eq!(
-        fence.step(Input::Start(RequestKind::List)).decision,
-        Decision::Ignore
-    );
+    assert_eq!(fence.step(Input::Wake(0.0)).decision, Decision::Ignore);
     fence.step(Input::Resume);
     let reread = start(&mut fence, RequestKind::Open);
     assert_eq!(
@@ -185,15 +212,9 @@ fn selected_row_survives_eviction_and_victims_lose_their_blocks() {
     }
     // Recovery selects without changing recency. Protect the oldest row by selection alone.
     let id = start(&mut fence, RequestKind::List);
-    page(
-        &mut fence,
-        id,
-        &[Entry {
-            recovery: Recovery::Match,
-            ..row(1)
-        }],
-        &[],
-    );
+    fence.schedule.lane = RECOVERY;
+    fence.schedule.peer = 1;
+    page(&mut fence, id, &[Entry { peer: 1, ..row(1) }], &[]);
     fence.step(Input::PeerRefusal(2, Block::Deactivated));
 
     let id = start(&mut fence, RequestKind::List);
@@ -231,7 +252,11 @@ fn stale_renewal_cannot_clear_a_block_or_apply_row_effects() {
     fence.step(Input::PeerRefusal(1, Block::AccessLapsed));
 
     let open = start(&mut fence, RequestKind::Open);
-    fence.step(Input::Boundary(&[]));
+    fence.step(Input::Demand {
+        replace: Some(&[]),
+        periodic: false,
+        notice: false,
+    });
     let stale = opened(&mut fence, open, row(1), true);
     assert_eq!(stale.decision, Decision::Stale);
     assert!(stale.changes.is_empty());
