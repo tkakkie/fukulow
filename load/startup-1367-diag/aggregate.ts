@@ -21,14 +21,28 @@ export function setTimes(requests: RequestSample[]) {
   };
 }
 
-export function distribution(values: number[]) {
+function describe(values: number[], percentile: number) {
   if (values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
   return {
     n: sorted.length, mean: sorted.reduce((a, b) => a + b, 0) / sorted.length,
     p50: sorted[Math.ceil(sorted.length * 0.50) - 1],
-    p95: sorted[Math.ceil(sorted.length * 0.95) - 1],
+    tail: sorted[Math.ceil(sorted.length * percentile) - 1],
   };
+}
+
+export function distribution(values: number[]) {
+  const row = describe(values, 0.95);
+  if (!row) return null;
+  const { tail, ...summary } = row;
+  return { ...summary, p95: tail };
+}
+
+export function timingDistribution(values: number[]) {
+  const row = describe(values, 0.90);
+  if (!row) return null;
+  const { tail, ...summary } = row;
+  return { ...summary, p90: tail };
 }
 
 export const ttfb = (request: RequestSample) => request.headers - request.start;

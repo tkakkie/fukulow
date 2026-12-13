@@ -6,6 +6,7 @@ import type { Readable } from 'node:stream';
 import { connect as tls } from 'node:tls';
 import { setTimeout as delay } from 'node:timers/promises';
 import { config } from './plan.ts';
+import { readTimingHeaders } from './timing-headers.ts';
 
 type ReadOptions = {
   signal: AbortSignal;
@@ -13,6 +14,7 @@ type ReadOptions = {
   body?: object;
   paced?: boolean;
   capture?: boolean;
+  timing?: boolean;
 };
 
 async function drain(stream: Readable, headers: number, options: ReadOptions) {
@@ -59,7 +61,10 @@ export async function httpRead(base: URL, path: string, options: ReadOptions, ag
   const headers = performance.now();
   const payload = await drain(response, headers, { ...options, signal });
   if (!response.complete) throw new Error(`Incomplete response for ${path}`);
-  return { ...payload, start, headers, status: response.statusCode, cookies: response.headers['set-cookie'] ?? [] };
+  return {
+    ...payload, start, headers, status: response.statusCode, cookies: response.headers['set-cookie'] ?? [],
+    timing: options.timing ? readTimingHeaders(response.headers) : undefined,
+  };
 }
 
 export async function openProxySession(origin: URL, signal: AbortSignal) {
@@ -88,7 +93,10 @@ export async function proxyRead(session: ClientHttp2Session, path: string, optio
     const [response] = await once(stream, 'response', { signal });
     const headers = performance.now();
     const payload = await drain(stream, headers, { ...options, signal });
-    return { ...payload, start, headers, status: response[':status'] };
+    return {
+      ...payload, start, headers, status: response[':status'],
+      timing: options.timing ? readTimingHeaders(response) : undefined,
+    };
   } finally {
     stream.destroy();
   }

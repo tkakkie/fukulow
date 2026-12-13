@@ -19,6 +19,7 @@ const USAGE: &str = "Usage: fukulow-server [init --version TAG@sha256:DIGEST [--
 const DATABASE_URL: &str = "DATABASE_URL";
 const PURGE_DATABASE_URL: &str = "FUKULOW_RECEIPT_PURGE_DATABASE_URL";
 const SEND_GROUP_COMMIT: &str = "FUKULOW_SEND_GROUP_COMMIT";
+const SERVER_TIMING_ENV: &str = "FUKULOW_MEASUREMENT_SERVER_TIMING";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let observability = fukulow_server::observability::init();
@@ -127,6 +128,9 @@ async fn server_main(command: Vec<String>) -> Result<(), Box<dyn std::error::Err
     }
     let attachment_uploads = attachment_config::open().await?;
     let config = ServerConfig::from_env()?;
+    if config.serve_options.measurement_server_timing {
+        tracing::warn!(target: "fukulow", event = "measurement_server_timing_enabled");
+    }
     if !config.cookie_secure {
         tracing::warn!(target: "fukulow", event = "http_trial", "Local HTTP trial uses non-Secure cookies. Do not use in production.");
     }
@@ -283,6 +287,11 @@ impl ServerConfig {
         let send_buffer = measurement_listener::send_buffer(
             optional_env(measurement_listener::SEND_BUFFER_ENV)?.as_deref(),
         )?;
+        let measurement_server_timing = match optional_env(SERVER_TIMING_ENV)?.as_deref() {
+            None => false,
+            Some("on") => true,
+            Some(_) => return Err(format!("{SERVER_TIMING_ENV} must be on or unset").into()),
+        };
         fukulow_server::messages::reactions::ReactionEmojiSet::load_embedded()?;
         let setup_token = required_env(
             "FUKULOW_SETUP_TOKEN",
@@ -340,6 +349,7 @@ impl ServerConfig {
             serve_options: ServeOptions {
                 search_engine,
                 allowed_host,
+                measurement_server_timing,
             },
             send_limit,
             send_fifo,

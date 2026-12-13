@@ -4,8 +4,9 @@ pub(crate) mod generic_plan;
 mod owner;
 mod pool;
 mod ready;
+mod request_checkout;
+mod request_timing;
 mod scoped_checkout;
-mod stats;
 mod transaction;
 
 pub(crate) use context::organization_confirming_rollback;
@@ -44,3 +45,10 @@ pub(crate) mod tests;
 
 #[cfg(feature = "internal-bench")]
 pub use stats::PoolBenchmark;
+
+// Keep the pool baseline's independent checkout implementation at its pinned paths.
+#[path = "database/pool_stats.rs"]
+mod pool_stats;
+
+use request_checkout as stats;
+pub(crate) use request_timing::{enable_checkout_timing, measure_checkouts};

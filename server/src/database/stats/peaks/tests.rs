@@ -1,5 +1,5 @@
+use super::super::Stats;
 use super::*;
-use crate::database::stats::Stats;
 use std::sync::Barrier;
 
 #[test]

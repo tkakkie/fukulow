@@ -22,8 +22,8 @@ export function docker(args: string[], env = process.env, input?: string, timeou
   }
 }
 
-export function verifyImages() {
-  for (const [arm, pin] of Object.entries(config.images)) {
+export function verifyImages(mode: 'replay' | 'timing' = 'replay') {
+  for (const [arm, pin] of Object.entries(mode === 'timing' ? { timing: config.timingImage } : config.images)) {
     if (docker(['image', 'inspect', '--format', '{{.Id}}', pin.tag]) !== pin.digest ||
         docker(['image', 'inspect', '--format', '{{index .Config.Labels "org.opencontainers.image.revision"}}', pin.digest]) !== pin.source) {
       throw new Error(`Image ID or source label mismatch for ${arm}`);
@@ -39,12 +39,14 @@ export function digestReference(image: string) {
   return `${match[1]}@${match[2]}`;
 }
 
-export function stack(project: string, arm: Arm, edgePrefix: string, signal: AbortSignal) {
+type StackImage = Arm | { timing: 'on'; logDir: string } | { timing: 'off' };
+
+export function stack(project: string, image: StackImage, edgePrefix: string, signal: AbortSignal) {
   const token = randomUUID();
   // Prevent inherited Compose and FUKULOW settings from redirecting this disposable stack.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(COMPOSE_|FUKULOW_|POSTGRES_|DIAG_)/.test(key)));
   Object.assign(env, {
-    DIAG_IMAGE: config.images[arm].digest,
+    DIAG_IMAGE: typeof image === 'string' ? config.images[image].digest : config.timingImage.digest,
     COMPOSE_DISABLE_ENV_FILE: 'true',
     FUKULOW_VERSION: '0.0.0-diag',
     FUKULOW_DOMAIN: 'localhost',
@@ -53,6 +55,13 @@ export function stack(project: string, arm: Arm, edgePrefix: string, signal: Abo
     POSTGRES_PASSWORD: randomUUID(),
     POSTGRES_APP_PASSWORD: randomUUID(),
   });
+  if (typeof image !== 'string' && image.timing === 'on') {
+    Object.assign(env, {
+      FUKULOW_MEASUREMENT_SERVER_TIMING: 'on',
+      DIAG_CADDYFILE: join(kit, 'Caddyfile'),
+      DIAG_CADDY_LOG_DIR: image.logDir,
+    });
+  }
   const dc = (args: string[], input?: string, timeout?: number) => docker([
     'compose', '--project-name', project, '--env-file', '/dev/null', '--profile', 'caddy',
     '-f', join(root, 'compose.yml'), '-f', join(kit, 'compose.yml'), ...args,
