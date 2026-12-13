@@ -40,6 +40,61 @@ export function instrument(root: string) {
     }
     if (state.historyEpoch`],
   ]);
+  const delivery = readFileSync(join(root, 'web/src/notification-delivery.ts'), 'utf8');
+  if (delivery.includes('const target = createActivityTarget<void>({')) instrumentDrain(root, trace);
+  else instrumentSinglePage(root, trace);
+}
+
+function instrumentDrain(root: string, trace: string) {
+  edit(root, 'web/src/notification-delivery.ts', [
+    ['    const positions = new WasmNotificationPositions(row.as_of_seq)',
+      `    const positions = new WasmNotificationPositions(row.as_of_seq)
+    ${trace}.baseline(id, row.as_of_seq, row.read_seq)`],
+    ['    const target = createActivityTarget<void>({',
+      '    const target = createActivityTarget<void>({\n      notifyTrace: id,'],
+    ['      clearTimeout(timer)\n      timer = setTimeout(() => {\n        timer = undefined',
+      `      clearTimeout(timer)
+      ${trace}.notificationDemand(id, true)
+      timer = setTimeout(() => {
+        timer = undefined
+        ${trace}.notificationDemand(id, false)`],
+    ['        clearTimeout(timer)\n        timer = undefined',
+      `        clearTimeout(timer)
+        timer = undefined
+        ${trace}.notificationDemand(id, false)`],
+    ['          const result = await options.readEvents(id, { after_seq: after, history_generation: history, limit: PAGE_SIZE }, signal, stillCurrent)',
+      `          const pending = options.readEvents(id, { after_seq: after, history_generation: history, limit: PAGE_SIZE }, signal, stillCurrent)
+          const traceId = ${trace}.notificationRead(id)
+          const result = await pending
+          if (stillCurrent()) ${trace}.floor(traceId, positions.floor())`],
+    ['          for (const event of events) decide(event)',
+      `          for (const event of events) decide(event)
+          ${trace}.accepted(traceId, positions.floor(), last)`],
+  ]);
+  edit(root, 'web/src/notification-session.ts', [
+    ['  const sessionCheck = createActivityTarget<typeof pendingShows>({',
+      '  const sessionCheck = createActivityTarget<{ shows: typeof pendingShows; id?: string }>({\n    notifyTrace: "me",'],
+    ['if (!shows.length) return { ok: true, data: shows }',
+      'if (!shows.length) return { ok: true, data: { shows } }'],
+    ['      const result = await readSession(signal)',
+      `      const pending = readSession(signal)
+      const id = ${trace}.latest("me")
+      ${trace}.gate(id, shows.length)
+      const result = await pending`],
+    ['if (!acceptsSession(result)) return { ok: true, data: [] }',
+      'if (!acceptsSession(result)) return { ok: true, data: { shows: [], id } }'],
+    ['return result.ok ? { ok: true, data: shows } : result',
+      'return result.ok ? { ok: true, data: { shows, id } } : result'],
+    ['    accept(shows) {\n      pendingShows.splice(0, shows.length)\n      for (const entry of shows) entry.show()',
+      `    accept({ shows, id }) {
+      pendingShows.splice(0, shows.length)
+      const before = ${trace}.noticeCount()
+      for (const entry of shows) entry.show()
+      if (id !== undefined) ${trace}.dispatched(id, ${trace}.noticeCount() - before)`],
+  ]);
+}
+
+function instrumentSinglePage(root: string, trace: string) {
   edit(root, 'web/src/notification-delivery.ts', [
     ['type EventPage = { events: NotificationEvent[]; skipThrough?: number }',
       'type EventPage = { events: NotificationEvent[]; skipThrough?: number; traceId: string }'],

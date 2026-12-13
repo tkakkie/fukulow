@@ -49,10 +49,12 @@ if (import.meta.main) {
     boundary.snapshot();
     phase = 'Chromium setup';
     unconfirmed = true;
+    const setup = AbortSignal.any([stop.signal, AbortSignal.timeout(60_000)]);
     chromium = await bounded(browserHost(out, owner, async error => {
       stop.abort(error);
-    }), AbortSignal.any([stop.signal, AbortSignal.timeout(60_000)]));
+    }), setup);
     unconfirmed = false;
+    await bounded(chromium.affinity('after-launch'), setup);
     record({ chromium: chromium.browser.version() });
     for (const block of plan(mode)) {
       phase = `${block.cell}/${block.ordinal} ${block.arm}`;
