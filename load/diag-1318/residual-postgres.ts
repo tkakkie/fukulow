@@ -17,7 +17,9 @@ SELECT jsonb_build_object(
   'checkpoint', (SELECT to_jsonb(c) FROM pg_stat_checkpointer c),
   'io', (SELECT jsonb_agg(i ORDER BY backend_type, object, context) FROM pg_stat_io i),
   'vm', (SELECT to_jsonb(vm) FROM pg_visibility_map_summary('public.message_search_terms'::regclass) vm),
-  'vacuum', (SELECT coalesce(jsonb_agg(v ORDER BY pid), '[]') FROM pg_stat_progress_vacuum v WHERE datname=current_database()),
+  'vacuum', (SELECT coalesce(jsonb_agg(jsonb_build_object(
+    'pid', v.pid, 'relid', v.relid::bigint, 'phase', v.phase, 'heap_blks_scanned', v.heap_blks_scanned::bigint
+  ) ORDER BY v.pid), '[]') FROM pg_stat_progress_vacuum v WHERE v.datname=current_database()),
   'foreignMaintenance', EXISTS (SELECT 1 FROM pg_stat_activity WHERE backend_type = 'autovacuum worker'
     AND (query LIKE '%to prevent wraparound%' OR query LIKE '%pg_catalog.%' OR query LIKE '%information_schema.%')),
   'activity', (SELECT coalesce(jsonb_agg(a ORDER BY pid), '[]') FROM activity a));`;
