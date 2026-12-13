@@ -7,7 +7,7 @@ Account/アカウント, Organization/組織, Member/メンバー, Role (Owner/�
 Channel/チャンネル (public/private or DM), Channel manager/チャンネル管理者, Topic/トピック, Message/メッセージ, Saved Message/保存済みメッセージ, Reply/返信, Reply chain/返信のつながり,
 Move to topic/トピックに移動, Direct message (DM)/ダイレクトメッセージ, Mention/メンション, Unread/未読,
 Reaction/リアクション, Attachment/添付ファイル, Search/検索, Notification/通知, Edit/編集, Delete/削除,
-Archive/アーカイブ, Sign in/ログイン, Settings/設定, section/セクション, Other Channels/その他のチャンネル.
+Archive/アーカイブ, Sign in/ログイン, Settings/設定, section/セクション, Other Channels/その他のチャンネル, Mute/ミュート.
 
 Channel manager/チャンネル管理者 names the private Channel grant right (`manager`), independent of Organization Role. A usable manager also includes an Owner/Admin with a usable grant; neither kind bypasses Channel access.
 
@@ -31,7 +31,7 @@ Later: attachments, reactions, push notifications, bots/webhooks, OIDC.
 - [Realtime](spec/realtime.md): Real-time sync contract; Mention and Mention unread (#152, implemented); Message body formatting (#628, implemented); Organization activity notices (#307, implemented); Desktop notifications (#413, approved, not implemented).
 - [Direct messages](spec/dms.md): DM pair/grant lifetimes, permissions, send eligibility, durable discovery and acceptance gates (#151).
 - [Saved Messages](spec/saved.md): Personal saves, current access and unavailable items (#1578).
-- [Sections](spec/sections.md): Personal layout, effective access, ordering, concurrency and REST contract (#204, implemented).
+- [Sections](spec/sections.md): Personal layout (#204) and Channel mute (#1580), including access, ordering and concurrency.
 
 ## Performance targets (first)
 One node: 10k concurrent connections, thousands of message writes/s. Measure with load tests before optimizing.

@@ -20,7 +20,7 @@ export const row = (id: string, patch: Partial<UnreadChannel> = {}): UnreadChann
   main_unread_count: 3, mention_unread_count: 0, main_mention_unread_count: 0, ...patch,
 })
 export const layout = (generation: string, channel_ids: string[] = ['A'], name = 'Saved'): SectionLayout => ({
-  generation, sections: [{ id: 'S', name, channel_ids }], other_channel_ids: [],
+  generation, sections: [{ id: 'S', name, channel_ids }], muted_channel_ids: [], other_channel_ids: [],
 })
 export const database = () => ({ layout: layout('1'), rows: [row('A')] })
 type Db = ReturnType<typeof database>
@@ -46,6 +46,7 @@ export function client(db: Db = database(), options: {
     reorder: vi.fn<SectionsApi['reorder']>(async () => ok(undefined)),
     moveChannel: vi.fn<SectionsApi['moveChannel']>(async () => ok(undefined)),
     reorderChannels: vi.fn<SectionsApi['reorderChannels']>(async () => ok(undefined)),
+    setChannelMuted: vi.fn<SectionsApi['setChannelMuted']>(async () => ok(undefined)),
     delete: vi.fn<SectionsApi['delete']>(async () => ok(undefined)),
   }
   const channelsApi = { listChannels: list, createChannel: vi.fn(async () => ok(row('new'))) }

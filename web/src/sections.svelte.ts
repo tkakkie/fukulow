@@ -21,6 +21,7 @@ export function sectionsAdapter(sections: Sections) {
     reorder: (body: SectionOrder) => sections.reorder(body),
     moveChannel: (channel: string, body: MoveChannel) => sections.moveChannel(channel, body),
     reorderChannels: (body: ChannelOrder) => sections.reorderChannels(body),
+    setChannelMuted: (channel: string, muted: boolean) => sections.setChannelMuted(channel, muted),
     delete: (id: string) => sections.delete(id),
   }
 }

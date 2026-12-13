@@ -282,7 +282,7 @@ async fn ownership_and_tenant_denials(pool: PgPool) {
             StatusCode::OK
         )
         .await,
-        json!({"generation":"1","sections":[{"id":private,"name":"Same account, different Organization","channel_ids":[]}],"other_channel_ids":[]})
+        json!({"generation":"1","sections":[{"id":private,"name":"Same account, different Organization","channel_ids":[]}],"muted_channel_ids":[],"other_channel_ids":[]})
     );
     assert_eq!(f.get(SECTIONS).await, original);
 }
@@ -628,7 +628,7 @@ async fn regained_slots_and_reactivation(pool: PgPool) {
     grant(&f, left, id, true).await;
     assert_eq!(
         layout_as(&f, &token).await,
-        json!({"generation":"6","sections":[],"other_channel_ids":[left,middle]})
+        json!({"generation":"6","sections":[],"muted_channel_ids":[],"other_channel_ids":[left,middle]})
     );
     let remaining: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM member_section_placements WHERE organization_id=$1 AND member_id=$2",
@@ -650,7 +650,7 @@ async fn automatic_tail_noop_and_materialization(pool: PgPool) {
         .await;
     assert_eq!(
         f.get(SECTIONS).await,
-        json!({"generation":"0","sections":[],"other_channel_ids":[a,z]})
+        json!({"generation":"0","sections":[],"muted_channel_ids":[],"other_channel_ids":[a,z]})
     );
     let m = f.channel("Middle", "public").await;
     assert_eq!(f.get(SECTIONS).await["other_channel_ids"], json!([a, m, z]));
@@ -661,7 +661,7 @@ async fn automatic_tail_noop_and_materialization(pool: PgPool) {
     let extra = f.channel("Aardvark", "public").await;
     assert_eq!(
         f.get(SECTIONS).await,
-        json!({"generation":"1","sections":[],"other_channel_ids":[z,m,a,extra]})
+        json!({"generation":"1","sections":[],"muted_channel_ids":[],"other_channel_ids":[z,m,a,extra]})
     );
 }
 
@@ -686,7 +686,7 @@ async fn dm_participants_cannot_place_dms(pool: PgPool) {
     let before = f.get(SECTIONS).await;
     assert_eq!(
         before,
-        json!({"generation":"2","sections":[{"id":group,"name":"Ordinary Channels","channel_ids":[ordinary]}],"other_channel_ids":[]})
+        json!({"generation":"2","sections":[{"id":group,"name":"Ordinary Channels","channel_ids":[ordinary]}],"muted_channel_ids":[],"other_channel_ids":[]})
     );
     placement_denials(&f, &f.token, group, dm).await;
     assert_eq!(f.get(SECTIONS).await, before);

@@ -257,6 +257,10 @@ export const reorderSectionChannels = (org: string, body: components['schemas'][
 export const deleteSection = (org: string, id: string, f: typeof fetch = fetch, signal?: AbortSignal) =>
   call<undefined>(f, `${sectionsPath(org)}/${encodeURIComponent(id)}`, { method: 'DELETE', signal }, false, 204)
 
+export const setChannelMuted = (org: string, channel: string, muted: boolean, f: typeof fetch = fetch, signal?: AbortSignal) =>
+  call<undefined>(f, `${orgPath(org)}/me/channel-mutes/${encodeURIComponent(channel)}`,
+    { method: muted ? 'PUT' : 'DELETE', signal }, false, 204)
+
 export type { Dm, DmChanges, DmDiscovery, DmList, OpenDmRequest } from './api-schema'
 export type DmListQuery = NonNullable<import('./api-schema').operations['list_dms']['parameters']['query']>
 export type DmChangesQuery = import('./api-schema').operations['dm_changes']['parameters']['query']

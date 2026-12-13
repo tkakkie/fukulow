@@ -54,7 +54,7 @@ describe('personal sections adapter & UI', () => {
   it('holds sections at Session creation and refetches on sections_changed while left column is not mounted', async () => {
     vi.useFakeTimers()
     const db = database()
-    db.layout = { generation: '1', sections: [{ id: 's1', name: '開発', channel_ids: ['A'] }], other_channel_ids: [] }
+    db.layout = { generation: '1', sections: [{ id: 's1', name: '開発', channel_ids: ['A'] }], muted_channel_ids: [], other_channel_ids: [] }
     db.rows = [row('A', { name: 'general' })]
     const c = client(db)
     cleanups.push(() => c.session.close())
@@ -65,7 +65,7 @@ describe('personal sections adapter & UI', () => {
     await c.ready()
     expect(c.groups()).toEqual([['s1', ['A']], [null, []]])
 
-    db.layout = { generation: '2', sections: [{ id: 's1', name: '開発チーム', channel_ids: ['A'] }], other_channel_ids: [] }
+    db.layout = { generation: '2', sections: [{ id: 's1', name: '開発チーム', channel_ids: ['A'] }], muted_channel_ids: [], other_channel_ids: [] }
     c.event({ type: 'sections_changed', generation: '2' })
     await vi.advanceTimersByTimeAsync(200)
     expect(c.sections.get().generation).toBe('2')
@@ -75,7 +75,7 @@ describe('personal sections adapter & UI', () => {
   it('keeps Channel-list failure visible while hiding retry during reconnect, then restores retry on activity_ready if error persists', async () => {
     vi.useFakeTimers()
     const db = database()
-    db.layout = { generation: '1', sections: [{ id: 's1', name: '開発', channel_ids: ['A'] }], other_channel_ids: [] }
+    db.layout = { generation: '1', sections: [{ id: 's1', name: '開発', channel_ids: ['A'] }], muted_channel_ids: [], other_channel_ids: [] }
     db.rows = [row('A', { name: 'general' })]
     const c = client(db, { initialList: Promise.resolve(http(503, 'service unavailable')) })
     cleanups.push(() => c.session.close())
@@ -137,7 +137,7 @@ describe('personal sections adapter & UI', () => {
         { id: 's2', name: '運用', channel_ids: ['B'] },
         { id: 's1', name: '開発', channel_ids: ['A'] },
       ],
-      other_channel_ids: ['C'],
+      muted_channel_ids: [], other_channel_ids: ['C'],
     }
     db.rows = [
       row('A', { name: 'dev', unread_count: 4, mention_unread_count: 1 }),
@@ -215,7 +215,7 @@ describe('personal sections adapter & UI', () => {
         { id: 's2', name: '運用', channel_ids: ['B'] },
         { id: 's1', name: '開発', channel_ids: ['A', 'C'] },
       ],
-      other_channel_ids: [],
+      muted_channel_ids: [], other_channel_ids: [],
     }
     c.event({ type: 'sections_changed', generation: '2' })
     await vi.advanceTimersByTimeAsync(200)
@@ -227,7 +227,7 @@ describe('personal sections adapter & UI', () => {
   it('closes an open move dialog without retaining revoked Channel details, restores fallback focus, and keeps empty custom sections editable', async () => {
     vi.useFakeTimers()
     const db = database()
-    db.layout = { generation: '1', sections: [{ id: 's1', name: '限定', channel_ids: ['A'] }], other_channel_ids: [] }
+    db.layout = { generation: '1', sections: [{ id: 's1', name: '限定', channel_ids: ['A'] }], muted_channel_ids: [], other_channel_ids: [] }
     db.rows = [row('A', { name: 'secret', visibility: 'private' })]
     const c = client(db)
     cleanups.push(() => c.session.close())
@@ -287,7 +287,7 @@ describe('personal sections adapter & UI', () => {
         { id: 's1', name: '第一', channel_ids: ['A', 'B'] },
         { id: 's2', name: '第二', channel_ids: [] },
       ],
-      other_channel_ids: ['C'],
+      muted_channel_ids: [], other_channel_ids: ['C'],
     }
     db.rows = [row('A', { name: 'alpha' }), row('B', { name: 'beta' }), row('C', { name: 'gamma' })]
     const c = client(db)
@@ -318,7 +318,7 @@ describe('personal sections adapter & UI', () => {
       db.layout = {
         generation: '2',
         sections: section_ids.map(id => db.layout.sections.find(s => s.id === id)!),
-        other_channel_ids: db.layout.other_channel_ids,
+        muted_channel_ids: [], other_channel_ids: db.layout.other_channel_ids,
       }
       return ok(undefined)
     })
@@ -332,7 +332,7 @@ describe('personal sections adapter & UI', () => {
       db.layout = {
         generation: '3',
         sections: db.layout.sections.map(s => (s.id === section_id ? { ...s, channel_ids } : s)),
-        other_channel_ids: db.layout.other_channel_ids,
+        muted_channel_ids: [], other_channel_ids: db.layout.other_channel_ids,
       }
       return ok(undefined)
     })
@@ -346,7 +346,7 @@ describe('personal sections adapter & UI', () => {
       db.layout = {
         generation: '4',
         sections: db.layout.sections.map(s => (s.id === section_id ? { ...s, channel_ids: [...s.channel_ids, ch] } : s)),
-        other_channel_ids: db.layout.other_channel_ids.filter(id => id !== ch),
+        muted_channel_ids: [], other_channel_ids: db.layout.other_channel_ids.filter(id => id !== ch),
       }
       return ok(undefined)
     })
@@ -367,7 +367,7 @@ describe('personal sections adapter & UI', () => {
       db.layout = {
         generation: '5',
         sections: db.layout.sections.filter(s => s.id !== id),
-        other_channel_ids: [...db.layout.other_channel_ids, ...(removed?.channel_ids ?? [])],
+        muted_channel_ids: [], other_channel_ids: [...db.layout.other_channel_ids, ...(removed?.channel_ids ?? [])],
       }
       return ok(undefined)
     })
@@ -384,7 +384,7 @@ describe('personal sections adapter & UI', () => {
       db.layout = {
         generation: '6',
         sections: db.layout.sections.filter(s => s.id !== id),
-        other_channel_ids: [...db.layout.other_channel_ids, ...(removed?.channel_ids ?? [])],
+        muted_channel_ids: [], other_channel_ids: [...db.layout.other_channel_ids, ...(removed?.channel_ids ?? [])],
       }
       return ok(undefined)
     })
@@ -399,7 +399,7 @@ describe('personal sections adapter & UI', () => {
   it('focuses Channel-list heading when deleting the only section and Other Channels is empty', async () => {
     vi.useFakeTimers()
     const db = database()
-    db.layout = { generation: '1', sections: [{ id: 's1', name: '空', channel_ids: [] }], other_channel_ids: [] }
+    db.layout = { generation: '1', sections: [{ id: 's1', name: '空', channel_ids: [] }], muted_channel_ids: [], other_channel_ids: [] }
     db.rows = []
     const c = client(db)
     cleanups.push(() => c.session.close())
@@ -425,7 +425,7 @@ describe('personal sections adapter & UI', () => {
     await settle()
 
     c.sectionsApi.delete.mockImplementationOnce(async () => {
-      db.layout = { generation: '2', sections: [], other_channel_ids: [] }
+      db.layout = { generation: '2', sections: [], muted_channel_ids: [], other_channel_ids: [] }
       return ok(undefined)
     })
     host.querySelector('[data-section-id="s1"] button[aria-label="セクションを削除"]')!.click()
@@ -490,7 +490,7 @@ describe('personal sections adapter & UI', () => {
         { id: 's1', name: '先頭', channel_ids: ['A'] },
         { id: 's2', name: '末尾', channel_ids: [] },
       ],
-      other_channel_ids: [],
+      muted_channel_ids: [], other_channel_ids: [],
     }
     db.rows = [row('A', { name: 'alpha' })]
     const c = client(db)
@@ -523,7 +523,7 @@ describe('personal sections adapter & UI', () => {
       db.layout = {
         generation: '2',
         sections: db.layout.sections.map(s => (s.id === id ? { ...s, name } : s)),
-        other_channel_ids: [],
+        muted_channel_ids: [], other_channel_ids: [],
       }
       return ok(undefined)
     })
@@ -543,7 +543,7 @@ describe('personal sections adapter & UI', () => {
       db.layout = {
         generation: '3',
         sections: db.layout.sections.filter(s => s.id !== id),
-        other_channel_ids: [],
+        muted_channel_ids: [], other_channel_ids: [],
       }
       return ok(undefined)
     })
@@ -565,7 +565,7 @@ describe('personal sections adapter & UI', () => {
         { id: 's2', name: '二', channel_ids: [] },
         { id: 's3', name: '三', channel_ids: ['A'] },
       ],
-      other_channel_ids: [],
+      muted_channel_ids: [], other_channel_ids: [],
     }
     db.rows = [row('A', { name: 'alpha' })]
     const c = client(db)
@@ -596,7 +596,7 @@ describe('personal sections adapter & UI', () => {
         { id: 's3', name: '三', channel_ids: ['A'] },
         { id: 's2', name: '二', channel_ids: [] },
       ],
-      other_channel_ids: [],
+      muted_channel_ids: [], other_channel_ids: [],
     }))
     await vi.advanceTimersByTimeAsync(200)
     await settle()
@@ -619,7 +619,7 @@ describe('personal sections adapter & UI', () => {
         { id: 's2', name: '二', channel_ids: [] },
         { id: 's3', name: '三', channel_ids: ['A'] },
       ],
-      other_channel_ids: [],
+      muted_channel_ids: [], other_channel_ids: [],
     }))
     await vi.advanceTimersByTimeAsync(200)
     await settle()
@@ -636,7 +636,7 @@ describe('personal sections adapter & UI', () => {
         { id: 's2', name: 'その他のチャンネル', channel_ids: [] },
         { id: 's3', name: '開発', channel_ids: [] },
       ],
-      other_channel_ids: ['A'],
+      muted_channel_ids: [], other_channel_ids: ['A'],
     }
     db.rows = [row('A', { name: 'alpha' })]
     const c = client(db)
@@ -669,7 +669,7 @@ describe('personal sections adapter & UI', () => {
       db.layout = {
         generation: '2',
         sections: db.layout.sections.map(s => (s.id === section_id ? { ...s, channel_ids: [ch] } : s)),
-        other_channel_ids: [],
+        muted_channel_ids: [], other_channel_ids: [],
       }
       return ok(undefined)
     })
@@ -687,7 +687,7 @@ describe('personal sections adapter & UI', () => {
       db.layout = {
         generation: '3',
         sections: db.layout.sections.map(s => ({ ...s, channel_ids: s.channel_ids.filter(id => id !== ch) })),
-        other_channel_ids: [ch],
+        muted_channel_ids: [], other_channel_ids: [ch],
       }
       return ok(undefined)
     })
@@ -712,7 +712,7 @@ describe('personal sections adapter & UI', () => {
         { id: 's1', name: '一', channel_ids: ['A'] },
         { id: 's2', name: '二', channel_ids: [] },
       ],
-      other_channel_ids: ['B'],
+      muted_channel_ids: [], other_channel_ids: ['B'],
     }
     db.rows = [row('A', { name: 'alpha' }), row('B', { name: 'beta' })]
     const c = client(db)
@@ -759,7 +759,7 @@ describe('personal sections adapter & UI', () => {
         { id: 's1', name: '一', channel_ids: [] },
         { id: 's2', name: '二', channel_ids: ['A'] },
       ],
-      other_channel_ids: ['B'],
+      muted_channel_ids: [], other_channel_ids: ['B'],
     }))
     await vi.advanceTimersByTimeAsync(200)
     await settle()
@@ -794,7 +794,7 @@ describe('personal sections adapter & UI', () => {
         { id: 's1', name: '一', channel_ids: ['A'] },
         { id: 's2', name: '二', channel_ids: [] },
       ],
-      other_channel_ids: ['B'],
+      muted_channel_ids: [], other_channel_ids: ['B'],
     }
     pendingWrite.resolve(ok(undefined))
     await vi.advanceTimersByTimeAsync(200)
@@ -805,7 +805,7 @@ describe('personal sections adapter & UI', () => {
     // channelListHeading prop) -> falls back to a visible control, never body.
     c.sectionsApi.moveChannel.mockImplementationOnce(async () => {
       db.rows = []
-      db.layout = { generation: '4', sections: [], other_channel_ids: [] }
+      db.layout = { generation: '4', sections: [], muted_channel_ids: [], other_channel_ids: [] }
       return ok(undefined)
     })
     host.querySelector('[data-channel-id="A"] button[aria-label="チャンネルを移動"]')!.click()
@@ -830,7 +830,7 @@ describe('personal sections adapter & UI', () => {
         { id: 's1', name: '一', channel_ids: ['A'] },
         { id: 's2', name: '二', channel_ids: [] },
       ],
-      other_channel_ids: [],
+      muted_channel_ids: [], other_channel_ids: [],
     }
     db.rows = [row('A', { name: 'alpha' })]
     const c = client(db)
@@ -875,7 +875,7 @@ describe('personal sections adapter & UI', () => {
         { id: 's1', name: '一', channel_ids: [] },
         { id: 's2', name: '二', channel_ids: ['A'] },
       ],
-      other_channel_ids: [],
+      muted_channel_ids: [], other_channel_ids: [],
     }))
     await vi.advanceTimersByTimeAsync(200)
     await settle()
@@ -892,7 +892,7 @@ describe('personal sections adapter & UI', () => {
         { id: 's1', name: '一', channel_ids: [] },
         { id: 's2', name: '二', channel_ids: [] },
       ],
-      other_channel_ids: [],
+      muted_channel_ids: [], other_channel_ids: [],
     }
     db.rows = []
     const c = client(db)
@@ -950,7 +950,7 @@ describe('personal sections adapter & UI', () => {
         { id: 's2', name: '二', channel_ids: [] },
         { id: 's1', name: '一', channel_ids: [] },
       ],
-      other_channel_ids: [],
+      muted_channel_ids: [], other_channel_ids: [],
     }))
     await vi.advanceTimersByTimeAsync(200)
     await settle()
@@ -966,7 +966,7 @@ describe('personal sections adapter & UI', () => {
         { id: 's1', name: '一', channel_ids: [] },
         { id: 's2', name: '二', channel_ids: [] },
       ],
-      other_channel_ids: [],
+      muted_channel_ids: [], other_channel_ids: [],
     }
     db.rows = []
     const c = client(db)
@@ -1000,7 +1000,7 @@ describe('personal sections adapter & UI', () => {
         { id: 's2', name: '二', channel_ids: [] },
         { id: 's1', name: '一', channel_ids: [] },
       ],
-      other_channel_ids: [],
+      muted_channel_ids: [], other_channel_ids: [],
     }))
     await vi.advanceTimersByTimeAsync(200)
     await settle()
@@ -1018,7 +1018,7 @@ describe('personal sections adapter & UI', () => {
         { id: 'C', name: 'C', channel_ids: [] },
         { id: 'D', name: 'D', channel_ids: [] },
       ],
-      other_channel_ids: [],
+      muted_channel_ids: [], other_channel_ids: [],
     }
     db.rows = []
     const c = client(db)
@@ -1043,7 +1043,7 @@ describe('personal sections adapter & UI', () => {
           { id: 'C', name: 'C', channel_ids: [] },
           { id: 'D', name: 'D', channel_ids: [] },
         ],
-        other_channel_ids: [],
+        muted_channel_ids: [], other_channel_ids: [],
       }
       return ok(undefined)
     })
@@ -1065,7 +1065,7 @@ describe('personal sections adapter & UI', () => {
         { id: 's1', name: '一', channel_ids: [] },
         { id: 's2', name: '二', channel_ids: [] },
       ],
-      other_channel_ids: [],
+      muted_channel_ids: [], other_channel_ids: [],
     }
     db1.rows = []
     const c1 = client(db1)
@@ -1078,7 +1078,7 @@ describe('personal sections adapter & UI', () => {
         { id: 't1', name: '甲', channel_ids: [] },
         { id: 't2', name: '乙', channel_ids: [] },
       ],
-      other_channel_ids: [],
+      muted_channel_ids: [], other_channel_ids: [],
     }
     db2.rows = []
     const c2 = client(db2)

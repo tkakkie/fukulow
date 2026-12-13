@@ -145,3 +145,57 @@ pub(crate) async fn channel_order(
         .await
         .map(write_response)
 }
+
+#[utoipa::path(put, path="/api/v1/orgs/{org}/me/channel-mutes/{channel_id}",
+    params(("org"=Uuid,Path),("channel_id"=Uuid,Path)), security(("cookie"=[]),("bearer"=[])),
+    responses((status=204,description="Channel mute state set or already current"),
+    (status=400,description="invalid input or dm_channel_fixed for an accessible DM",body=ErrorBody),
+    (status=401,description="Account Session unavailable",body=ErrorBody),
+    (status=404,description="organization_unavailable or channel not found",body=ErrorBody),
+    (status=409,description="channel_archived",body=ErrorBody),
+    (status=500,description="internal error",body=ErrorBody),
+    (status=503,description="lock_contention on a lock timeout (no Retry-After)",body=ErrorBody)))]
+pub(crate) async fn mute(
+    State(state): State<AppState>,
+    Extension(activity): Extension<activity::Activity>,
+    owner: Owner,
+    TargetId(channel): TargetId,
+    body: axum::body::Body,
+) -> Result<Response, ApiError> {
+    set_mute(&state, activity, owner, channel, true, body).await
+}
+
+#[utoipa::path(delete, path="/api/v1/orgs/{org}/me/channel-mutes/{channel_id}",
+    params(("org"=Uuid,Path),("channel_id"=Uuid,Path)), security(("cookie"=[]),("bearer"=[])),
+    responses((status=204,description="Channel mute state set or already current"),
+    (status=400,description="invalid input or dm_channel_fixed for an accessible DM",body=ErrorBody),
+    (status=401,description="Account Session unavailable",body=ErrorBody),
+    (status=404,description="organization_unavailable or channel not found",body=ErrorBody),
+    (status=409,description="channel_archived",body=ErrorBody),
+    (status=500,description="internal error",body=ErrorBody),
+    (status=503,description="lock_contention on a lock timeout (no Retry-After)",body=ErrorBody)))]
+pub(crate) async fn unmute(
+    State(state): State<AppState>,
+    Extension(activity): Extension<activity::Activity>,
+    owner: Owner,
+    TargetId(channel): TargetId,
+    body: axum::body::Body,
+) -> Result<Response, ApiError> {
+    set_mute(&state, activity, owner, channel, false, body).await
+}
+
+async fn set_mute(
+    state: &AppState,
+    activity: activity::Activity,
+    owner: Owner,
+    channel: Uuid,
+    muted: bool,
+    body: axum::body::Body,
+) -> Result<Response, ApiError> {
+    axum::body::to_bytes(body, 0)
+        .await
+        .map_err(|_| ApiError::bad_request())?;
+    write(state, activity, owner, Mutation::Mute { channel, muted })
+        .await
+        .map(write_response)
+}

@@ -3,7 +3,7 @@
  * チャンネル, トピック and 操作 entries with shortcut hints from `keymap-format.ts`.
  * Never calls server Search or performs I/O.
  */
-import { detectPlatform, type KeymapPlatform } from './keymap'
+import { channelMuteLabel, detectPlatform, type KeymapPlatform } from './keymap'
 import { formatShortcut } from './keymap-format'
 
 export type PaletteGroupKind = 'channel' | 'topic' | 'action'
@@ -12,6 +12,7 @@ export type PaletteCommand =
   | { readonly kind: 'select-channel'; readonly channelId: string }
   | { readonly kind: 'select-topic'; readonly topicId: string }
   | { readonly kind: 'open-saved' }
+  | { readonly kind: 'set-channel-mute'; readonly channelId: string; readonly muted: boolean }
   | { readonly kind: 'toggle-panel' }
   | { readonly kind: 'open-shortcuts' }
   | { readonly kind: 'copy-message-link' }
@@ -54,6 +55,7 @@ export type PaletteTopicInput = {
 }
 
 export type PaletteActionAvailability = {
+  readonly channelMute?: { readonly channelId: string; readonly muted: boolean }
   readonly openSaved?: boolean
   readonly togglePanel: boolean
   readonly copyMessageLink?: boolean
@@ -108,6 +110,16 @@ export function buildPaletteItems(input: PaletteSourceInput): PaletteItem[] {
       unread: topic.unread,
       keywords: [label, topic.channelName ?? '', 'トピック'],
       command: { kind: 'select-topic', topicId: topic.topicId },
+    })
+  }
+
+  const channelMute = input.availability.channelMute
+  if (channelMute) {
+    items.push({
+      id: `action:channel-mute:${channelMute.channelId}:${channelMute.muted}`,
+      group: 'action',
+      label: channelMuteLabel(channelMute.muted),
+      command: { kind: 'set-channel-mute', channelId: channelMute.channelId, muted: !channelMute.muted },
     })
   }
 

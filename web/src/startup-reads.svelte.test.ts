@@ -84,7 +84,7 @@ const timelinePage = (generation = GEN): TimelinePage => ({
 const sectionLayout = (generation = '1'): SectionLayout => ({
   generation,
   sections: [],
-  other_channel_ids: [CHANNEL],
+  muted_channel_ids: [], other_channel_ids: [CHANNEL],
 })
 
 const dmChanges = (lane: string): DmChanges => ({

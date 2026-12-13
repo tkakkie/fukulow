@@ -418,7 +418,7 @@ test('beforeunload warns for a draft in an Organization that is not selected, in
       : { json: { ...member, organization: otherOrganization } })
     if (path.endsWith('/me/sections')) return route.fulfill(unavailable
       ? { status: 404, json: { error: 'organization_unavailable' } }
-      : { json: { generation: '0', sections: [], other_channel_ids: [] } satisfies import('../src/api-schema.d.ts').components['schemas']['SectionLayout'] })
+      : { json: { generation: '0', sections: [], muted_channel_ids: [], other_channel_ids: [] } satisfies import('../src/api-schema.d.ts').components['schemas']['SectionLayout'] })
     if (path.endsWith('/startup')) return route.fulfill(unavailable
       ? { status: 404, json: { error: 'organization_unavailable' } }
       : { json: { channel_list: otherChannels, timeline: null } satisfies import('../src/api-schema.d.ts').components['schemas']['StartupResponse'] })

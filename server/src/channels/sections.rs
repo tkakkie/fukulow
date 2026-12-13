@@ -10,6 +10,7 @@ use sqlx::PgConnection;
 use std::collections::HashSet;
 
 mod channels;
+mod mutes;
 pub(crate) mod read;
 pub(crate) mod write;
 
@@ -30,6 +31,7 @@ pub(crate) struct SectionLayout {
     generation: String,
     sections: Vec<Section>,
     other_channel_ids: Vec<Uuid>,
+    muted_channel_ids: Vec<Uuid>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -241,6 +243,10 @@ pub(crate) fn router(activity: activity::Activity) -> Router<AppState> {
                 .patch(write::rename)
                 .delete(write::delete)
                 .put(write::section_order),
+        )
+        .route(
+            "/api/v1/orgs/{org}/me/channel-mutes/{channel_id}",
+            put(write::mute).delete(write::unmute),
         )
         .route(
             "/api/v1/orgs/{org}/me/channel-sections/{channel_id}",

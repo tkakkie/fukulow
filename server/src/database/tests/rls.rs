@@ -38,6 +38,7 @@ const TABLES: &[&str] = &[
     "member_section_ids",
     "member_section_placements",
     "member_section_generations",
+    "channel_mutes",
     "attachments",
     "attachment_quotas",
 ];
@@ -76,6 +77,7 @@ async fn tenant_base(admin: &PgPool) -> Tenant {
     for sql in [
         "INSERT INTO users (organization_id, id, account_id, name, role) VALUES ($1, $3, $2, 'Member', 'owner')",
         "INSERT INTO channels (organization_id, id, name, visibility) VALUES ($1, $4, 'general', 'public')",
+        "INSERT INTO channel_mutes (organization_id, member_id, channel_id) VALUES ($1, $3, $4)",
         "INSERT INTO channel_members (organization_id, channel_id, member_id) VALUES ($1, $4, $3)",
         "INSERT INTO channel_message_sequences (organization_id, channel_id, seq) VALUES ($1, $4, 2)",
         "INSERT INTO topics (organization_id, channel_id, id, name, first_seq, last_seq, message_count) VALUES ($1, $4, $5, 'topic', 1, 1, 1)",

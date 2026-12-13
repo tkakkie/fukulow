@@ -460,7 +460,7 @@ async fn waiting_reorders_see_committed_set_changes(pool: PgPool) {
     }
     assert_eq!(
         f.get(SECTIONS).await,
-        json!({"generation":"4","sections":[{"id":b,"name":"B","channel_ids":[]}],"other_channel_ids":[channel]})
+        json!({"generation":"4","sections":[{"id":b,"name":"B","channel_ids":[]}],"muted_channel_ids":[],"other_channel_ids":[channel]})
     );
     f.changed("PUT", CHANNEL_ORDER, channel_order(None, &[channel]))
         .await;

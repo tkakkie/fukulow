@@ -346,3 +346,64 @@ describe('workspace-commands: shared availability and dispatch for palette and k
     expect(unavailableSnapshot.topics).toEqual([])
   })
 })
+
+it('Alt+Shift arrows skip a muted Channel and its Topics except rows with Unread Mentions', () => {
+  const channels = ['before', 'muted', 'after'].map(id => ({ id }))
+  const context = (selected: string, mentioned: boolean): WorkspaceShortcutContext => ({
+    ...makeShortcutContext(),
+    getColumnNav: includeUnread => buildColumnNavContext({
+      organizationUnavailable: false,
+      routeChannelId: selected,
+      selectedId: selected,
+      selectedChannelId: 'muted',
+      routeTopicId: null,
+      channels,
+      collapsedSections: {},
+      currentTopics: [{ topicId: 'mention' }, { topicId: 'ordinary' }],
+      dmChannelIds: [],
+      includeUnread,
+      channelUnreadCounts: { before: 3, muted: 3, after: 3 },
+      channelMentionUnreadCount: id => mentioned && id === 'muted' ? 1 : 0,
+      topicUnreadCounts: { ordinary: { unreadCount: 1 }, mention: { unreadCount: 2, mentionUnreadCount: mentioned ? 1 : 0 } },
+      mutedChannelIds: new Set(['muted']),
+    }),
+  })
+  const actions = makeActions()
+  const key = (key: string, shiftKey: boolean, from: string, mentioned = false) =>
+    dispatchWorkspaceShortcut({ key, altKey: true, shiftKey }, context(from, mentioned), actions)
+
+  expect(key('ArrowDown', true, 'before')).toBe(true)
+  expect(actions.selectChannel).toHaveBeenLastCalledWith('after')
+  expect(key('ArrowUp', true, 'after')).toBe(true)
+  expect(actions.selectChannel).toHaveBeenLastCalledWith('before')
+  expect(key('ArrowDown', true, 'muted')).toBe(true)
+  expect(actions.selectChannel).toHaveBeenLastCalledWith('after')
+  expect(actions.selectTopic).not.toHaveBeenCalled()
+
+  expect(key('ArrowDown', false, 'before')).toBe(true)
+  expect(actions.selectChannel).toHaveBeenLastCalledWith('muted')
+  expect(key('ArrowDown', false, 'muted')).toBe(true)
+  expect(actions.selectTopic).toHaveBeenLastCalledWith('ordinary')
+  expect(key('ArrowDown', true, 'before', true)).toBe(true)
+  expect(actions.selectChannel).toHaveBeenLastCalledWith('muted')
+  expect(key('ArrowDown', true, 'muted', true)).toBe(true)
+  expect(actions.selectTopic).toHaveBeenLastCalledWith('mention')
+})
+
+it('the Japanese mute palette action has no shortcut and targets the visible Channel state', () => {
+  const actions = { ...makeActions(), setChannelMuted: vi.fn() }
+  const before = makeSnapshot({ channelMute: { channelId: 'c1', muted: false } })
+  const after = makeSnapshot({ channelMute: { channelId: 'c1', muted: true } })
+  const item = (snapshot: WorkspaceCommandSnapshot) =>
+    buildWorkspacePaletteItems(snapshot).find(i => i.command.kind === 'set-channel-mute')
+  expect(item(before)).toMatchObject({ label: 'ミュート' })
+  expect(item(after)).toMatchObject({ label: 'ミュートを解除' })
+  expect(item(before)?.shortcut).toBeUndefined()
+  expect(item(after)?.shortcut).toBeUndefined()
+  expect(item(makeSnapshot())).toBeUndefined()
+  expect(dispatchWorkspacePaletteCommand(item(before)!.command, after, actions)).toBe(false)
+  expect(dispatchWorkspacePaletteCommand(item(before)!.command, before, actions)).toBe(true)
+  expect(actions.setChannelMuted).toHaveBeenLastCalledWith('c1', true)
+  expect(dispatchWorkspacePaletteCommand(item(after)!.command, after, actions)).toBe(true)
+  expect(actions.setChannelMuted).toHaveBeenLastCalledWith('c1', false)
+})

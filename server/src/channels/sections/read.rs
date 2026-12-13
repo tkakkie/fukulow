@@ -20,8 +20,13 @@ pub(crate) async fn layout(
         .bind(owner.member)
         .fetch_all(&mut *tx)
         .await?;
+        let mutes = mutes::ids(tx, owner).await?;
+        let mut muted_channel_ids = Vec::with_capacity(mutes.len());
         let mut groups: HashMap<_, Vec<_>> = HashMap::new();
         for (channel, section) in channels::visible_layout(tx, owner).await? {
+            if mutes.contains(&channel) {
+                muted_channel_ids.push(channel);
+            }
             groups.entry(section).or_default().push(channel);
         }
         let sections = rows.into_iter().map(|(id, name)| Section {
@@ -33,6 +38,7 @@ pub(crate) async fn layout(
             generation,
             sections,
             other_channel_ids: groups.remove(&None).unwrap_or_default(),
+            muted_channel_ids,
         }))
     }).await
 }

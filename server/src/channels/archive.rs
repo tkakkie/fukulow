@@ -18,7 +18,7 @@ pub enum UpdateChannelRequest {
     Archive { archived: bool },
 }
 
-fn dm_channel_fixed() -> ApiError {
+pub(super) fn dm_channel_fixed() -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, "dm_channel_fixed", None)
 }
 

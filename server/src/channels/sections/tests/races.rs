@@ -7,6 +7,7 @@ use tokio::task::JoinHandle;
 mod archive;
 mod authority;
 mod deletion;
+mod mutes;
 mod ordering;
 
 const LAYOUT_LOCK: &str = "INSERT INTO member_section_generations%ON CONFLICT%";

@@ -149,11 +149,13 @@
 
 {#snippet channelRow(c: Channel)}
   {@const isExpanded = c.id === selectedId && recentTopics.length > 0}
+  {@const muted = sectionsState?.mutedChannelIds.has(c.id) ?? false}
   {@const channelUnread = channelUnreadCount?.(c.id) ?? null}
   <ListRow
     kind="channel"
     prefix={c.visibility === 'private' ? '🔒' : '#'}
     name={c.name}
+    {muted}
     selected={c.id === selectedId && !activeTopicId}
     unreadCount={channelUnread !== null && channelUnread > 0 ? channelUnread : 0}
     mentionUnreadCount={channelMentionUnreadCount?.(c.id) ?? 0}

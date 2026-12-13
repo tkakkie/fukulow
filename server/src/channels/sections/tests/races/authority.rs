@@ -192,7 +192,7 @@ async fn access_gain_invalidates_an_earlier_order(pool: PgPool) {
     };
     assert_eq!(
         get().await,
-        json!({"generation":"0","sections":[],"other_channel_ids":[a]})
+        json!({"generation":"0","sections":[],"muted_channel_ids":[],"other_channel_ids":[a]})
     );
     expected(
         send(&f.app, "PUT", &uri, &token, channel_order(None, &[a])).await,
@@ -321,7 +321,7 @@ async fn reads_keep_one_snapshot_without_member_locks(pool: PgPool) {
     blocker.commit().await.unwrap();
     assert_eq!(
         expected(joined(read).await, StatusCode::OK).await,
-        json!({"generation":"2","sections":[{"id":section,"name":"Before","channel_ids":[private]}],"other_channel_ids":[]})
+        json!({"generation":"2","sections":[{"id":section,"name":"Before","channel_ids":[private]}],"muted_channel_ids":[],"other_channel_ids":[]})
     );
     assert_eq!(
         expected(
@@ -336,7 +336,7 @@ async fn reads_keep_one_snapshot_without_member_locks(pool: PgPool) {
             StatusCode::OK
         )
         .await,
-        json!({"generation":"3","sections":[{"id":section,"name":"After","channel_ids":[]}],"other_channel_ids":[]})
+        json!({"generation":"3","sections":[{"id":section,"name":"After","channel_ids":[]}],"muted_channel_ids":[],"other_channel_ids":[]})
     );
     f.distinct_positions().await;
 }

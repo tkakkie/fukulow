@@ -5,6 +5,10 @@
 
 import { messageWritesEnabled as defaultMessageWritesEnabled } from './message-writes'
 
+export function channelMuteLabel(muted: boolean): string {
+  return muted ? 'ミュートを解除' : 'ミュート'
+}
+
 export type KeymapPlatform = 'mac' | 'other'
 
 export type PlatformHint = {

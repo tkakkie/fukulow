@@ -17,6 +17,7 @@ use utoipa::{
         crate::attachments::download_handler::get_attachment, crate::attachments::download_handler::head_attachment,
         crate::channels::sections::read::layout, crate::channels::sections::read::section, crate::channels::sections::read::placement,
         crate::channels::sections::write::create, crate::channels::sections::write::rename, crate::channels::sections::write::delete,
+        crate::channels::sections::write::mute, crate::channels::sections::write::unmute,
         crate::channels::sections::write::section_order, crate::channels::sections::write::move_channel, crate::channels::sections::write::channel_order,
         crate::messages::search::search,
         crate::messages::saved::handlers::save, crate::messages::saved::handlers::unsave,
@@ -174,6 +175,10 @@ const PATH_DOMAINS: &[(&str, &str)] = &[
     ("/api/v1/orgs/{org}/invites/{id}", "auth"),
     ("/api/v1/orgs/{org}/me", "auth"),
     (
+        "/api/v1/orgs/{org}/me/channel-mutes/{channel_id}",
+        "channels",
+    ),
+    (
         "/api/v1/orgs/{org}/me/channel-sections/{channel_id}",
         "channels",
     ),
@@ -254,6 +259,7 @@ impl Modify for PersonalResponseHeaders {
                 "/me/saved-messages",
                 "/me/sections",
                 "/me/channel-sections/",
+                "/me/channel-mutes/",
                 "/me/section-channel-order",
             ]
             .iter()

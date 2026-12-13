@@ -1,5 +1,5 @@
 <script lang="ts">
-  export type BadgeKind = 'unread' | 'mention'
+  export type BadgeKind = 'unread' | 'muted-unread' | 'mention'
 
   let {
     kind = 'unread',
@@ -26,11 +26,15 @@
       ? count && count > 1
         ? `メンション ${count}件`
         : 'メンションあり'
-      : `未読 ${count ?? 0}件`,
+      : `未読 ${count ?? 0}件${kind === 'muted-unread' ? '（ミュート中）' : ''}`,
   )
 </script>
 
-<span class="ui-badge ui-badge--{kind}" aria-label={accessibleLabel}>
+<span
+  class="ui-badge ui-badge--{kind}"
+  role={kind === 'muted-unread' ? 'img' : undefined}
+  aria-label={accessibleLabel}
+>
   {text}
 </span>
 
@@ -58,6 +62,11 @@
   .ui-badge--unread {
     background-color: var(--primary);
     color: var(--on-primary);
+  }
+
+  .ui-badge--muted-unread {
+    background-color: var(--bg);
+    color: var(--muted);
   }
 
   .ui-badge--mention {

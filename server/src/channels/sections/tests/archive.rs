@@ -95,12 +95,12 @@ async fn archive_hides_slots_until_restore_or_section_delete(pool: PgPool) {
     assert!(placements(&f).await.is_empty());
     assert_eq!(
         f.get(SECTIONS).await,
-        json!({"generation":"5","sections":[],"other_channel_ids":[first,last]})
+        json!({"generation":"5","sections":[],"muted_channel_ids":[],"other_channel_ids":[first,last]})
     );
     set_archived(&f, &f.token, saved, false).await;
     assert_eq!(
         f.get(SECTIONS).await,
-        json!({"generation":"5","sections":[],"other_channel_ids":[first,last,saved]})
+        json!({"generation":"5","sections":[],"muted_channel_ids":[],"other_channel_ids":[first,last,saved]})
     );
     assert_eq!(
         f.get(&placement_path(saved)).await,
@@ -205,7 +205,7 @@ async fn channel_reorder_preserves_archived_slots_and_filters_tail(pool: PgPool)
     let layout = f.get(SECTIONS).await;
     assert_eq!(
         layout,
-        json!({"generation":"2","sections":[],"other_channel_ids":[a,c]})
+        json!({"generation":"2","sections":[],"muted_channel_ids":[],"other_channel_ids":[a,c]})
     );
 
     let private_owner = member(&f.pools.admin, f.owner.org, Uuid::new_v4(), "owner").await;
@@ -245,7 +245,7 @@ async fn channel_reorder_preserves_archived_slots_and_filters_tail(pool: PgPool)
     }
     assert_eq!(
         f.get(SECTIONS).await,
-        json!({"generation":"2","sections":[],"other_channel_ids":[a,b,c,tail]})
+        json!({"generation":"2","sections":[],"muted_channel_ids":[],"other_channel_ids":[a,b,c,tail]})
     );
     assert_eq!(placements(&f).await, stored);
 }
@@ -294,12 +294,20 @@ async fn section_restore_keeps_unread_baseline(pool: PgPool) {
     assert_eq!(baseline["read_seq"], 1);
     assert_eq!(baseline["unread_count"], 1);
     assert_eq!(baseline["mention_unread_count"], 1);
+    let unmuted = f.get(SECTIONS).await;
+    expected(
+        mutes::mute_as(&f, "PUT", channel, &f.token).await,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
     let layout = f.get(SECTIONS).await;
+    assert_eq!(layout["muted_channel_ids"], json!([channel]));
+    assert_eq!(layout["sections"], unmuted["sections"]);
+    assert_eq!(f.get("/channels").await["channels"][0], baseline);
     set_archived(&f, &f.token, channel, true).await;
-    assert_eq!(
-        f.get(SECTIONS).await["sections"][0]["channel_ids"],
-        json!([])
-    );
+    let archived = f.get(SECTIONS).await;
+    assert_eq!(archived["sections"][0]["channel_ids"], json!([]));
+    assert_eq!(archived["muted_channel_ids"], json!([]));
     let read_archived = f.get("/channels?archived=true").await["channels"][0].clone();
     assert_eq!(read_archived["archived"], true);
     for field in ["id", "read_seq", "unread_count", "mention_unread_count"] {
@@ -308,4 +316,13 @@ async fn section_restore_keeps_unread_baseline(pool: PgPool) {
     set_archived(&f, &f.token, channel, false).await;
     assert_eq!(f.get("/channels").await["channels"][0], baseline);
     assert_eq!(f.get(SECTIONS).await, layout);
+    expected(
+        mutes::mute_as(&f, "DELETE", channel, &f.token).await,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    assert_eq!(f.get("/channels").await["channels"][0], baseline);
+    let mut expected_layout = unmuted;
+    expected_layout["generation"] = json!("4");
+    assert_eq!(f.get(SECTIONS).await, expected_layout);
 }

@@ -60,6 +60,7 @@ it('Ready, section notices and O5 leave an unheld layout unloaded', async () => 
       reorder: async () => network,
       moveChannel: async () => network,
       reorderChannels: async () => network,
+      setChannelMuted: async () => network,
       delete: async () => network,
     },
     activity,
@@ -124,7 +125,7 @@ it('own Sessions converge on section notices including the caller and a socket w
   const ack = deferred<Result<undefined>>()
   caller.sectionsApi.delete.mockReturnValueOnce(ack.promise)
   const deleting = caller.sections.delete('S')
-  shared.layout = { generation: '2', sections: [], other_channel_ids: ['A'] }
+  shared.layout = { generation: '2', sections: [], muted_channel_ids: [], other_channel_ids: ['A'] }
   expect(caller.groups()).toEqual([['S', ['A']], [null, []]])
   for (const c of [caller, idle]) c.event({ type: 'sections_changed', generation: '2' })
   await advance()

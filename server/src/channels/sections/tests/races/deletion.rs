@@ -227,7 +227,7 @@ async fn section_delete_restarts_with_new_channel_locks_and_bounds_attempts(pool
             assert_eq!(
                 f.get(SECTIONS).await,
                 json!({
-                    "generation":(generation + 2).to_string(),"sections":[],"other_channel_ids":channels,
+                    "generation":(generation + 2).to_string(),"sections":[],"muted_channel_ids":[],"other_channel_ids":channels,
                 })
             );
         } else {
@@ -237,7 +237,7 @@ async fn section_delete_restarts_with_new_channel_locks_and_bounds_attempts(pool
                 f.get(SECTIONS).await,
                 json!({
                     "generation":(generation + 3).to_string(),"sections":[{"id":group,"name":"Growing group","channel_ids":channels}],
-                    "other_channel_ids":[],
+                    "muted_channel_ids":[],"other_channel_ids":[],
                 })
             );
         }

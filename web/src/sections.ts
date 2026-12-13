@@ -12,6 +12,7 @@ export type SectionsApi = {
   reorder(body: api.SectionOrder, signal: AbortSignal): Promise<api.Result<undefined>>
   moveChannel(channel: string, body: api.MoveChannel, signal: AbortSignal): Promise<api.Result<undefined>>
   reorderChannels(body: api.ChannelOrder, signal: AbortSignal): Promise<api.Result<undefined>>
+  setChannelMuted(channel: string, muted: boolean, signal: AbortSignal): Promise<api.Result<undefined>>
   delete(id: string, signal: AbortSignal): Promise<api.Result<undefined>>
 }
 
@@ -23,6 +24,7 @@ export const sectionsApi = (org: string): SectionsApi => ({
   reorder: (body, signal) => api.reorderSections(org, body, undefined, signal),
   moveChannel: (channel, body, signal) => api.moveChannel(org, channel, body, undefined, signal),
   reorderChannels: (body, signal) => api.reorderSectionChannels(org, body, undefined, signal),
+  setChannelMuted: (channel, muted, signal) => api.setChannelMuted(org, channel, muted, undefined, signal),
   delete: (id, signal) => api.deleteSection(org, id, undefined, signal),
 })
 
@@ -34,6 +36,7 @@ type LocalRefusal = { ok: false; kind: 'busy' | 'inactive' | 'reconciling' }
 export type SectionResult<T> = api.Result<T> | LocalRefusal
 export type SectionsState = {
   groups: readonly SectionGroup[]
+  mutedChannelIds: ReadonlySet<string>
   generation?: string
   layoutRevision: number
   error?: Failure
@@ -43,7 +46,7 @@ export type SectionsState = {
 
 const inactive = { ok: false, kind: 'inactive' } as const
 const network = { ok: false, kind: 'network' } as const
-const empty = (): SectionsState => ({ groups: [{ id: null, channels: [] }], layoutRevision: 0, writing: false, reconnecting: false })
+const empty = (): SectionsState => ({ groups: [{ id: null, channels: [] }], mutedChannelIds: new Set(), layoutRevision: 0, writing: false, reconnecting: false })
 
 export function createSections(options: {
   api: SectionsApi
@@ -96,7 +99,8 @@ export function createSections(options: {
     }))
     groups.push({ id: null, channels: intersect(layout.other_channel_ids) })
     visible = next
-    state = { ...state, groups, generation: layout.generation }
+    const mutedChannelIds = new Set(layout.muted_channel_ids.filter(id => visible.has(id)))
+    state = { ...state, groups, mutedChannelIds, generation: layout.generation }
     notify()
   }
 
@@ -169,6 +173,7 @@ export function createSections(options: {
       ...layout,
       sections: layout.sections.map(section => ({ ...section, channel_ids: section.channel_ids.filter(channel => channel !== id) })),
       other_channel_ids: layout.other_channel_ids.filter(channel => channel !== id),
+      muted_channel_ids: layout.muted_channel_ids.filter(channel => channel !== id),
     }
     render()
   }
@@ -304,6 +309,7 @@ export function createSections(options: {
     reorder: (body: api.SectionOrder) => mutate(signal => options.api.reorder(body, signal), undefined, 'sections'),
     moveChannel: (channel: string, body: api.MoveChannel) => mutate(signal => options.api.moveChannel(channel, body, signal), channel),
     reorderChannels: (body: api.ChannelOrder) => mutate(signal => options.api.reorderChannels(body, signal), undefined, 'channels'),
+    setChannelMuted: (channel: string, muted: boolean) => mutate(signal => options.api.setChannelMuted(channel, muted, signal), channel),
     delete: (id: string) => mutate(signal => options.api.delete(id, signal)),
   }
 }

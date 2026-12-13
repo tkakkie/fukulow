@@ -406,7 +406,7 @@ it('uses the scoped section routes with generated bodies and no-store reads', as
   const f = vi.fn<typeof fetch>().mockImplementation(async () => new Response(null, { status: 204 }))
   const org = 'org/1', section = 'section/2', channel = 'channel/3'
   const base = '/api/v1/orgs/org%2F1/me'
-  const layout: SectionLayout = { generation: '0', sections: [], other_channel_ids: [] }
+  const layout: SectionLayout = { generation: '0', sections: [], muted_channel_ids: [], other_channel_ids: [] }
   const placement: ChannelPlacement = { generation: '0', section_id: null }
   f.mockResolvedValueOnce(Response.json(layout)).mockResolvedValueOnce(Response.json(placement))
   await expect(api.getSectionLayout(org, f, signal)).resolves.toEqual({ ok: true, data: layout })
@@ -421,6 +421,8 @@ it('uses the scoped section routes with generated bodies and no-store reads', as
     await api.moveChannel(org, channel, { section_id: null }, f, signal),
     await api.reorderSectionChannels(org, { section_id: null, channel_ids: [channel] }, f, signal),
     await api.deleteSection(org, section, f, signal),
+    await api.setChannelMuted(org, channel, true, f, signal),
+    await api.setChannelMuted(org, channel, false, f, signal),
   ]) expect(result).toEqual({ ok: true, data: undefined })
   expect(f.mock.calls.map(([path, init]) => [path, init?.method ?? 'GET', init?.body])).toEqual([
     [`${base}/sections`, 'GET', undefined],
@@ -432,6 +434,8 @@ it('uses the scoped section routes with generated bodies and no-store reads', as
     [`${base}/channel-sections/channel%2F3`, 'PUT', '{"section_id":null}'],
     [`${base}/section-channel-order`, 'PUT', '{"section_id":null,"channel_ids":["channel/3"]}'],
     [`${base}/sections/section%2F2`, 'DELETE', undefined],
+    [`${base}/channel-mutes/channel%2F3`, 'PUT', undefined],
+    [`${base}/channel-mutes/channel%2F3`, 'DELETE', undefined],
   ])
   for (const [, init] of f.mock.calls) {
     expect(init).toMatchObject({ credentials: 'same-origin', signal })
