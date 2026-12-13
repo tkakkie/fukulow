@@ -13,8 +13,8 @@ export const config = {
   caddy: 'caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b',
   timingImage: {
     tag: 'fukulow-1367:timing',
-    source: '8401ff73e0a559db833f4406ee2207c00c722793',
-    digest: 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
+    source: 'b502d8303ec1e6d79ef5da1e92e09b2116cdbe06',
+    digest: 'sha256:ea768e1fda0d5c90ff70e10c64200e5bb4b8fac338cce7431c3cbc2a8befe70f',
   },
   images: {
     A: {
