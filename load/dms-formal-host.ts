@@ -127,6 +127,10 @@ export function makeDbInitFilesAccessible(directory:string) {
     chmodSync(path,(statSync(path).mode & 0o777) | (name==='init-db-roles.sh'?0o555:0o444));
   }
 }
+// Must equal the public RLS exemptions in server/tests/schema.rs (load/dms-formal-host.test.ts checks this).
+export const rlsExemptTables = ['_sqlx_migrations','accounts','account_sessions','attachment_usage'] as const;
+export const databaseGuardSql = "SELECT NOT rolsuper AND NOT rolbypassrls FROM pg_roles WHERE rolname='fukulow_app'; "+
+  `SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename NOT IN (${rlsExemptTables.map(t=>`'${t}'`).join(',')}) AND NOT rowsecurity;`;
 async function database(s: HostState) {
   save(`${root}/image.json`,await docker(['image','inspect',image(s)]));
   await clone(s);
@@ -152,7 +156,7 @@ async function database(s: HostState) {
   } else await docker([...compose(s),'run','--rm',...(s.target==='local'?['--pull','never']:[]),'migrate'],undefined,600000);
   await sql(s,'CREATE EXTENSION IF NOT EXISTS pg_stat_statements;');
   save(`${root}/base-images.json`, await docker(['image','inspect',s.postgres]));
-  const guards = await sql(s,"SELECT NOT rolsuper AND NOT rolbypassrls FROM pg_roles WHERE rolname='fukulow_app'; SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename NOT IN ('accounts','account_sessions','_sqlx_migrations') AND NOT rowsecurity;");
+  const guards = await sql(s,databaseGuardSql);
   if (guards !== 't\n0') throw new Error('Restricted app role/RLS check failed');
   save(`${root}/db-guards.txt`,guards);
   save(`${root}/db-caps.json`,await docker(['inspect',`${s.id}-db-1`]));
