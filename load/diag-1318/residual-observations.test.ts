@@ -3,7 +3,7 @@ import test from 'node:test';
 import { sets796 } from '../harness-core/frequency-layout.ts';
 import { diskstats, pressure, procCpu } from './residual-linux.ts';
 import { checkpointPhases, visibilityWork } from './residual-log.ts';
-import { parsePgSample } from './residual-postgres.ts';
+import { parsePgSample, sampleSql } from './residual-postgres.ts';
 import type { ResidualSample } from './residual-sampler.ts';
 import { phaseAt, signals, vmExposure } from './residual-signals.ts';
 
@@ -24,6 +24,8 @@ test('PostgreSQL parser requires epochs, checkpointer activity and vacuum progre
     checkpoint: {stats_reset: started}, io: [{stats_reset: started}],
     foreignMaintenance: false, vm: {all_visible: 76, all_frozen: 12}, vacuum: [{pid: 17, relid: 42, phase: 'scanning heap', heap_blks_scanned: 25}],
     activity: [{pid: 11, backend_type: 'checkpointer', wait_event: 'CheckpointerMain', blockers: []}]};
+  const oldVacuum = {...sample.vacuum[0], relid: '42'};
+  assert.throws(() => parsePgSample(JSON.stringify({...sample, vacuum: [oldVacuum]})), /unreadable vacuum progress/);
   const pg = parsePgSample(JSON.stringify(sample));
   assert.deepEqual(pg, sample);
   assert.equal(parsePgSample(JSON.stringify({...sample, io: [{stats_reset: null}]})).io[0].stats_reset, null);
@@ -36,6 +38,12 @@ test('PostgreSQL parser requires epochs, checkpointer activity and vacuum progre
   assert.throws(() => parsePgSample(JSON.stringify({...sample, activity: []})), /activity/);
   assert.throws(() => parsePgSample(JSON.stringify({...sample, io: []})), /I\/O epochs/);
   assert.throws(() => parsePgSample(JSON.stringify({...sample, vm: {all_visible: 2, all_frozen: 3}})), /visibility-map/);
+});
+
+test('residual SQL builds vacuum rows with numeric relation IDs and block counts', () => {
+  assert.match(sampleSql, /'vacuum',\s*\(SELECT coalesce\(jsonb_agg\(jsonb_build_object\(/);
+  assert.match(sampleSql, /'relid',\s*v\.relid::bigint\b/);
+  assert.match(sampleSql, /'heap_blks_scanned',\s*v\.heap_blks_scanned::bigint\b/);
 });
 
 test('checkpoint parsing excludes timing boundaries and detects a still-running checkpoint', () => {
