@@ -849,6 +849,11 @@ export function createUnread(sync: Sync, options: { api: UnreadApi; topics?: Top
   if (active()) { reconcile(); void refresh() }
   return {
     subscribe,
+    heldReadPosition(id: string, topic: string | null) {
+      const c = channels.get(id)
+      if (topic === null) return c?.main.position
+      return c?.heldPositions.get(topic) ?? c?.topics.get(topic)?.position
+    },
     activityWatermark: (id: string) => channels.get(id)?.aggregate?.as_of_seq,
     activityMainCoverage(id: string) {
       const c = channels.get(id), row = c?.aggregate

@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { SecurityAction } from './account-security'
   import type { accountSecurityAdapter } from './account-security.svelte'
+  import type { desktopNotificationsAdapter } from './desktop-notifications.svelte'
   import type { UiTextSize, UiTheme } from './ui-settings'
   import { uiSettingsAdapter } from './ui-settings.svelte'
   import Button from './ui/Button.svelte'
@@ -22,11 +23,13 @@
 
   let {
     model,
+    notifications,
     ui = uiSettingsAdapter(),
     onclose,
     onannounce,
   }: {
     model: ReturnType<typeof accountSecurityAdapter>
+    notifications?: ReturnType<typeof desktopNotificationsAdapter>
     ui?: ReturnType<typeof uiSettingsAdapter>
     onclose: () => void
     onannounce: (message: string) => void
@@ -106,6 +109,21 @@
         {/each}
       </div>
     </fieldset>
+    {#if notifications}
+      <label class="account-settings__choice">
+        <input type="checkbox" checked={notifications.state === 'on'}
+          disabled={notifications.state === 'unavailable' || notifications.state === 'requesting'}
+          onchange={(event) => {
+            const enabled = event.currentTarget.checked
+            event.currentTarget.checked = notifications.state === 'on'
+            void notifications.setEnabled(enabled)
+          }} />
+        <span>デスクトップ通知</span>
+      </label>
+      {#if notifications.state === 'unavailable'}
+        <p>このブラウザーではデスクトップ通知を利用できません。</p>
+      {/if}
+    {/if}
     <h3>アカウント</h3>
     <Button variant="secondary" disabled={s.busy} onclick={() => choose('password')}>パスワードを変更</Button>
     <Button variant="secondary" disabled={s.busy} onclick={() => choose('sessions')}>他のセッションをログアウト</Button>

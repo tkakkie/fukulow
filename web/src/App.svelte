@@ -30,6 +30,7 @@
   const navigation = createNavigation()
   const auth = createAuth(undefined, navigation)
   $effect(() => () => navigation.destroy())
+  $effect(() => auth.bindNotificationPage())
   $effect(() => navigation.subscribe(() => {
     const target = navigation.get().target
     if (target && target.organizationId !== auth.selectedOrganizationId) void auth.selectOrganization(target.organizationId)
@@ -193,7 +194,7 @@
 
   {#if settingsOpen && auth.security}
     {#key auth.security}
-      <AccountSettings model={auth.security} onclose={() => void closeSettings()} onannounce={announce} />
+      <AccountSettings model={auth.security} notifications={auth.notifications} onclose={() => void closeSettings()} onannounce={announce} />
     {/key}
   {/if}
   <div class="app-shell">

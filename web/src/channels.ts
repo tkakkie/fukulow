@@ -101,6 +101,7 @@ type ChannelDetails = {
   onArchivedSnapshot(rows: ChannelList['channels']): void
   connectionEpoch?(): number | null
   coversUnread?(rows: Channel[]): boolean
+  onListSnapshot?(rows: Channel[], data: object, archived: boolean): void
 }
 
 const terminal = (r: Result<unknown>) => !r.ok && r.kind === 'http' && (isSessionEnded(r) || isOrganizationUnavailable(r))
@@ -208,6 +209,7 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
       accept(data) {
         set({ archivedList: { status: 'ready', channels: data.channels } })
         details?.onArchivedSnapshot(data.channels)
+        details?.onListSnapshot?.(data.channels, data, true)
       },
       error: () => set({ archivedList: { status: 'error', channels: state.archivedList?.channels ?? [] } }),
       terminal,
@@ -271,6 +273,7 @@ export function createChannels(api: ChannelsApi, onReselect?: (id: string) => vo
         staged?.onDefaultChanged?.(priorSelection, selectedId)
       }
       setAuthorized(rows, true, true)
+      details?.onListSnapshot?.(rows, data, false)
     },
     hide: () => setAuthorized(authorized.channels, false),
     error: () => {

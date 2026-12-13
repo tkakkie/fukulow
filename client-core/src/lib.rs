@@ -9,6 +9,7 @@ pub mod dm_fence;
 mod engine;
 mod history_generation;
 mod merge;
+pub mod notification_positions;
 mod reactions;
 pub mod reply_counts;
 mod responses;

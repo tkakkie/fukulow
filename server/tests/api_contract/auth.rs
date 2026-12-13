@@ -88,6 +88,33 @@ fn account_and_member_openapi_contracts_are_separate() {
 }
 
 #[test]
+fn notification_reads_declare_the_session_tag_header() {
+    let header = "X-Fukulow-Session-Tag";
+    let reference = format!("#/components/headers/{header}");
+    for document in [generated_openapi(), committed_openapi()] {
+        assert_eq!(
+            document["components"]["headers"][header]["schema"]["type"],
+            "string"
+        );
+        for path in [
+            "/api/v1/me",
+            "/api/v1/orgs/{org}/me",
+            "/api/v1/orgs/{org}/channels",
+            "/api/v1/orgs/{org}/channels/{id}/events",
+            "/api/v1/orgs/{org}/channels/{id}/messages",
+            "/api/v1/orgs/{org}/dms",
+        ] {
+            let responses = &document["paths"][path]["get"]["responses"];
+            assert_eq!(
+                responses["200"]["headers"][header]["$ref"], reference,
+                "{path}"
+            );
+            assert!(responses["401"]["headers"].get(header).is_none(), "{path}");
+        }
+    }
+}
+
+#[test]
 fn sign_in_contracts_separate_web_identity_from_native_bearer() {
     let document = generated_openapi();
     let schemas = &document["components"]["schemas"];
@@ -96,8 +123,11 @@ fn sign_in_contracts_separate_web_identity_from_native_bearer() {
             .as_object()
             .unwrap()
             .len(),
-        2
+        3
     );
+    for schema in ["SessionResponse", "NativeSessionResponse"] {
+        assert!(has_required_property(&schemas[schema], "session_tag"));
+    }
     assert!(
         schemas["SessionResponse"]["properties"]
             .get("token")
@@ -112,7 +142,11 @@ fn sign_in_contracts_separate_web_identity_from_native_bearer() {
         native["200"]["content"]["application/json"]["schema"]["$ref"],
         "#/components/schemas/NativeSessionResponse"
     );
-    assert!(native["200"].get("headers").is_none());
+    assert!(native["200"]["headers"].get("Set-Cookie").is_none());
+    assert_eq!(
+        native["200"]["headers"]["X-Fukulow-Session-Tag"]["schema"]["type"],
+        "string"
+    );
     assert_eq!(
         native["429"]["headers"]["Retry-After"]["schema"]["minimum"],
         1

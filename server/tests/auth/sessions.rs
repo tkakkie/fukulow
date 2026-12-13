@@ -53,7 +53,7 @@ async fn sign_in_cookie_bearer_and_sign_out(admin: PgPool) {
     }
     let cookie = cookie_pair(&cookie);
     let session = body(response).await;
-    assert_eq!(session.as_object().unwrap().len(), 2);
+    assert_eq!(session.as_object().unwrap().len(), 3);
     assert!(session.get("token").is_none());
     let token = cookie_token(cookie);
     let bearer = bearer_value(token);
@@ -117,6 +117,81 @@ async fn sign_in_cookie_bearer_and_sign_out(admin: PgPool) {
         StatusCode::NO_CONTENT
     );
     assert_session_ended(&app, ("authorization", &other_bearer)).await;
+}
+
+#[fukulow_test::test]
+async fn session_tags_label_authenticated_responses_without_granting_access(admin: PgPool) {
+    const TAG: &str = "x-fukulow-session-tag";
+    let pools = TestPools::new(admin).await;
+    let app = router(&pools.app);
+    let identity = setup(&app).await;
+    let org = identity["organization"]["organization_id"]
+        .as_str()
+        .unwrap();
+    let web = request(
+        &app,
+        "POST",
+        "/api/v1/session",
+        json!({"email":"owner@example.com", "password":PASSWORD}),
+        &[],
+    )
+    .await;
+    assert_eq!(web.status(), StatusCode::OK);
+    let cookie = cookie_pair(set_cookie(&web)).to_owned();
+    let web_tag = web.headers()[TAG].to_str().unwrap().to_owned();
+    assert_eq!(body(web).await["session_tag"], web_tag);
+    let native = sign_in(&app, PASSWORD).await;
+    assert_eq!(native.status(), StatusCode::OK);
+    let native_tag = native.headers()[TAG].to_str().unwrap().to_owned();
+    let native = body(native).await;
+    assert_eq!(native["session_tag"], native_tag);
+    assert_ne!(web_tag, native_tag);
+    let bearer = bearer_value(session_token(&native));
+    for (credential, tag) in [
+        (("cookie", cookie.as_str()), &web_tag),
+        (("authorization", bearer.as_str()), &native_tag),
+    ] {
+        for path in [
+            "/api/v1/me".to_owned(),
+            format!("/api/v1/orgs/{org}/me"),
+            "/api/v1/me".to_owned(),
+        ] {
+            let response = request(&app, "GET", &path, Value::Null, &[credential]).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[TAG], tag.as_str());
+        }
+        let unknown = format!("/api/v1/orgs/{}/me", Uuid::new_v4());
+        let denied = request(&app, "GET", &unknown, Value::Null, &[credential]).await;
+        assert_eq!(denied.status(), StatusCode::NOT_FOUND);
+        assert_eq!(denied.headers()[TAG], tag.as_str());
+        let public = request(&app, "GET", "/api/v1/health", Value::Null, &[credential]).await;
+        assert_eq!(public.status(), StatusCode::OK);
+        assert!(!public.headers().contains_key(TAG));
+        let tag_bearer = bearer_value(tag);
+        let tag_cookie = format!("__Host-fukulow_session={tag}");
+        for headers in [
+            vec![],
+            vec![("authorization", tag_bearer.as_str())],
+            vec![("cookie", tag_cookie.as_str())],
+        ] {
+            let unauthorized = request(&app, "GET", "/api/v1/me", Value::Null, &headers).await;
+            assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+            assert!(!unauthorized.headers().contains_key(TAG));
+        }
+        let signed_out = request(
+            &app,
+            "DELETE",
+            "/api/v1/session",
+            Value::Null,
+            &[credential],
+        )
+        .await;
+        assert_eq!(signed_out.status(), StatusCode::NO_CONTENT);
+        assert_eq!(signed_out.headers()[TAG], tag.as_str());
+        let ended = request(&app, "GET", "/api/v1/me", Value::Null, &[credential]).await;
+        assert_eq!(ended.status(), StatusCode::UNAUTHORIZED);
+        assert!(!ended.headers().contains_key(TAG));
+    }
 }
 
 #[fukulow_test::test]
@@ -449,7 +524,7 @@ async fn web_and_native_contracts_cookie_migration_and_revocation(admin: PgPool)
             );
         }
         let web_body = body(web).await;
-        assert_eq!(web_body.as_object().unwrap().len(), 2);
+        assert_eq!(web_body.as_object().unwrap().len(), 3);
         assert_eq!(web_body["expires_in"], 2592000);
         assert!(web_body.get("token").is_none());
         let cookie = cookie_pair(cookie);
@@ -499,7 +574,7 @@ async fn web_and_native_contracts_cookie_migration_and_revocation(admin: PgPool)
         assert_eq!(native.headers()[header::CACHE_CONTROL], "no-store");
         assert!(!native.headers().contains_key(header::SET_COOKIE));
         let native = body(native).await;
-        assert_eq!(native.as_object().unwrap().len(), 3);
+        assert_eq!(native.as_object().unwrap().len(), 4);
         assert_eq!(native["identity"], web_body["identity"]);
         let native_bearer = bearer_value(session_token(&native));
         assert_eq!(

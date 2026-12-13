@@ -28,7 +28,7 @@ Later: attachments, reactions, push notifications, bots/webhooks, OIDC.
 - [Attachments](spec/attachments.md): upload, download, charges, purge (#1550, proposed).
 - [Channels](spec/channels.md): Channel rename and archive (#410, implemented).
 - [Deployment](spec/deployment.md): Self-hosting, proxy and sign-in limits, database upgrades, HTTP availability, backup and restore.
-- [Realtime](spec/realtime.md): Real-time sync contract; Mention and Mention unread (#152, implemented); Message body formatting (#628, implemented); Organization activity notices (#307, implemented); Desktop notifications (#413, approved, not implemented).
+- [Realtime](spec/realtime.md): Real-time sync contract; Mention and Mention unread (#152, implemented); Message body formatting (#628, implemented); Organization activity notices (#307, implemented); Desktop notifications (#413).
 - [Direct messages](spec/dms.md): DM pair/grant lifetimes, permissions, send eligibility, durable discovery and acceptance gates (#151).
 - [Saved Messages](spec/saved.md): Personal saves, current access and unavailable items (#1578).
 - [Sections](spec/sections.md): Personal layout, effective access, ordering, concurrency and REST contract (#204, implemented).

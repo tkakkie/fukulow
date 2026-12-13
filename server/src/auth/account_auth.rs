@@ -48,6 +48,7 @@ impl FromRequestParts<AppState> for AccountAuth {
         .fetch_optional(&mut *crate::database::acquire(&state.pool).await?)
         .await?
         .ok_or_else(ApiError::unauthorized)?;
+        super::session_tag::record(parts, &token_hash);
         Ok(Self {
             account_id,
             token_hash,

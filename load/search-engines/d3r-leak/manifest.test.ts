@@ -301,8 +301,27 @@ function pinnedV61(): ReturnType<typeof loadManifest>['frozen'] {
   return doc.frozen;
 }
 
-test('leak v62 pins Attachment download with v61 schema and conditions', () => {
+function pinnedV62(): ReturnType<typeof loadManifest>['frozen'] {
+  const text = readFileSync(new URL('../manifest-d3r-leak-v62.json', import.meta.url), 'utf8');
+  assert.equal(hash(text), '22112100f6dd0f3138f7008dd24c91a0263295ad962bb3a69de5973b7d7a3e4a');
+  const doc = JSON.parse(text);
+  assert.equal(doc.sha256, hash(JSON.stringify(doc.frozen)));
+  return doc.frozen;
+}
+
+test('leak v63 pins the Session tag auth sources without changing run conditions', () => {
   const {version, sourceHashes, ...conditions} = loadManifest().frozen;
+  const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV62();
+  assert.deepEqual([previousVersion, version], [62, 63]);
+  assert.deepEqual(conditions, previousConditions);
+  assert.deepEqual(sourceHashes.map(source => source.path), previousSources.map(source => source.path));
+  const before = new Map(previousSources.map(source => [source.path, source.sha256]));
+  assert.deepEqual(sourceHashes.filter(source => before.get(source.path) !== source.sha256).map(source => source.path),
+    ['load/search-engines/d3r-leak/manifest.ts', 'load/search-engines/d3r/manifest.ts', sources.auth, sources.organizationAuth]);
+});
+
+test('leak v62 pins Attachment download with v61 schema and conditions', () => {
+  const {version, sourceHashes, ...conditions} = pinnedV62();
   const {version: previousVersion, sourceHashes: previousSources, ...previousConditions} = pinnedV61();
   const migration = 'server/migrations/202612110004_attachment_download.sql';
   assert.deepEqual([previousVersion, version], [61, 62]);

@@ -19,7 +19,7 @@ const member: Identity = {
 }
 const input = { email: identity.account.email, name: 'Member', password: 'test-only password' }
 const setup = { ...input, organization_name: 'Org', setup_token: 'test-only' }
-const signedIn = { ok: true as const, data: { identity, expires_in: 100 } }
+const signedIn = { ok: true as const, data: { identity, expires_in: 100, session_tag: 'signed-in' } }
 const rejected = { ok: false as const, kind: 'http' as const, status: 401 }
 
 function fixture() {

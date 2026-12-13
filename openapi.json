@@ -65,6 +65,11 @@
         "responses": {
           "200": {
             "description": "Current Account and active Organizations",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "$ref": "#/components/headers/X-Fukulow-Session-Tag"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -85,6 +90,14 @@
           },
           "500": {
             "description": "Database failure while resolving the session identity",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -109,6 +122,12 @@
                   "minimum": 1
                 },
                 "description": "Jittered retry delay in seconds (1 through 5)"
+              },
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
               }
             },
             "content": {
@@ -424,7 +443,14 @@
         },
         "responses": {
           "200": {
-            "description": "Signed in for a native client; returns identity, bearer token and expiry without setting cookies",
+            "description": "Signed in for a native client and issued a bearer token without setting cookies",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1097,6 +1123,11 @@
         "responses": {
           "200": {
             "description": "Visible Channels with current Member positions and Unread counts; refetch on reconnect",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "$ref": "#/components/headers/X-Fukulow-Session-Tag"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1107,6 +1138,14 @@
           },
           "400": {
             "description": "Malformed Organization id or invalid query input",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1127,6 +1166,14 @@
           },
           "404": {
             "description": "Non-Member, unknown Organization or deactivated Member: organization_unavailable",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1137,6 +1184,14 @@
           },
           "409": {
             "description": "history_generation_changed for a stale Organization epoch",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1147,6 +1202,14 @@
           },
           "500": {
             "description": "Database failure while listing visible Channels and Unread",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1171,6 +1234,12 @@
                   "minimum": 1
                 },
                 "description": "Jittered retry delay in seconds (1 through 5)"
+              },
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
               }
             },
             "content": {
@@ -1908,6 +1977,11 @@
         "responses": {
           "200": {
             "description": "Ascending Channel event envelopes after the exclusive event cursor, with current-state replay hydration and directional has_more",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "$ref": "#/components/headers/X-Fukulow-Session-Tag"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1918,6 +1992,14 @@
           },
           "400": {
             "description": "Malformed Organization or Channel id, missing or negative event cursor, or page limit outside 1 through 200",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1938,6 +2020,14 @@
           },
           "404": {
             "description": "organization_unavailable for an unavailable Organization; otherwise Channel is unknown or inaccessible, without disclosing its existence",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1948,6 +2038,14 @@
           },
           "409": {
             "description": "history_generation_changed for a stale Organization epoch",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1958,6 +2056,14 @@
           },
           "500": {
             "description": "Database failure, missing log coverage, unsupported event kind, or Message state that cannot be hydrated; no positions are acknowledged",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1982,6 +2088,12 @@
                   "minimum": 1
                 },
                 "description": "Jittered retry delay in seconds (1 through 5)"
+              },
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
               }
             },
             "content": {
@@ -2648,6 +2760,11 @@
         "responses": {
           "200": {
             "description": "Page of Channel Messages in ascending sequence order with directional has_more",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "$ref": "#/components/headers/X-Fukulow-Session-Tag"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -2658,6 +2775,14 @@
           },
           "400": {
             "description": "Malformed Organization id, invalid Channel id, sequence cursors, or page limit; after_seq and before_seq cannot be combined",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -2678,6 +2803,14 @@
           },
           "404": {
             "description": "organization_unavailable for an unavailable Organization; otherwise Channel does not exist or is private and the caller is not a member; the response does not reveal whether the Channel exists",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -2688,6 +2821,14 @@
           },
           "409": {
             "description": "history_generation_changed for a stale Organization epoch; snapshot_expired for a fixed watermark below the Channel mutation floor; no partial page",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -2698,6 +2839,14 @@
           },
           "500": {
             "description": "Database failure while resolving the session, checking Channel visibility, or listing Messages",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -2722,6 +2871,12 @@
                   "minimum": 1
                 },
                 "description": "Jittered retry delay in seconds (1 through 5)"
+              },
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
               }
             },
             "content": {
@@ -5570,6 +5725,11 @@
         "responses": {
           "200": {
             "description": "At most 50 current participant DMs in one snapshot; ordinary Channels excluded",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "$ref": "#/components/headers/X-Fukulow-Session-Tag"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -5580,6 +5740,14 @@
           },
           "400": {
             "description": "invalid input, including cursor scope, unknown fields or duplicate ids",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -5600,6 +5768,14 @@
           },
           "404": {
             "description": "organization_unavailable",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -5610,6 +5786,14 @@
           },
           "409": {
             "description": "history_generation_changed for a stale Organization epoch",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -5620,6 +5804,14 @@
           },
           "500": {
             "description": "internal error",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -5644,6 +5836,12 @@
                   "minimum": 1
                 },
                 "description": "Jittered retry delay in seconds (1 through 5)"
+              },
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
               }
             },
             "content": {
@@ -6644,6 +6842,11 @@
         "responses": {
           "200": {
             "description": "Active Member in this Organization",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "$ref": "#/components/headers/X-Fukulow-Session-Tag"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -6654,6 +6857,14 @@
           },
           "400": {
             "description": "Malformed Organization id",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -6674,6 +6885,14 @@
           },
           "404": {
             "description": "Non-Member, unknown Organization or deactivated Member: organization_unavailable",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -6684,6 +6903,14 @@
           },
           "500": {
             "description": "Database failure",
+            "headers": {
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -6708,6 +6935,12 @@
                   "minimum": 1
                 },
                 "description": "Jittered retry delay in seconds (1 through 5)"
+              },
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
               }
             },
             "content": {
@@ -9821,13 +10054,18 @@
         },
         "responses": {
           "200": {
-            "description": "Signed in for the web; returns only identity and expiry and sets the session cookie",
+            "description": "Signed in for the web and set the session cookie",
             "headers": {
               "Set-Cookie": {
                 "schema": {
                   "type": "string"
                 },
                 "description": "__Host-fukulow_session; Secure; HttpOnly; SameSite=Strict; Path=/; no Domain. Local HTTP uses fukulow_session. Legacy cookie expired on HTTPS"
+              },
+              "X-Fukulow-Session-Tag": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
             "content": {
@@ -11962,7 +12200,8 @@
         "required": [
           "identity",
           "token",
-          "expires_in"
+          "expires_in",
+          "session_tag"
         ],
         "properties": {
           "expires_in": {
@@ -11972,6 +12211,10 @@
           },
           "identity": {
             "$ref": "#/components/schemas/AccountIdentity"
+          },
+          "session_tag": {
+            "type": "string",
+            "description": "Opaque label for this Account Session. It grants no access."
           },
           "token": {
             "type": "string",
@@ -12865,7 +13108,8 @@
         "type": "object",
         "required": [
           "identity",
-          "expires_in"
+          "expires_in",
+          "session_tag"
         ],
         "properties": {
           "expires_in": {
@@ -12875,6 +13119,10 @@
           },
           "identity": {
             "$ref": "#/components/schemas/AccountIdentity"
+          },
+          "session_tag": {
+            "type": "string",
+            "description": "Opaque label for this Account Session. It grants no access."
           }
         }
       },
@@ -13426,6 +13674,14 @@
             "format": "int32"
           }
         }
+      }
+    },
+    "headers": {
+      "X-Fukulow-Session-Tag": {
+        "schema": {
+          "type": "string"
+        },
+        "description": "Opaque tag identifying the authenticated Account Session for replacement detection."
       }
     },
     "securitySchemes": {
