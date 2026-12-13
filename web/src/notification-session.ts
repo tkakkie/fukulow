@@ -31,17 +31,17 @@ export function connectNotifications(options: SessionNotifications & {
   const snapshots = new WeakMap<object, number>()
   const allowed = (channel: string) => sync.get().running && sync.get().organization === 'available' &&
     !access.isBlocked(channel)
-  let pendingShows: { show(): void; current(): boolean }[] = []
+  let pendingShows: { show(): void; prepare(): boolean }[] = []
   const readSession = options.readSession ?? (signal => api.getMe(undefined, signal))
   const sessionCheck = createActivityTarget<typeof pendingShows>({
     timeoutMs: options.timeoutMs,
     random: options.random,
     canLoad: () => account.enabled() && pendingShows.length > 0,
     async load(signal) {
-      pendingShows = pendingShows.filter(entry => entry.current())
+      pendingShows = pendingShows.filter(entry => entry.prepare())
       const shows = pendingShows.slice()
       if (!shows.length) return { ok: true, data: shows }
-      // Only remove callbacks after a successful check. Later arrivals need their own check.
+      // Keep the checked callbacks on transient failure. Later arrivals need their own check.
       const result = await readSession(signal)
       if (api.isSessionEnded(result)) options.reportAccess(result)
       if (signal.aborted) return { ok: false, kind: 'network' }
@@ -74,7 +74,7 @@ export function connectNotifications(options: SessionNotifications & {
     allowed,
     readPosition: unread.heldReadPosition,
     deleted: sync.messageKnownDeleted,
-    confirmSession(show, current) { pendingShows.push({ show, current }); sessionCheck.invalidate() },
+    confirmSession(show, prepare) { pendingShows.push({ show, prepare }); sessionCheck.invalidate() },
     readEvents: (id, query, signal, current) => read(id, current, () => timeline.listChannelEvents(id, query, signal)),
     readMessage: (id, query, signal, current) => read(id, current, () => timeline.listMessages(id, query, signal)),
   })

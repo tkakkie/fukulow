@@ -9,6 +9,8 @@ const PAGE_SIZE = 50
 const LIVE_WINDOW = 200
 const QUIET_MS = 1200
 const MAX_WAIT_MS = 8000
+const MAX_WAIT_JITTER_MS = 3000
+const MAX_CONCURRENT_DRAINS = 2
 type Baseline = api.UnreadChannel | api.Dm
 type Current = () => boolean
 type Candidate = Pick<api.Message, 'id' | 'created_seq' | 'history_generation' | 'topic_id'>
@@ -22,7 +24,7 @@ export function createNotificationDelivery(options: {
   allowed(channel: string): boolean
   readPosition(channel: string, topic: string | null): number | undefined
   deleted(channel: string, message: string): boolean
-  confirmSession(show: () => void, current: Current): void
+  confirmSession(show: () => void, prepare: () => boolean): void
   readEvents(channel: string, query: api.ListChannelEventsQuery, signal: AbortSignal, current: Current): Promise<api.Result<api.ChannelEventPage>>
   readMessage(channel: string, query: api.ListMessagesQuery, signal: AbortSignal, current: Current): Promise<api.Result<api.MessagePage>>
   navigate(channel: string, topic: string | null): void
@@ -32,6 +34,8 @@ export function createNotificationDelivery(options: {
   type Entry = ReturnType<typeof createEntry>
   const channels = new Map<string, Entry>()
   const accessFences = new Map<string, number>()
+  const queuedDrains = new Set<() => void>()
+  const activeDrains = new Set<() => void>()
   let revision = 0
   let epoch = 0
   let closed = false
@@ -41,6 +45,7 @@ export function createNotificationDelivery(options: {
 
   function reset() {
     epoch = ++revision
+    queuedDrains.clear()
     for (const entry of channels.values()) entry.close()
     channels.clear()
     accessFences.clear()
@@ -56,6 +61,19 @@ export function createNotificationDelivery(options: {
   function fresh(stamp: number | undefined, channel?: string): stamp is number {
     return enabled() && stamp !== undefined && stamp >= epoch &&
       (channel === undefined || stamp >= (accessFences.get(channel) ?? 0))
+  }
+
+  function startQueuedDrains() {
+    for (const start of queuedDrains) {
+      if (activeDrains.size >= MAX_CONCURRENT_DRAINS) break
+      start()
+      queuedDrains.delete(start)
+    }
+  }
+
+  function releaseDrain(start: () => void) {
+    // Let a synchronous list update finish fencing entries before starting queued reads.
+    if (activeDrains.delete(start) && queuedDrains.size) queueMicrotask(startQueuedDrains)
   }
 
   function createEntry(row: Baseline) {
@@ -76,6 +94,7 @@ export function createNotificationDelivery(options: {
     const current = () => active && enabled() && channels.get(id) === entry &&
       options.allowed(id) && options.history() === latest.history_generation
     const needed = () => hasMore || through > positions.floor()
+    const startDrain = () => { void target.refresh('notice') }
 
     function demand(next: number) {
       if (next <= through || next <= positions.floor()) return
@@ -84,21 +103,30 @@ export function createNotificationDelivery(options: {
     }
 
     function schedule() {
-      if (target.inFlight()) return
+      if (target.inFlight() || queuedDrains.has(startDrain)) return
       const now = Date.now()
-      if (timer === undefined) waitUntil = now + MAX_WAIT_MS + jitter * 1000
+      if (timer === undefined) waitUntil = now + MAX_WAIT_MS + jitter * MAX_WAIT_JITTER_MS
       clearTimeout(timer)
       timer = setTimeout(() => {
         timer = undefined
-        void target.refresh('notice')
+        startDrain()
       }, Math.min(waitUntil - now, QUIET_MS + jitter * 300))
     }
 
     const target = createActivityTarget<void>({
       random: options.random,
       timeoutMs: options.timeoutMs,
+      canLoad() {
+        if (!current()) return false
+        const next = queuedDrains.values().next().value
+        if (activeDrains.size >= MAX_CONCURRENT_DRAINS || (next && next !== startDrain)) {
+          queuedDrains.add(startDrain)
+          return false
+        }
+        return true
+      },
       async load(signal) {
-        if (!current()) return networkFailure
+        activeDrains.add(startDrain)
         const history = latest.history_generation, issued = lifetime
         const stillCurrent = () => current() && lifetime === issued && !signal.aborted
         let after = positions.floor()
@@ -128,6 +156,7 @@ export function createNotificationDelivery(options: {
         if (needed()) schedule()
         else flush()
       },
+      settled() { releaseDrain(startDrain) },
     })
 
     async function open(message: Pick<api.Message, 'id' | 'created_seq' | 'history_generation'>) {
@@ -170,22 +199,25 @@ export function createNotificationDelivery(options: {
     function flush() {
       if (!current() || needed() || target.inFlight() || !staged.length) return
       const issued = lifetime
-      const stillCurrent = () => current() && lifetime === issued
       const batch = staged
       staged = []
-      options.confirmSession(() => {
-        if (!stillCurrent()) return
-        if (needed() || target.inFlight()) {
+      function prepare() {
+        if (!current() || lifetime !== issued) return false
+        if (target.inFlight()) {
           staged = batch.concat(staged)
-          return
+          return false
         }
+        return true
+      }
+      options.confirmSession(() => {
+        if (!prepare()) return
         for (const proof of batch) {
           if (!unread(proof)) continue
           const close = options.account.show(latest.kind, { organizationId: options.organizationId, channelId: id, messageId: proof.id },
             proof.created_seq, () => { void open(proof) }, () => { if (close) shown.delete(close) })
           if (close) shown.add(close)
         }
-      }, stillCurrent)
+      }, prepare)
     }
 
     const entry = {
@@ -214,7 +246,9 @@ export function createNotificationDelivery(options: {
         timer = undefined
         hasMore = false
         staged = []
+        queuedDrains.delete(startDrain)
         target.suspend()
+        releaseDrain(startDrain)
         deadlines.cancel()
         for (const request of clicks) request.abort()
         clicks.clear()

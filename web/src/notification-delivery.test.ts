@@ -14,7 +14,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-async function setup() {
+async function setup(random = () => 0) {
   const browser = browserNotifications()
   const account = createDesktopNotifications()
   account.startSession('page-session')
@@ -24,11 +24,11 @@ async function setup() {
   const readPosition = vi.fn((_channel: string, _topic: string | null): number | undefined => undefined)
   const delivery = createNotificationDelivery({ account, organizationId: 'org', selfId: 'me',
     allowed: () => true, history: () => history, readPosition, readEvents, readMessage, navigate, deleted: () => false,
-    confirmSession: show => show(), random: () => 0 })
+    confirmSession: show => show(), random })
   await account.setEnabled(true)
   return {
     ...browser, account, delivery, readEvents, readMessage, navigate, readPosition,
-    baseline: (w: number, mentions = 0) => delivery.baseline(listRow('A', w, { mention_unread_count: mentions }), delivery.capture()),
+    baseline: (w: number, mentions = 0, id = 'A') => delivery.baseline(listRow(id, w, { mention_unread_count: mentions }), delivery.capture()),
     message: (message: ReturnType<typeof mentioned>) => delivery.event(notificationEvent(create(message))!),
     seqs: () => browser.shown.map(notification => JSON.parse(notification.options.tag!)[2] as number),
   }
@@ -110,6 +110,83 @@ it('continues a capped page from its last position when new demand arrives durin
   await vi.advanceTimersByTimeAsync(0)
   expect(c.readEvents.mock.calls.map(([, query]) => [query.after_seq, query.limit])).toEqual([[0, 50], [50, 50]])
   expect(c.seqs()).toEqual(Array.from({ length: 100 }, (_, i) => i + 1))
+  c.delivery.close()
+})
+
+it('runs at most two drains and admits queued Channels and a failed drain retry in FIFO order', async () => {
+  const c = await setup()
+  const requests = new Map<string, ReturnType<typeof deferred<Result<ChannelEventPage>>>>()
+  let inFlight = 0, peak = 0
+  c.readEvents.mockImplementation(channel => {
+    const request = deferred<Result<ChannelEventPage>>()
+    requests.set(channel, request)
+    peak = Math.max(peak, ++inFlight)
+    return request.promise.finally(() => { inFlight-- })
+  })
+  const order = () => c.readEvents.mock.calls.map(([channel]) => channel)
+  const complete = async (channel: string, through = 1) => {
+    const events = Array.from({ length: through }, (_, i) => create(mentioned(i + 1, channel)))
+    requests.get(channel)!.resolve(ok(eventPage(events)))
+    await vi.advanceTimersByTimeAsync(0)
+  }
+  for (const channel of ['A', 'B', 'C', 'D', 'E']) {
+    c.baseline(0, 0, channel)
+    c.baseline(1, 1, channel)
+  }
+  await vi.advanceTimersByTimeAsync(1200)
+  expect(order()).toEqual(['A', 'B'])
+  c.baseline(2, 2, 'C')
+  requests.get('A')!.resolve({ ok: false, kind: 'network', retryAfterMs: 1000 })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(order()).toEqual(['A', 'B', 'C'])
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(order()).toEqual(['A', 'B', 'C'])
+  await complete('B')
+  expect(order()).toEqual(['A', 'B', 'C', 'D'])
+  await complete('C', 2)
+  expect(order()).toEqual(['A', 'B', 'C', 'D', 'E'])
+  await complete('D')
+  expect(order()).toEqual(['A', 'B', 'C', 'D', 'E', 'A'])
+  await complete('E')
+  await complete('A')
+  expect(peak).toBe(2)
+  expect(inFlight).toBe(0)
+  expect(c.shown.map(n => JSON.parse(n.options.tag!).slice(1))).toEqual([
+    ['B', 1], ['C', 1], ['C', 2], ['D', 1], ['E', 1], ['A', 1],
+  ])
+  c.delivery.close()
+})
+
+it('drops revoked queued drains and frees a slot when an active drain is revoked', async () => {
+  const c = await setup()
+  const pending = deferred<Result<ChannelEventPage>>()
+  c.readEvents.mockImplementation(() => pending.promise)
+  for (const channel of ['A', 'B', 'C', 'D']) {
+    c.baseline(0, 0, channel)
+    c.baseline(1, 1, channel)
+  }
+  await vi.advanceTimersByTimeAsync(1200)
+  expect(c.readEvents.mock.calls.map(([channel]) => channel)).toEqual(['A', 'B'])
+  c.delivery.fence('C')
+  c.delivery.fence('A')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(c.readEvents.mock.calls[0][2].aborted).toBe(true)
+  expect(c.readEvents.mock.calls.map(([channel]) => channel)).toEqual(['A', 'B', 'D'])
+  c.delivery.close()
+})
+
+it.each([[0, 8000], [0.5, 9500], [0.999, 10997]])('bounds the jittered maximum wait for random draw %s', async (draw, wait) => {
+  const c = await setup(() => draw)
+  let w = 0
+  c.readEvents.mockImplementation(async () => ok(eventPage(Array.from({ length: w }, (_, i) => create(mentioned(i + 1))))))
+  c.baseline(0)
+  for (let elapsed = 0; elapsed < wait - 1; elapsed += 1000) {
+    c.baseline(++w, 1)
+    await vi.advanceTimersByTimeAsync(Math.min(1000, wait - 1 - elapsed))
+  }
+  expect(c.readEvents).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(c.readEvents).toHaveBeenCalledOnce()
   c.delivery.close()
 })
 

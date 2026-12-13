@@ -111,6 +111,68 @@ it('coalesces a live notification burst into one fresh Session check and shows a
   c.session.close()
 })
 
+it('shows a ready batch after one Session check when a newer baseline needs a drain', async () => {
+  const c = await active()
+  const pending = deferred<Response>()
+  c.sessionFetch.mockReturnValueOnce(pending.promise)
+  c.net.event(create(mentioned(1)))
+  await settleNotifications()
+  expect(c.sessionFetch).toHaveBeenCalledOnce()
+
+  await c.advanceBaseline(c.session, 2, sessionTag, 0)
+  expect(c.readEvents).not.toHaveBeenCalled()
+  pending.resolve(await reply(identity('me'), sessionTag)('/api/v1/me'))
+  await settle()
+  expect(c.shown.map(n => n.data.messageId)).toEqual([mentioned(1).id])
+
+  c.pendingEvents.resolve({ ...ok(eventPage([create(mentioned(2, 'A', { mentions: [] }))])), sessionTag })
+  await vi.advanceTimersByTimeAsync(1400)
+  expect(c.readEvents).toHaveBeenCalledOnce()
+  expect(c.sessionFetch).toHaveBeenCalledOnce()
+  expect(c.shown).toHaveLength(1)
+  c.session.close()
+})
+
+it('starts a drain during a pending Session check and restages its batch while the drain is active', async () => {
+  const c = await active()
+  const pending = deferred<Response>()
+  c.sessionFetch.mockReturnValueOnce(pending.promise)
+  c.net.event(create(mentioned(1)))
+  await settleNotifications()
+  expect(c.sessionFetch).toHaveBeenCalledOnce()
+
+  await c.advanceBaseline(c.session, 2)
+  expect(c.readEvents).toHaveBeenCalledOnce()
+  pending.resolve(await reply(identity('me'), sessionTag)('/api/v1/me'))
+  await settle()
+  expect(c.shown).toHaveLength(0)
+
+  c.pendingEvents.resolve(taggedEvents(1, 2))
+  await settleNotifications()
+  expect(c.sessionFetch).toHaveBeenCalledTimes(2)
+  expect(c.shown.map(n => n.data.messageId)).toEqual([mentioned(1).id, mentioned(2).id])
+  c.session.close()
+})
+
+it('waits to check the Session if the Channel starts draining before the check begins', async () => {
+  const c = await active()
+  for (let w = 1; w <= 8; w++) await c.advanceBaseline(c.session, w, sessionTag, w === 8 ? 900 : 1000)
+  for (let seq = 1; seq < 8; seq++) c.net.event(create(mentioned(seq, 'A', { mentions: [] })))
+  c.net.event(create(mentioned(8)))
+  // Live coverage stages the batch 100 ms before the drain reaches its maximum wait.
+  await c.advanceBaseline(c.session, 9, sessionTag, 100)
+  expect(c.readEvents).toHaveBeenCalledOnce()
+  await settleNotifications()
+  expect(c.sessionFetch).not.toHaveBeenCalled()
+  expect(c.shown).toHaveLength(0)
+
+  c.pendingEvents.resolve(taggedEvents(8, 9))
+  await settleNotifications()
+  expect(c.sessionFetch).toHaveBeenCalledOnce()
+  expect(c.shown.map(n => n.data.messageId)).toEqual([mentioned(8).id, mentioned(9).id])
+  c.session.close()
+})
+
 it.each([replacementTag, undefined])('a live frame with current Session tag %s closes old notifications and turns opt-in off', async tag => {
   const c = await active()
   c.net.event(create(mentioned(1)))
